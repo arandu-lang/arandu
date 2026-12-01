@@ -434,7 +434,7 @@ fn build_system_linker_command(
             }
             command.arg(&runtime_arg).arg("-o").arg(&output_arg);
             if patchable {
-                command.args(["-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
+                command.args(["-Wl,-no_uuid", "-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
             } else {
                 command.args(["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
             }

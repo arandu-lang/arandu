@@ -251,22 +251,28 @@ pub(super) fn link_with_rustc(
     }
 }
 
-fn rustc_reproducible_link_args(patchable_elf: bool) -> Vec<&'static str> {
+fn rustc_reproducible_link_args(patchable: bool) -> Vec<&'static str> {
     match TargetSpec::for_host().linker_flavor() {
         LinkerFlavor::MsvcLink => vec!["-C", "link-arg=/Brepro"],
-        LinkerFlavor::DarwinCc => vec![
-            "-C",
-            "link-arg=-Wl,-dead_strip",
-            "-C",
-            "link-arg=-Wl,-x",
-            "-C",
-            "link-arg=-Wl,-S",
-            "-C",
-            "link-arg=-Wl,-oso_prefix,.",
-        ],
+        LinkerFlavor::DarwinCc => {
+            let mut args = vec![
+                "-C",
+                "link-arg=-Wl,-x",
+                "-C",
+                "link-arg=-Wl,-S",
+                "-C",
+                "link-arg=-Wl,-oso_prefix,.",
+            ];
+            if patchable {
+                args.extend(["-C", "link-arg=-Wl,-no_uuid"]);
+            } else {
+                args.extend(["-C", "link-arg=-Wl,-dead_strip"]);
+            }
+            args
+        }
         LinkerFlavor::GnuCc => vec![
             "-C",
-            if patchable_elf {
+            if patchable {
                 "link-arg=-Wl,--build-id=none"
             } else {
                 "link-arg=-Wl,--build-id=sha1"

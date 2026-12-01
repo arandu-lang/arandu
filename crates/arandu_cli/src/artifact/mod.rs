@@ -243,6 +243,7 @@ pub fn current_native_artifact_candidate(
 }
 
 /// Records the provenance of an in-place patched native executable.
+#[allow(clippy::too_many_arguments)]
 pub fn record_patched_native_artifact(
     project_root: &Path,
     package: &str,
@@ -251,6 +252,7 @@ pub fn record_patched_native_artifact(
     cgu_objects: &[PathBuf],
     patched_executable_path: &Path,
     new_digest: &str,
+    linker_kind: crate::linker::LinkerKind,
 ) -> Result<PublishedNativeArtifact, CliFailure> {
     let layout = layout(project_root, profile.directory());
     fs::create_dir_all(&layout.bin)
@@ -305,7 +307,7 @@ pub fn record_patched_native_artifact(
         compiler_version: crate::project::ARANDU_VERSION,
         artifact: &relative,
         object: &object_relative,
-        linker: crate::linker::LinkerKind::InProcessElf.label(),
+        linker: linker_kind.label(),
     };
     let mut encoded = serde_json::to_vec_pretty(&state).map_err(|error| {
         CliFailure::operational("serialize build provenance", None, error.to_string())

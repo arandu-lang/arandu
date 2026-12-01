@@ -506,6 +506,7 @@ pub(super) fn emit_native_artifact(
                         &result.object_files,
                         &exec_path,
                         &new_digest,
+                        kind,
                     )?;
                     (published, kind.label())
                 } else {

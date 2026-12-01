@@ -814,14 +814,18 @@ fn publication_path(stdout: &str) -> &'static str {
     }
     match parse_backend(stdout) {
         Some("incremental-reuse") => "reuse",
-        Some("in-process-elf") => "patch",
+        Some("in-process-elf" | "in-process-macho" | "in-process-pe") => "patch",
         _ => "full-link",
     }
 }
 
 fn patch_fell_back(stderr: &str) -> bool {
-    stderr.contains("[in-process-elf] safety/determinism precondition not met")
-        || stderr.contains("[in-process-elf] patch failed safely")
+    ["[in-process-elf]", "[in-process-macho]", "[in-process-pe]"]
+        .iter()
+        .any(|tag| {
+            stderr.contains(&format!("{tag} safety/determinism precondition not met"))
+                || stderr.contains(&format!("{tag} patch failed safely"))
+        })
 }
 
 fn summarize(samples: &[Sample]) -> Value {

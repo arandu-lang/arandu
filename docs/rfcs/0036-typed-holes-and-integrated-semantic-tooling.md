@@ -15,8 +15,8 @@ compartilham os resultados do compilador. `todo`/`todo("motivo")` como expressã
 tipada, `arandu repl`, `arandu bindgen`, `arandu lint` e seus flags não são
 superfícies públicas implementadas.
 
-Estado auditado em 2026-11-06: a 0.3.0 implementa o recorte de holes de §2
-([campanha 0.3.x](../campaigns/0.3.x-instances-and-closures.md), trilha TYP.NEXT), depois da separação
+Estado auditado em 2026-12-01: a 0.3.0 entregou o recorte de holes de §2
+([roadmap 0.3.x](../arandu-compiler-roadmap-v0.1.md#03x--instâncias-closures-e-staging-delimitado), trilha TYP.NEXT), depois da separação
 `constraint_gen`/solver que dá ao checker variáveis de inferência além das de
 literais. A palavra-chave `todo` e o `DiagCode` do hole ainda precisam de
 decisão; o tooling (`repl`, `bindgen`, `lint`) continua na 0.6.x.

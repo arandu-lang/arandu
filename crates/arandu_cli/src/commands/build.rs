@@ -998,6 +998,77 @@ mod tests {
             let _ = fs::remove_dir_all(cold);
         }
 
+        /// PLAT.2: Mach-O arm64 dev functions are padded with `brk #0` to their
+        /// slot class, patched in-place with refreshed ad-hoc `LC_CODE_SIGNATURE`
+        /// hashes, pass `codesign --verify --strict`, and match a clean build.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[test]
+        fn a_growing_body_is_patched_within_its_slot_on_macos_arm64() {
+            let root = project("slot-macho", &library(0));
+            let mut session = BuildSession::open(&root, request()).unwrap();
+            session.build().unwrap();
+            let mut patched = 0;
+            for growth in 1..=4 {
+                fs::write(root.join("src/lib.aru"), library(growth)).unwrap();
+                session.build().unwrap();
+                if linker(&root) == "in-process-macho" {
+                    patched += 1;
+                    let verify = Command::new("codesign")
+                        .args(["--verify", "--strict"])
+                        .arg(artifact(&root))
+                        .status()
+                        .expect("codesign must be available on macOS");
+                    assert!(
+                        verify.success(),
+                        "patched Mach-O must pass codesign --verify"
+                    );
+                }
+            }
+            assert_eq!(exit_code(&root), Some(17));
+            assert!(patched > 0, "no growth stayed within its Mach-O slot class");
+
+            let cold = project("slot-macho-cold", &library(4));
+            BuildSession::open(&cold, request())
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(exit_code(&cold), Some(17));
+            let _ = fs::remove_dir_all(root);
+            let _ = fs::remove_dir_all(cold);
+        }
+
+        /// PLAT.3: PE x64 dev functions are padded with `int3` to their slot
+        /// class, indexed via `/MAP`, patched in-place via `in-process-pe`, and
+        /// match a clean build.
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[test]
+        fn a_growing_body_is_patched_within_its_slot_on_windows_x64() {
+            let root = project("slot-pe", &library(0));
+            let mut session = BuildSession::open(&root, request()).unwrap();
+            session.build().unwrap();
+            let mut patched = 0;
+            for growth in 1..=4 {
+                fs::write(root.join("src/lib.aru"), library(growth)).unwrap();
+                session.build().unwrap();
+                patched += usize::from(linker(&root) == "in-process-pe");
+            }
+            assert_eq!(exit_code(&root), Some(17));
+            assert!(patched > 0, "no growth stayed within its PE slot class");
+
+            let cold = project("slot-pe-cold", &library(4));
+            BuildSession::open(&cold, request())
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(
+                fs::read(artifact(&root)).unwrap(),
+                fs::read(artifact(&cold)).unwrap(),
+                "a patched PE slot must hold what a clean build links"
+            );
+            let _ = fs::remove_dir_all(root);
+            let _ = fs::remove_dir_all(cold);
+        }
+
         /// The session trusts the artifact it published only while the file is
         /// the one it left: an external write of the same length is hashed, the
         /// patch is refused and a full link restores the artifact.
@@ -1194,6 +1265,95 @@ mod tests {
             .unwrap();
             session.build().unwrap();
             assert_eq!(exit_code(&root), Some(37));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        /// INC.3d deterministic work-count gate: a private-body edit in a warm
+        /// session must reexecute only 1 unit, recompose only 1 file, and stay
+        /// below the declared verified-memo cap.
+        #[test]
+        fn a_private_body_edit_stays_within_work_and_memo_caps() {
+            const VERIFIED_MEMO_CAP: usize = 2500;
+            let root = project("memo-cap", &library(0));
+            let mut session = BuildSession::open(&root, request()).unwrap();
+            session.build().unwrap();
+
+            let edited = library(0).replace("let mut acc = value", "let mut acc = value + 10");
+            fs::write(root.join("src/lib.aru"), &edited).unwrap();
+            let log = session
+                .rebuild_log
+                .clone()
+                .expect("verbose sessions log rebuilds");
+            log.clear();
+            session.build().unwrap();
+
+            let units = log.count_executions_matching("instance_hir");
+            let files = log.count_executions_matching("file_composed_units");
+            let verified = log.counts().validated;
+            assert_eq!(units, 1, "expected 1 reexecuted unit, got {units}");
+            assert_eq!(files, 1, "expected 1 recomposed file, got {files}");
+            assert!(
+                verified <= VERIFIED_MEMO_CAP,
+                "verified memos ({verified}) exceeded cap ({VERIFIED_MEMO_CAP})"
+            );
+            assert_eq!(exit_code(&root), Some(17));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        /// Retention endurance gate (0.3.x): 1000 private-body edits in a
+        /// representative diamond + generic + destructor session keep RSS
+        /// bounded after warm-up. Run with `--ignored --nocapture` in release.
+        #[cfg(target_os = "linux")]
+        #[test]
+        #[ignore = "1000-edit representative endurance gate"]
+        fn representative_endurance_1000_edits_keeps_rss_bounded() {
+            fn rss_kib() -> u64 {
+                let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+                status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("VmRSS:"))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0)
+            }
+
+            const EDITS: usize = 1000;
+            const WARMUP: usize = 20;
+            // Allow up to 128 MiB of RSS growth after warm-up over 1000 edits.
+            const MAX_GROWTH_KIB: u64 = 128 * 1024;
+
+            let root = project("endurance-1000", &library(0));
+            let mut req = request();
+            req.flags.verbose = false;
+            let mut session = BuildSession::open(&root, req).unwrap();
+            session.build().unwrap();
+
+            let mut baseline_rss = 0u64;
+            let mut peak_rss = 0u64;
+            for step in 1..=EDITS {
+                let body = library(0).replace(
+                    "let mut acc = value",
+                    &format!("let mut acc = value + {}", 1_000_000 + step),
+                );
+                fs::write(root.join("src/lib.aru"), &body).unwrap();
+                session.build().unwrap();
+                let current = rss_kib();
+                if step == WARMUP {
+                    baseline_rss = current;
+                }
+                if step >= WARMUP {
+                    peak_rss = peak_rss.max(current);
+                }
+            }
+            let growth = peak_rss.saturating_sub(baseline_rss);
+            println!(
+                "endurance 1000 edits: baseline={} KiB, peak={} KiB, growth={} KiB",
+                baseline_rss, peak_rss, growth
+            );
+            assert!(
+                growth <= MAX_GROWTH_KIB,
+                "RSS growth ({growth} KiB) exceeded cap ({MAX_GROWTH_KIB} KiB)"
+            );
             let _ = fs::remove_dir_all(root);
         }
     }

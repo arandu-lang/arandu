@@ -14,6 +14,8 @@ pub(super) struct MsvcWorkspace {
     pub objects: Vec<PathBuf>,
     pub runtime: PathBuf,
     pub output: PathBuf,
+    #[cfg(windows)]
+    pub map_file: PathBuf,
 }
 
 impl Drop for MsvcWorkspace {
@@ -53,6 +55,8 @@ impl MsvcWorkspace {
             let mut workspace = Self {
                 runtime: directory.join("runtime.lib"),
                 output: directory.join("app.exe"),
+                #[cfg(windows)]
+                map_file: directory.join("app.map"),
                 directory,
                 objects: Vec::with_capacity(objects.len()),
             };
@@ -74,6 +78,17 @@ impl MsvcWorkspace {
         // Copy only after link success; artifact.rs validates and atomically
         // publishes the caller's staging file. Rust handles verbatim long paths.
         fs::copy(&self.output, destination)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn copy_map(&self, destination: &Path) -> io::Result<()> {
+        if self.map_file.is_file() {
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&self.map_file, destination)?;
+        }
         Ok(())
     }
 }
@@ -156,6 +171,7 @@ mod tests {
             &workspace.output,
             false,
             false,
+            None,
         );
         assert_eq!(
             command.get_current_dir(),

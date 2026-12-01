@@ -379,7 +379,9 @@ pub(super) fn emit_native_artifact(
                 result.recompiled_count
             );
         }
-        let elf_layout_file = layout.incremental.join("elf_layout.json");
+        let layout_file = crate::linker_patch::layout_file(&layout.incremental, &target);
+        let pe_map_file = crate::linker_patch::map_file(&layout.incremental, &target);
+        let patch_tag = crate::linker_patch::log_tag(&target);
         let (artifact, linker_label) = {
             arandu_base::time_pass!("native-artifact");
             // An artifact this process published and that is unchanged since is
@@ -403,19 +405,22 @@ pub(super) fn emit_native_artifact(
                     profile,
                     &result.object_files,
                     |objects, output| {
-                        linker::link_objects(objects, output).map(|kind| kind.label())
+                        linker::link_objects_patchable(objects, output, pe_map_file.as_deref())
+                            .map(|kind| kind.label())
                     },
                 )?;
-                crate::linker_elf::record_elf_layout(
+                crate::linker_patch::record_layout(
+                    &target,
                     &published.path,
                     &result.object_files,
-                    &elf_layout_file,
+                    pe_map_file.as_deref(),
+                    &layout_file,
                 )?;
                 Ok((published, backend_label))
             };
 
             if result.recompiled_units.is_empty()
-                && crate::linker_elf::layout_matches_cgus(&elf_layout_file, &result.units)
+                && crate::linker_patch::layout_matches_cgus(&target, &layout_file, &result.units)
                 && let Some(existing) = existing_artifact
             {
                 if flags.verbose {
@@ -427,7 +432,7 @@ pub(super) fn emit_native_artifact(
                 (existing, "incremental-reuse")
             } else if !result.recompiled_units.is_empty()
                 && let Some(existing) = existing_artifact
-                && elf_layout_file.is_file()
+                && layout_file.is_file()
             {
                 let staging_dir = layout.bin.join(".staging");
                 let _ = fs::create_dir_all(&staging_dir);
@@ -455,20 +460,21 @@ pub(super) fn emit_native_artifact(
                             .iter()
                             .map(|(unit, bytes)| (unit, bytes.as_slice()))
                             .collect();
-                    match crate::linker_elf::try_patch_elf_in_place(
+                    match crate::linker_patch::try_patch_in_place(
+                        &target,
                         &staging_path,
-                        &elf_layout_file,
+                        &layout_file,
                         &result.units,
                         &recompiled_refs,
                         trusted_digest,
                     ) {
-                        Ok(Some(new_digest)) => {
-                            in_place_patched = Some((staging_path, new_digest));
+                        Ok(Some((new_digest, kind))) => {
+                            in_place_patched = Some((staging_path, new_digest, kind));
                         }
                         Ok(None) => {
                             if flags.verbose {
                                 errln!(
-                                    "[in-process-elf] safety/determinism precondition not met; falling back to a full link"
+                                    "{patch_tag} safety/determinism precondition not met; falling back to a full link"
                                 );
                             }
                             let _ = fs::remove_file(&staging_path);
@@ -476,7 +482,7 @@ pub(super) fn emit_native_artifact(
                         Err(error) => {
                             if flags.verbose {
                                 errln!(
-                                    "[in-process-elf] patch failed safely ({error:?}); falling back to a full link"
+                                    "{patch_tag} patch failed safely ({error:?}); falling back to a full link"
                                 );
                             }
                             let _ = fs::remove_file(&staging_path);
@@ -484,10 +490,10 @@ pub(super) fn emit_native_artifact(
                     }
                 }
 
-                if let Some((exec_path, new_digest)) = in_place_patched {
+                if let Some((exec_path, new_digest, kind)) = in_place_patched {
                     if flags.verbose {
                         errln!(
-                            "[in-process-elf] patched {} CGU(s) in-place in {}",
+                            "{patch_tag} patched {} CGU(s) in-place in {}",
                             result.recompiled_count,
                             exec_path.display()
                         );
@@ -501,7 +507,7 @@ pub(super) fn emit_native_artifact(
                         &exec_path,
                         &new_digest,
                     )?;
-                    (published, crate::linker::LinkerKind::InProcessElf.label())
+                    (published, kind.label())
                 } else {
                     full_link()?
                 }

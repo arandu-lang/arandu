@@ -19,6 +19,7 @@ use crate::abi::{
 use crate::translator::FunctionTranslator;
 
 impl<M: Module> AranduModule<M> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn compile_filtered_module_inner(
         &mut self,
         program: &AmirProgram,
@@ -26,11 +27,18 @@ impl<M: Module> AranduModule<M> {
         type_info: &dyn arandu_middle::type_context::CodegenTypeContext,
         unit_func_symbols: Option<&[SymbolId]>,
         block_coverage: Option<&BlockCoverageSession>,
+        funcs_by_symbol: Option<&FxHashMap<SymbolId, usize>>,
+        precomputed_gen_shutdown: Option<bool>,
     ) -> Result<FxHashMap<String, FuncId>, Diagnostic> {
+        let lookup_func_index = |sym: SymbolId| -> Option<usize> {
+            funcs_by_symbol
+                .and_then(|map| map.get(&sym).copied())
+                .or_else(|| program.funcs.iter().position(|f| f.symbol == sym))
+        };
         let validation_errors = if let Some(unit_syms) = unit_func_symbols {
             unit_syms
                 .iter()
-                .filter_map(|&sym| program.funcs.iter().find(|f| f.symbol == sym))
+                .filter_map(|&sym| lookup_func_index(sym).map(|idx| &program.funcs[idx]))
                 .flat_map(|f| {
                     arandu_middle::validate_amir_func(f, symbols, type_info.type_interner())
                 })
@@ -46,6 +54,7 @@ impl<M: Module> AranduModule<M> {
             .map(|definitions| {
                 crate::cgu::dependencies::declaration_closure(
                     program,
+                    funcs_by_symbol,
                     symbols,
                     type_info,
                     definitions,
@@ -90,11 +99,35 @@ impl<M: Module> AranduModule<M> {
             self.define_statics(program, type_info, ptr_type)?;
         }
 
-        // 1. Declare all functions first to support cross-calls
-        for func in &program.funcs {
-            if !needs_declaration(func.symbol) {
-                continue;
+        // 1. Declare all functions first to support cross-calls.
+        // When compiling a partitioned CGU with an index, resolve only the
+        // declaration closure in program order (O(|closure| log |closure|))
+        // instead of scanning every function in the program.
+        let ordered_decl_indices: Option<Vec<usize>> =
+            if let (Some(decls), Some(map)) = (&declarations, funcs_by_symbol) {
+                let mut indices: Vec<usize> = decls
+                    .iter()
+                    .filter_map(|sym| map.get(sym).copied())
+                    .collect();
+                indices.sort_unstable();
+                indices.dedup();
+                Some(indices)
+            } else {
+                None
+            };
+        // Pre-index `NamespaceMember` aliases by span once (O(|symbols|)) so
+        // function declaration avoids an O(|closure| * |symbols|) scan.
+        let mut namespace_members_by_span: FxHashMap<arandu_base::span::Span, Vec<&str>> =
+            FxHashMap::default();
+        for s in symbols.iter() {
+            if s.kind == SymbolKind::NamespaceMember {
+                namespace_members_by_span
+                    .entry(s.span)
+                    .or_default()
+                    .push(s.name.as_str());
             }
+        }
+        let mut declare_func = |func: &arandu_middle::amir::AmirFunc| -> Result<(), Diagnostic> {
             let sym = symbols.get(func.symbol);
             let host_name = symbols.host_func_name(sym);
             let param_types: Vec<_> = func
@@ -134,27 +167,63 @@ impl<M: Module> AranduModule<M> {
                 })?;
             func_ids.insert(host_name.to_string(), func_id);
 
-            // Also find all NamespaceMember symbols that refer to this function (by matching name ending and span)
-            // and map them to the same func_id!
-            for s in symbols.iter() {
-                if s.kind == SymbolKind::NamespaceMember
-                    && s.name.ends_with(&format!(".{}", sym.name))
-                    && s.span == sym.span
-                {
-                    func_ids.insert(s.name.to_string(), func_id);
+            // Also map NamespaceMember symbols referring to this function.
+            if let Some(members) = namespace_members_by_span.get(&sym.span) {
+                let suffix = format!(".{}", sym.name);
+                for &member_name in members {
+                    if member_name.ends_with(&suffix) {
+                        func_ids.insert(member_name.to_string(), func_id);
+                    }
                 }
             }
+            Ok(())
+        };
+        if let Some(indices) = &ordered_decl_indices {
+            for &idx in indices {
+                declare_func(&program.funcs[idx])?;
+            }
+        } else {
+            for func in &program.funcs {
+                if !needs_declaration(func.symbol) {
+                    continue;
+                }
+                declare_func(func)?;
+            }
         }
+
+        // Collect unit function indices once so drop-shim discovery and
+        // definition stay O(|unit|) when indexed.
+        let ordered_unit_indices: Option<Vec<usize>> =
+            if let (Some(unit_syms), Some(map)) = (unit_func_symbols, funcs_by_symbol) {
+                let mut indices: Vec<usize> = unit_syms
+                    .iter()
+                    .filter_map(|sym| map.get(sym).copied())
+                    .collect();
+                indices.sort_unstable();
+                indices.dedup();
+                Some(indices)
+            } else {
+                None
+            };
 
         // Declare one target-native drop shim per explicitly destructible
         // GenRef payload. The shim ABI is always `(ptr) -> void`; it forwards
         // the address-owned representation to the Arandu destructor without
         // deallocating the runtime-owned payload storage.
         let mut drop_shims = std::collections::BTreeMap::new();
-        for func in &program.funcs {
-            if !is_unit_func(func.symbol) {
-                continue;
-            }
+        let unit_funcs_iter: Box<dyn Iterator<Item = (usize, &arandu_middle::amir::AmirFunc)>> =
+            if let Some(indices) = &ordered_unit_indices {
+                Box::new(indices.iter().map(|&idx| (idx, &program.funcs[idx])))
+            } else {
+                Box::new(
+                    program
+                        .funcs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| is_unit_func(f.symbol)),
+                )
+            };
+        for (_, func) in unit_funcs_iter {
             for stmt in func.stmts.payloads.iter() {
                 let arandu_middle::amir::AmirStmt::Assign { rhs, .. } = stmt else {
                     continue;
@@ -314,15 +383,26 @@ impl<M: Module> AranduModule<M> {
         if eager_runtime {
             runtime_imports.declare_all(&mut self.module, &mut func_ids)?;
         }
-        let gen_shutdown = eager_runtime || gen_shutdown_required(program, symbols, type_info);
+        let gen_shutdown = eager_runtime
+            || precomputed_gen_shutdown
+                .unwrap_or_else(|| gen_shutdown_required(program, symbols, type_info));
 
         // 2. Define/compile each function
         let mut context = self.module.make_context();
 
-        for (function_index, func) in program.funcs.iter().enumerate() {
-            if !is_unit_func(func.symbol) {
-                continue;
-            }
+        let define_funcs_iter: Box<dyn Iterator<Item = (usize, &arandu_middle::amir::AmirFunc)>> =
+            if let Some(indices) = &ordered_unit_indices {
+                Box::new(indices.iter().map(|&idx| (idx, &program.funcs[idx])))
+            } else {
+                Box::new(
+                    program
+                        .funcs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| is_unit_func(f.symbol)),
+                )
+            };
+        for (function_index, func) in define_funcs_iter {
             let mut builder_context = FunctionBuilderContext::new();
             let sym = symbols.get(func.symbol);
             let host_name = symbols.host_func_name(sym);
@@ -385,11 +465,14 @@ impl<M: Module> AranduModule<M> {
                 translator.translate()?;
             }
 
-            match self.slot_trap {
-                Some(trap) => define_padded_function(&mut self.module, func_id, &mut context, trap)
-                    .map(|code| {
-                        self.code_bytes += code;
-                    }),
+            match self.slot_padding {
+                Some(padding) => {
+                    define_padded_function(&mut self.module, func_id, &mut context, padding).map(
+                        |code| {
+                            self.code_bytes += code;
+                        },
+                    )
+                }
                 None => self
                     .module
                     .define_function(func_id, &mut context)
@@ -555,14 +638,14 @@ impl<M: Module> AranduModule<M> {
 }
 
 /// `Module::define_function` with the code padded to its slot capacity by
-/// `trap` bytes: a body whose size stays in its class keeps the same slot, so a
-/// clean build of the edited body lays the executable out as the patched one.
-/// Returns the code bytes before the padding.
+/// `padding` trap instructions: a body whose size stays in its class keeps the
+/// same slot, so a clean build of the edited body lays the executable out as
+/// the patched one. Returns the code bytes before the padding.
 fn define_padded_function<M: Module>(
     module: &mut M,
     func_id: FuncId,
     context: &mut cranelift_codegen::Context,
-    trap: u8,
+    padding: crate::cgu::SlotPadding,
 ) -> Result<u64, Box<cranelift_module::ModuleError>> {
     let (alignment, mut bytes, relocs) = {
         let compiled = context
@@ -582,7 +665,19 @@ fn define_padded_function<M: Module>(
         .map(|reloc| cranelift_module::ModuleReloc::from_mach_reloc(reloc, &context.func, func_id))
         .collect::<Vec<_>>();
     let code = bytes.len() as u64;
-    bytes.resize(crate::cgu::slot_capacity(bytes.len()), trap);
+    let target_len = crate::cgu::slot_capacity(bytes.len());
+    let pattern = padding.bytes();
+    if pattern.len() == 1 {
+        bytes.resize(target_len, pattern[0]);
+    } else {
+        bytes.reserve(target_len.saturating_sub(bytes.len()));
+        while bytes.len() + pattern.len() <= target_len {
+            bytes.extend_from_slice(pattern);
+        }
+        if bytes.len() < target_len {
+            bytes.resize(target_len, 0);
+        }
+    }
     module
         .define_function_bytes(func_id, u64::from(alignment), &bytes, &relocs)
         .map_err(Box::new)?;

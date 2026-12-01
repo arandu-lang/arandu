@@ -126,15 +126,17 @@ pub(super) fn run_system_linker(
     objects: &[&Path],
     runtime: &Path,
     output: &Path,
-    patchable_elf: bool,
+    patchable: bool,
     size: bool,
+    map_output: Option<&Path>,
 ) -> Result<(), LinkAttempt> {
     #[cfg(target_os = "linux")]
     if is_compiler_driver(linker)
         && let Some(fast_linker) = detect_fast_linker()
     {
-        let mut command =
-            build_system_linker_command(linker, objects, runtime, output, patchable_elf, size);
+        let mut command = build_system_linker_command(
+            linker, objects, runtime, output, patchable, size, map_output,
+        );
         fast_linker.apply_to(&mut command);
         match command.output() {
             Ok(result) if result.status.success() => return Ok(()),
@@ -144,8 +146,9 @@ pub(super) fn run_system_linker(
         }
     }
 
-    let mut command =
-        build_system_linker_command(linker, objects, runtime, output, patchable_elf, size);
+    let mut command = build_system_linker_command(
+        linker, objects, runtime, output, patchable, size, map_output,
+    );
     match command.output() {
         Ok(result) if result.status.success() => Ok(()),
         Ok(result) => Err(LinkAttempt::Failed(format_output(linker, &result))),
@@ -161,8 +164,9 @@ pub(super) fn link_with_rustc(
     objects: &[&Path],
     runtime: &Path,
     output: &Path,
-    patchable_elf: bool,
+    patchable: bool,
     size: bool,
+    map_output: Option<&Path>,
 ) -> Result<(), CliFailure> {
     let stub = output.with_extension("link.rs");
     fs::write(&stub, "#![no_main]\n").map_err(|error| {
@@ -211,7 +215,20 @@ pub(super) fn link_with_rustc(
         .arg("-C")
         .arg(format!("link-arg={}", runtime_arg.display()))
         .args(TargetSpec::for_host().msvc_rustc_link_args())
-        .args(rustc_reproducible_link_args(patchable_elf));
+        .args(rustc_reproducible_link_args(patchable));
+    if patchable && !size && TargetSpec::for_host().linker_flavor() == LinkerFlavor::MsvcLink {
+        command.args(["-C", "link-arg=/OPT:NOREF", "-C", "link-arg=/OPT:NOICF"]);
+        if let Some(map) = map_output {
+            let map_arg = if let Some(dir) = work_dir {
+                make_relative(map, dir)
+            } else {
+                strip_verbatim_prefix(map)
+            };
+            command
+                .arg("-C")
+                .arg(format!("link-arg=/MAP:{}", map_arg.display()));
+        }
+    }
     if size {
         command.args(["-C", "strip=symbols"]);
     }

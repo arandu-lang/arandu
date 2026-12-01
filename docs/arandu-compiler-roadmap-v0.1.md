@@ -1,7 +1,7 @@
 # Arandu — Roadmap mestre
 
-**Revisão:** 2026-11-06. **Base publicada:** 0.2.0.
-**Próximo marco de produto:** 0.3.x — granularidade por instância.
+**Revisão:** 2026-12-01. **Base publicada:** 0.3.0.
+**Próximo marco de produto:** 0.3.1 — fechamento da série 0.3.x (`INC.3d/3e` e `PLAT.2–3`).
 
 Esta é a única fila permanente do projeto. Contratos descrevem comportamento
 implementado; RFCs descrevem propostas e seus recortes; relatórios de release
@@ -105,7 +105,7 @@ WASM.FLOAT saíram na v0.2.0 (2026-11-06).
 | Prioridade / ID | Trabalho aberto | Dono e prova de saída |
 | --- | --- | --- |
 | P0 / AUD.ELF | auditar o patch ELF da 0.2.0: `.eh_frame`/CFI de uma função cujo prólogo muda e relocação `Absolute64` aplicada num executável PIE | concluído na `0.3.0-dev`: nenhum defeito alcançável (o Cranelift AOT não emite unwind e, com `is_pic`, não gera `Absolute64`); o patch passa a recusar CGU com `.eh_frame` mudado (layout schema 4), relocação absoluta em PIE e relocação fora de alcance, caindo no link completo; regressão em `cli_elf_in_place_linker.rs` |
-| P1 / BENCH.2 | corpus representativo e contadores determinísticos de trabalho para os gates da 0.3.0 | concluído na `0.3.0-dev`: corpus `representative` (diamante, structs com destrutor em `Vec`, genérico e instâncias, chamador único), classes `generic-body`, `new-instance` e `direct-call-signature`, schema 4 com units reexecutadas, memos verificados e arquivos recompostos; linha de base em [benchmarks](benchmarks/README.md) e na [campanha 0.3.x](campaigns/0.3.x-instances-and-closures.md) |
+| P1 / BENCH.2 | corpus representativo e contadores determinísticos de trabalho para os gates da 0.3.0 | concluído na `0.3.0`: corpus `representative` (diamante, structs com destrutor em `Vec`, genérico e instâncias, chamador único), classes `generic-body`, `new-instance` e `direct-call-signature`, schema 4 com units reexecutadas, memos verificados e arquivos recompostos; resultados em [benchmarks](benchmarks/README.md) |
 | P1 / AGG.1 | reproduzir e classificar gaps de lifetime/cleanup dos fallbacks admitidos; correção local de GenArena.get com Copy e novo getRef para impedir duplicação de owners. Corrigido na v0.2.0: o vazamento do Cranelift em agregados com view (`Option<ref T>`; ~225 B por `GenArena.getRef`), por admissão de carriers no scratch da invocação, retornos `ref` com resumo provado e handle por escalares no `GenArena` | MIR/backends; resultados corretos, alloc/free e RSS limitado: `cli_agg_endurance` em C (ASan/LSan e RSS) e na JIT (RSS) passa; resultados `ptr`/`ref` promovidos pela análise de escape de endereço no AMIR (`agg1_pointer_results.aru`); residual documentado em ABI/layout (funções que tomam o endereço do próprio armazenamento, carriers no Wasm), destino dual-locus (RFC 0043) |
 | P2 / CT.4–5 e IDE | campanha de editor/playground e ampliação do corpus real | query/IDE/web/extensão; prova correspondente, sem equiparar smoke instalado ao universo de alvos |
 | P2 / SL_T, SL_P | fechar soak e evidência nativa específica antes de promover `gold` | harness/runtime; artefatos versionados por campanha e matriz descrita nos contratos |
@@ -196,7 +196,7 @@ associada. Cada candidata declara seu recorte e limitações antes da promoção
 | --- | --- | --- | --- |
 | 0.1.x / 0.1.11 | fundação publicada e fechamento autorizado da stdlib | bloqueadores, ST.0–16, regressões e distribuição do pacote exato | 0.1.11 publicada (2026-10-26) |
 | 0.2.x | motor quente e imagem dev recuperável | sessão Salsa viva, protocolo/fallback, equivalência clean e p95 ≤100 ms em edição de corpo no host/corpus de referência | 0.2.0 publicada (2026-11-06); p95 registrado, não imposto |
-| 0.3.x | granularidade por instância, closures, reflexão, holes e caminho quente nas três plataformas | gates de trabalho determinísticos (corte por símbolo, composição incremental, memos), patch/daemon em ELF, Mach-O e PE, LAMBDA L1–L3, `types.info<T>()` e holes `todo`; p95 registrado, não imposto | `planned`: [campanha 0.3.x](campaigns/0.3.x-instances-and-closures.md) aprovada em 2026-11-06 |
+| 0.3.x | granularidade por instância, closures, reflexão, holes e caminho quente nas três plataformas | gates de trabalho determinísticos (corte por símbolo, composição incremental, memos), patch/daemon em ELF, Mach-O e PE, LAMBDA L1–L3, `types.info<T>()` e holes `todo`; p95 registrado, não imposto | 0.3.0 publicada (2026-11-27, [relatório](releases/0.3.0.md)); 0.3.1 fecha `INC.3d/3e` e `PLAT.2–3` (validação nativa de `PLAT.2–3` em CI pendente) |
 | 0.4.x | qualidade de código de release mensurada | OPT/AOT oracle, segurança de alias/escape e benchmarks; LLVM opcional só após aceitação da RFC 0031, paridade e distribuição | `experimental` O2; backend novo `planned` |
 | 0.5.x | contratos portáveis de ABI, recursos e interoperabilidade | layout/calling convention por alvo, ownership/FFI e runtime; capabilities/freestanding e WIT/mobile avançam por recortes | base `partial`; expansões `planned` |
 | 0.6.x | ferramentas e armazenamento sustentáveis | CAS/GC/formatos compatíveis quando justificados; documentação/pacotes existentes evoluem, REPL/bindgen/linter por contrato | base `partial`; expansões `planned` |
@@ -269,23 +269,17 @@ promover o serviço quente.
 
 ### 0.3.x — Instâncias, closures e staging delimitado
 
-Por decisão revisada do mantenedor (2026-11-24), a 0.3.0 prioriza o fechamento
-da campanha de solidez da linguagem (Ondas 1–7: unificação de `T?` para
-`Option<T>`, separação `str`/`String`, `Send`/`Sync` estrutural, drop flags
-reais no AMIR, `ref`/`mut ref` canônico, `Clone`/`Eq`/`Display`, Maranget
-exhaustiveness, APIs coesas de stdlib, indexação/iteração com variáveis
-`Range`, tipo `!`, thunks internos de `@Export`, diagnósticos limpos e `pin_free`
-com projeções de campo), juntamente com `LAMBDA`, `CT.NEXT`, `TYP.NEXT`,
-`D0`, `HW.1–9` e `INC.3a`. Os incrementos de infraestrutura `INC.3b–e` e
-`PLAT.1–3` ficam escalonados para a 0.3.1. Ordem, estado de partida e riscos
-na [campanha 0.3.x](campaigns/0.3.x-instances-and-closures.md).
+Por decisão revisada do mantenedor (2026-11-24), a 0.3.0 priorizou o fechamento
+da campanha de solidez e polimento da linguagem (Ondas 1–7 e A–D), juntamente
+com `LAMBDA`, `CT.NEXT`, `TYP.NEXT`, `D0`, `HW.1–9`, `INC.3a–c` e `PLAT.1`.
+A 0.3.1 conclui `INC.3d/3e` e `PLAT.2–3`, encerrando a série 0.3.x.
 
 | ID | Base atual | Trabalho / gate |
 | --- | --- | --- |
-| Solidez da Linguagem (Ondas 1–7) | concluído na `0.3.0-dev` (2026-11-24) | fronteira `@Unsafe` para `ptr[T]`, `T?` como açúcar de `Option<T>`, `str` vs `String`, `Send`/`Sync` estrutural com destrutores, drop flags reais + retirada de `O007` + loop reverso de array, `ref`/`mut ref` canônico, `Clone`/`Eq`/`Display`, Maranget exhaustiveness + `or`-patterns aninhados com guarda, `Option.asMut`/`Result.asRef`/`asMut`/`HashMap.getMut`/`GenArena.tryGet*`, `Range` variável em indexação/for, tipo `!`, thunks `@Export`, diagnósticos sem jargão e `pin_free` com campos |
-| Polimento da Linguagem (Ondas A–D) | concluído na `0.3.0-dev` (2026-11-26) | Onda A: thunks C-ABI em `@Export`, ABI `extern "arandu-intrinsic"` com autoridade `trusted_stdlib`, `dual_locus` multi-bloco com rewind/alloc e rejeição `wasm32` (`T099`); Onda B: `NonNull<T>` / `mem.forget` / niche de `Option<Box<T>>`, distinção `func(A) -> R` vs `(A) -> R` vs `own () -> R + Bounds`, atributos `@NoSend`/`@NoSync`/`@UnsafeSend`/`@UnsafeSync` e precedência de `?` (`[]int?` ≡ `[](int?)`); Onda C: `Index<Idx, Out>` / `IndexMut<Idx, Out>` em `std.core.ops`, lowering em `lower_hir`, preservação de `O015MoveOutOfIndex` e fast paths nativos; Onda D: `String.asStr(): str` com `may_borrow_paths`, interpolação via `fmt.Display`, ordenação `<`/`<=`/`>`/`>=` de `str`, métodos em `mut []T` + retirada de `MutableSlice`, intrínseco `abortWithMessage` em `Option`/`Result.expectOrAbort`, `Option.take`/`replace` e limites `mem.maxAllocBytes`/`mem.maxAllocElements` em `std.alloc` |
-| INC.3a / INC.3b–e | `INC.3a` ativo (`function_hir`, `instance_hir`, `runtime_raw_unit`, `instance_contracts`, `runtime_unit`, compositor, closure CGU e corte nos importadores diretos); `INC.3b–e` diferidos para `0.3.1` | dependências por símbolo e contexto reduzido juntos (INC.3b), composição incremental por arquivo (INC.3c), menos memos verificados (INC.3d) e entrega não agregada às CGUs (INC.3e) na 0.3.1 |
-| PLAT.1–3 | `PLAT.1` daemon Windows implementado na `0.3.0-dev`; `PLAT.2–3` e validação em runners nativos diferidos para `0.3.1` | `cli_daemon` em runner Windows; patch Mach-O arm64 e PE x64 com equivalência clean em runners nativos na 0.3.1 |
+| Solidez da Linguagem (Ondas 1–7) | publicada na `0.3.0` (2026-11-27) | fronteira `@Unsafe` para `ptr[T]`, `T?` como açúcar de `Option<T>`, `str` vs `String`, `Send`/`Sync` estrutural com destrutores, drop flags reais + retirada de `O007` + loop reverso de array, `ref`/`mut ref` canônico, `Clone`/`Eq`/`Display`, Maranget exhaustiveness + `or`-patterns aninhados com guarda, `Option.asMut`/`Result.asRef`/`asMut`/`HashMap.getMut`/`GenArena.tryGet*`, `Range` variável em indexação/for, tipo `!`, thunks `@Export`, diagnósticos sem jargão e `pin_free` com campos |
+| Polimento da Linguagem (Ondas A–D) | publicada na `0.3.0` (2026-11-27) | Onda A: thunks C-ABI em `@Export`, ABI `extern "arandu-intrinsic"` com autoridade `trusted_stdlib`, `dual_locus` multi-bloco com rewind/alloc e rejeição `wasm32` (`T099`); Onda B: `NonNull<T>` / `mem.forget` / niche de `Option<Box<T>>`, distinção `func(A) -> R` vs `(A) -> R` vs `own () -> R + Bounds`, atributos `@NoSend`/`@NoSync`/`@UnsafeSend`/`@UnsafeSync` e precedência de `?` (`[]int?` ≡ `[](int?)`); Onda C: `Index<Idx, Out>` / `IndexMut<Idx, Out>` em `std.core.ops`, lowering em `lower_hir`, preservação de `O015MoveOutOfIndex` e fast paths nativos; Onda D: `String.asStr(): str` com `may_borrow_paths`, interpolação via `fmt.Display`, ordenação `<`/`<=`/`>`/`>=` de `str`, métodos em `mut []T` + retirada de `MutableSlice`, intrínseco `abortWithMessage` em `Option`/`Result.expectOrAbort`, `Option.take`/`replace` e limites `mem.maxAllocBytes`/`mem.maxAllocElements` em `std.alloc` |
+| INC.3a–e | `INC.3a–c` publicados na `0.3.0`; `INC.3d/3e` implementados na `0.3.1-dev` (2026-12-01) | corte nos importadores diretos (`INC.3a`), `declaration_slice` por símbolo (`INC.3b`), composição incremental por arquivo (`INC.3c`, 9→1 arquivos recompostos), regressão de teto de memos + endurance 1000 edições (`INC.3d`) e entrega não agregada indexada às CGUs com `CguProgramIndex` e `CRANELIFT_IDENTITY` 0.138.0 (`INC.3e`); resultados em [benchmarks](benchmarks/README.md) |
+| PLAT.1–3 | `PLAT.1` publicado na `0.3.0`; `PLAT.2–3` implementados localmente na `0.3.1-dev` (2026-12-01) | daemon Windows (`PLAT.1`), patch in-place Mach-O arm64 com `brk #0` e recálculo in-process de `LC_CODE_SIGNATURE` ad-hoc (`PLAT.2`), e patch in-place PE x64 com `/OPT:NOREF,NOICF`, `/MAP` (`link.exe`/`lld-link`) e recusa de `ADDR64` (`PLAT.3`); testes unitários cross-platform verdes no Linux, promoção aguarda runners nativos macOS arm64 e Windows x64 no CI |
 | LAMBDA / [RFC 0032](rfcs/0032-closures-ossa-capture-modes-and-first-class-functions.md) | concluído na `0.3.0-dev`: L1–L3, `own once`, temporários e `extern "C"` validado | L1 callbacks não escapantes por desfuncionalização; L2 valor função `{code, env}` e chamada indireta nos quatro backends; L3 closures escapantes e com dono; capturas verificadas pelo OSSA e paridade C/Cranelift/Wasm |
 | CT.NEXT / [RFC 0013](rfcs/0013-deterministic-ctfe-and-comptime-metaprogramming.md) §10.1 | C2 implementado na `0.3.0-dev` (2026-11-19): `types.info<T>()` em `std.core.types` devolve `TypeInfo` com caminho canônico do módulo declarante, `TypeKind`, layout do alvo, `[]FieldInfo`/`[]VariantInfo` e `isComplete` pela visibilidade da chamada; lowering após a monomorfização, igual no CTFE e em runtime; num `const` vive em armazenamento estático | API de reflexão (C3) e atributos executáveis ficam na 0.4+; padrões aceitam caminho de módulo (`types.TypeKind.Struct =>`) e `..` em struct; `let` ainda não desestrutura struct |
 | D0 — dados estáticos com ponteiros | implementado na `0.3.0-dev` (2026-11-19) | imagem estática com objetos próprios e relocações nos 4 backends (Cranelift `write_data_addr`, LLVM `ptr`, Wasm endereço absoluto, C passo em `main`); `static mut` com `str`, `[]u8`, fatias e arrays de texto; `const` com fatia de elementos vive em armazenamento estático com origem `'static` no solver de empréstimos; CTFE avalia fatias e `ref` compartilhado (como `const fn` do Rust), `mut ref` segue fora (T044). Paridade JIT/`--opt`/C+ASan/Wasm/LLVM |
@@ -373,9 +367,10 @@ funcionalidades obrigatórias para 2.0.
 
 Contrato e regressões vivem em [comptime core](arandu-comptime-core-v0.1.md),
 [ABI/layout](arandu-abi-layout-v0.1.md) e [RFC 0013](rfcs/0013-deterministic-ctfe-and-comptime-metaprogramming.md).
-`mem.sizeOf<T>()`/`mem.alignOf<T>()` e `@sizeOf`/`@alignOf` são existentes;
-`embed.bytes`, `embed.str`, `types.info<T>()`, quote/splicing e atributos
-customizados permanecem propostas, não APIs liberadas por esta revisão.
+`mem.sizeOf<T>()`/`mem.alignOf<T>()`, `@sizeOf`/`@alignOf` e `types.info<T>()`
+(C2, `std.core.types`) são existentes; `embed.bytes`, `embed.str`,
+quote/splicing e atributos customizados permanecem propostas, não APIs liberadas
+por esta revisão.
 
 ### Agregados e workload real
 
@@ -401,7 +396,7 @@ antes/depois. Contagem de malloc do processo não mede apenas LUT nem prova leak
 | --- | --- | --- |
 | Fundação 0.1 | `done` | fingerprints/closure e artefato verificados, cutoff de trivia, chaves CGU canônicas, sidecars, reuse sem link e patch ELF fail-closed Linux; CLI ainda cria DB nova |
 | Motor quente 0.2 | `done` (v0.2.0) | sessão viva, daemon fail-closed, patch em slots e equivalência clean em Linux x86-64 ELF; endurance de 1000 edições; matriz instalada Linux/macOS/Windows; p95 registrado sem host de referência; macOS/Windows com link completo |
-| Instâncias 0.3 | `partial` | produtores/compositor e closure CGU ativos, regressões de instância nova e objetos clean; faltam dependências por símbolo, composição incremental, entrega não agregada, retenção e patch Mach-O/PE (INC.3a–e e PLAT.1–3 na [campanha 0.3.x](campaigns/0.3.x-instances-and-closures.md)) |
+| Instâncias 0.3 | `done` (Linux) / `partial` (macOS/Windows) | `INC.3a–e` ativos (corte por símbolo, composição incremental por arquivo, teto de memos, entrega CGU indexada) e `PLAT.1–3` implementados localmente (daemon Windows + patch in-place Mach-O arm64 e PE x64); falta validação nativa de `PLAT.2–3` em runners macOS arm64 e Windows x64 |
 
 CAS remoto/distribuído e persistência de IR são decisões posteriores ao perfil
 do caminho quente; nenhuma delas autoriza serializar o grafo Salsa.
@@ -478,7 +473,7 @@ e interoperabilidade nativa com o padrão Apache Arrow.
 | IDE.2 — recuperação por item | `partial` | CST/recovery e queries existentes; memoização granular do caminho recuperado sem diagnósticos duplicados e sem relaxar execução estrita |
 | IDE.3 — ranking | `partial` na integração | DTO neutro e adapter LSP expõem sort/filter; comprovar a mesma ordem no cliente Monaco e LSP |
 | IDE.4 — apresentação | `done` na engine | hover/completion/signature usam `arandu_ide`; preservar assinaturas/doc comments e testar paridade entre clientes |
-| IDE.5 — typed holes / [RFC 0036](rfcs/0036-typed-holes-and-integrated-semantic-tooling.md) | `planned` | contrato próprio, completion/tipos úteis e execução bloqueada enquanto houver holes |
+| IDE.5 — typed holes / [RFC 0036](rfcs/0036-typed-holes-and-integrated-semantic-tooling.md) | `done` no recorte H1 | `todo` com `T102`, DTO estruturado no LSP (dica inline do goal e replacements), bloqueio de build/run/testes/CTFE e testes stdio E2E + Extension Host; holes avançados continuam proposta |
 | IDE.6 — site/artefato web | `partial` | API/build wasm existentes; comprovar publicação reprodutível e integração do site na revisão que o publica, sem prometer tamanho fixo |
 
 As etapas de engine acompanham 0.2/0.3 conforme dependências. Publicação no site

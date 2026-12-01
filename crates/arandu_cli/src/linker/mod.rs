@@ -216,6 +216,9 @@ fn link_objects_with_mode(
         workspace
             .copy_output(output)
             .map_err(|error| link_failure(output, error.to_string()))?;
+        if patchable {
+            crate::linker_pe::normalize_patchable_pe_timestamps(output)?;
+        }
         if let Some(map_dest) = map_output {
             let _ = workspace.copy_map(map_dest);
         }

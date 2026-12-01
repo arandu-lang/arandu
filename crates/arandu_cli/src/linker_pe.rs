@@ -688,6 +688,154 @@ fn apply_coff_x64_relocation(
     true
 }
 
+/// Zeros input-derived `/Brepro` `TimeDateStamp` fields in a freshly linked
+/// patchable PE32+ executable (`COFF.TimeDateStamp` and every
+/// `IMAGE_DEBUG_DIRECTORY.TimeDateStamp`), analogous to `-Wl,--build-id=none`
+/// on Linux ELF. This ensures an in-place patched PE and a clean build of the
+/// same edited source are byte-for-byte identical.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn normalize_patchable_pe_timestamps(executable_path: &Path) -> Result<(), CliFailure> {
+    let mut bytes = fs::read(executable_path).map_err(|error| {
+        failure(
+            "read PE artifact to normalize timestamps",
+            executable_path,
+            error.to_string(),
+        )
+    })?;
+    if zero_pe_timestamps(&mut bytes) {
+        fs::write(executable_path, &bytes).map_err(|error| {
+            failure(
+                "write normalized PE artifact",
+                executable_path,
+                error.to_string(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Zeros `COFF.TimeDateStamp` and `IMAGE_DEBUG_DIRECTORY.TimeDateStamp` entries
+/// in-place inside a PE32+ buffer, refreshing `OptionalHeader.CheckSum` if
+/// non-zero. Returns `true` if any byte was modified.
+fn zero_pe_timestamps(bytes: &mut [u8]) -> bool {
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return false;
+    }
+    let pe_off = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    // PE signature (4) + COFF header (20) + PE32+ Optional Header fixed fields (112)
+    // + at least 7 DataDirectory entries (7 * 8 = 56) for IMAGE_DIRECTORY_ENTRY_DEBUG (index 6).
+    let Some(coff_off) = pe_off.checked_add(4) else {
+        return false;
+    };
+    let Some(opt_off) = coff_off.checked_add(20) else {
+        return false;
+    };
+    if opt_off + 2 > bytes.len() || &bytes[pe_off..pe_off + 4] != b"PE\0\0" {
+        return false;
+    }
+    let num_sections = u16::from_le_bytes([bytes[coff_off + 2], bytes[coff_off + 3]]) as usize;
+    let opt_size = u16::from_le_bytes([bytes[coff_off + 16], bytes[coff_off + 17]]) as usize;
+    let opt_magic = u16::from_le_bytes([bytes[opt_off], bytes[opt_off + 1]]);
+    if opt_magic != 0x020B {
+        // Only PE32+ (x86-64).
+        return false;
+    }
+
+    let mut changed = false;
+    // 1. COFF FileHeader.TimeDateStamp at `coff_off + 4..coff_off + 8`.
+    if bytes[coff_off + 4..coff_off + 8] != [0, 0, 0, 0] {
+        bytes[coff_off + 4..coff_off + 8].fill(0);
+        changed = true;
+    }
+
+    // 2. IMAGE_DIRECTORY_ENTRY_DEBUG (index 6) in PE32+ DataDirectory
+    // starts at `opt_off + 112 + 6 * 8 = opt_off + 160`.
+    if opt_size >= 168 && opt_off + 168 <= bytes.len() {
+        let debug_rva = u32::from_le_bytes([
+            bytes[opt_off + 160],
+            bytes[opt_off + 161],
+            bytes[opt_off + 162],
+            bytes[opt_off + 163],
+        ]) as u64;
+        let debug_size = u32::from_le_bytes([
+            bytes[opt_off + 164],
+            bytes[opt_off + 165],
+            bytes[opt_off + 166],
+            bytes[opt_off + 167],
+        ]) as usize;
+        if debug_rva != 0 && debug_size >= 28 {
+            let sec_table_off = opt_off + opt_size;
+            if let Some(debug_file_off) =
+                pe_rva_to_file_offset(bytes, sec_table_off, num_sections, debug_rva)
+            {
+                let entries = debug_size / 28;
+                for idx in 0..entries {
+                    let entry_off = debug_file_off + idx * 28;
+                    if entry_off + 28 > bytes.len() {
+                        break;
+                    }
+                    // IMAGE_DEBUG_DIRECTORY.TimeDateStamp is at offset +4..+8.
+                    if bytes[entry_off + 4..entry_off + 8] != [0, 0, 0, 0] {
+                        bytes[entry_off + 4..entry_off + 8].fill(0);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if changed {
+        refresh_pe_checksum_if_present(bytes);
+    }
+    changed
+}
+
+fn pe_rva_to_file_offset(
+    bytes: &[u8],
+    sec_table_off: usize,
+    num_sections: usize,
+    rva: u64,
+) -> Option<usize> {
+    for i in 0..num_sections {
+        let off = sec_table_off.checked_add(i * 40)?;
+        if off + 40 > bytes.len() {
+            return None;
+        }
+        let virt_size = u32::from_le_bytes([
+            bytes[off + 8],
+            bytes[off + 9],
+            bytes[off + 10],
+            bytes[off + 11],
+        ]) as u64;
+        let virt_addr = u32::from_le_bytes([
+            bytes[off + 12],
+            bytes[off + 13],
+            bytes[off + 14],
+            bytes[off + 15],
+        ]) as u64;
+        let raw_size = u32::from_le_bytes([
+            bytes[off + 16],
+            bytes[off + 17],
+            bytes[off + 18],
+            bytes[off + 19],
+        ]) as u64;
+        let raw_ptr = u32::from_le_bytes([
+            bytes[off + 20],
+            bytes[off + 21],
+            bytes[off + 22],
+            bytes[off + 23],
+        ]) as u64;
+        let span = virt_size.max(raw_size);
+        if rva >= virt_addr && rva < virt_addr.saturating_add(span) {
+            let delta = rva - virt_addr;
+            if delta < raw_size {
+                return usize::try_from(raw_ptr.checked_add(delta)?).ok();
+            }
+        }
+    }
+    None
+}
+
 /// Recomputes the PE Optional Header `CheckSum` field if it was non-zero.
 fn refresh_pe_checksum_if_present(bytes: &mut [u8]) {
     if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
@@ -829,5 +977,43 @@ Address  Size     Align Out     In      Symbol
             0x2000,
             0,
         ));
+    }
+
+    #[test]
+    fn zero_pe_timestamps_clears_coff_and_debug_directory_stamps() {
+        // Minimal synthetic PE32+ image with 1 section (`.rdata` at RVA 0x2000,
+        // raw offset 0x200) holding a 28-byte IMAGE_DEBUG_DIRECTORY entry.
+        let mut pe = vec![0u8; 0x400];
+        pe[0..2].copy_from_slice(b"MZ");
+        let pe_off = 0x80usize;
+        pe[0x3C..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
+        pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+
+        let coff_off = pe_off + 4;
+        pe[coff_off + 2..coff_off + 4].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections
+        pe[coff_off + 4..coff_off + 8].copy_from_slice(&0x89A7_F639u32.to_le_bytes()); // TimeDateStamp
+        let opt_size = 240u16;
+        pe[coff_off + 16..coff_off + 18].copy_from_slice(&opt_size.to_le_bytes());
+
+        let opt_off = coff_off + 20;
+        pe[opt_off..opt_off + 2].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
+        // DataDirectory[6] (Debug) at opt_off + 160
+        pe[opt_off + 160..opt_off + 164].copy_from_slice(&0x2000u32.to_le_bytes());
+        pe[opt_off + 164..opt_off + 168].copy_from_slice(&28u32.to_le_bytes());
+
+        // Section 0 header at opt_off + 240
+        let sec_off = opt_off + usize::from(opt_size);
+        pe[sec_off + 8..sec_off + 12].copy_from_slice(&0x100u32.to_le_bytes()); // VirtualSize
+        pe[sec_off + 12..sec_off + 16].copy_from_slice(&0x2000u32.to_le_bytes()); // VirtualAddress
+        pe[sec_off + 16..sec_off + 20].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+        pe[sec_off + 20..sec_off + 24].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+
+        // IMAGE_DEBUG_DIRECTORY at raw offset 0x200, TimeDateStamp at +4
+        pe[0x204..0x208].copy_from_slice(&0x89A7_F639u32.to_le_bytes());
+
+        assert!(zero_pe_timestamps(&mut pe));
+        assert_eq!(&pe[coff_off + 4..coff_off + 8], &[0, 0, 0, 0]);
+        assert_eq!(&pe[0x204..0x208], &[0, 0, 0, 0]);
+        assert!(!zero_pe_timestamps(&mut pe));
     }
 }

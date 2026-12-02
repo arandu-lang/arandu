@@ -1,0 +1,25 @@
+// OPT-LEVEL: O2
+// OPT-FUNC: compute_norm
+// OPT-CHECK: pass=inst_simplify kind=passed
+// OPT-CHECK: pass=gvn kind=passed
+// HEAP-ALLOCS: 0
+
+func compute_norm(x: u32, y: int): int {
+    let scaled: u32 = (x * (1 as u32)) + (0 as u32)
+    let div_pow2: u32 = scaled / (8 as u32)
+    let a: int = y + 5
+    let b: int = 5 + y
+    return (div_pow2 as int) + (a + b)
+}
+
+func float_ieee_identity(f: f64): f64 {
+    return (f + 0.0) * 1.0
+}
+
+func main(): int {
+    let r: f64 = float_ieee_identity(2.5)
+    if r == r {
+        return compute_norm(32 as u32, 3)
+    }
+    return 0
+}

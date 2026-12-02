@@ -1,0 +1,18 @@
+// OPT-LEVEL: O2
+// OPT-FUNC: overwrite_and_forward
+// OPT-CHECK: pass=memory_opt kind=passed
+// HEAP-ALLOCS: 0
+
+struct Pair { a: int, b: int }
+
+func overwrite_and_forward(x: int, y: int): int {
+    let mut p = Pair { a: x, b: y }
+    p.a = y * 3
+    let u: int = p.a
+    let v: int = p.a
+    return u + v
+}
+
+func main(): int {
+    return overwrite_and_forward(5, 7)
+}

@@ -1,28 +1,31 @@
-//! Bounds-check elimination from dominating guards.
+//! Bounds-check elimination from dominating guards and Value-Range Analysis (`OPT.4`).
 //!
 //! The design follows Go's `prove` pass and LLVM's `ConstraintElimination`: a
 //! fact `a < b` holds in every block dominated by the edge of a branch that
 //! tested it. An index access `s[i]` is proven when such a fact says
-//! `i < len(s)` for the very same SSA values.
+//! `i < len(s)` for the very same SSA values, and either `i` is unsigned OR
+//! [`crate::dataflow::ValueRangeInfo`] proves `i >= 0` at the access block.
 //!
-//! Both of those passes had to retract proofs built from arithmetic: `+`, `-`
+//! Both Go and LLVM had to retract proofs built from arithmetic: `+`, `-`
 //! and `*` wrap in Arandu, so `pos + n <= len` says nothing about `pos + k`.
-//! This pass therefore derives no fact through arithmetic and accepts only
-//! unsigned comparisons, where `i < len` alone excludes every out-of-range
-//! index. Values are identified through single-definition temps, following
-//! copies, so a temp redefined on some path never carries a fact.
+//! This pass therefore derives no relational guard fact through wrapping
+//! arithmetic and only discharges signed indices when non-negativity is
+//! independently proven by range analysis without overflow.
 
 use crate::amir::{
     AmirFunc, AmirOperand, AmirRvalue, AmirStmt, AmirTerminator, BlockId, Dominators, TempId,
 };
+use crate::dataflow::ValueRangeInfo;
+use crate::literal_pool::AmirLiteralPool;
 use crate::ops::BinaryOp;
 use crate::types::{ArType, TypeInterner};
 
-/// Marks every slice index access proven in bounds, reusing cached [`Dominators`]
+/// Marks every slice index access proven in bounds, reusing cached analyses
 /// and returning how many bounds checks were discharged.
 pub(crate) fn eliminate_bounds_checks_with_analyses(
     func: &mut AmirFunc,
     interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
     analyses: &mut crate::pass_manager::AnalysisManager,
 ) -> usize {
     let values = Values::new(func);
@@ -30,7 +33,33 @@ pub(crate) fn eliminate_bounds_checks_with_analyses(
     if guards.iter().all(Vec::is_empty) {
         return 0;
     }
-    let dominators = analyses.dominators(func);
+
+    let (dominators, rpo, _loops) = analyses.cfg_analyses(func);
+    let mut needs_signed_vra = false;
+    for block in &func.blocks {
+        for stmt_id in func.block_stmt_ids(block.id) {
+            if let AmirStmt::Assign {
+                rhs:
+                    AmirRvalue::IndexAccess {
+                        index: AmirOperand::Copy(index) | AmirOperand::Move(index),
+                        in_bounds: false,
+                        ..
+                    },
+                ..
+            } = func.stmt(stmt_id)
+                && is_signed_integer(func, *index, interner)
+            {
+                needs_signed_vra = true;
+                break;
+            }
+        }
+        if needs_signed_vra {
+            break;
+        }
+    }
+
+    let vra = needs_signed_vra.then(|| ValueRangeInfo::analyze(func, rpo, interner, literal_pool));
+
     let mut proven = Vec::new();
     for block in &func.blocks {
         let facts = dominating_facts(block.id, dominators, &guards);
@@ -53,10 +82,25 @@ pub(crate) fn eliminate_bounds_checks_with_analyses(
             if !matches!(
                 interner.resolve(func.temps[base.as_usize()].ty),
                 ArType::Slice(_) | ArType::MutSlice(_)
-            ) || !is_unsigned(func, *index, interner)
-            {
+            ) {
                 continue;
             }
+            let non_negative = if is_unsigned(func, *index, interner) {
+                true
+            } else if is_signed_integer(func, *index, interner) {
+                vra.as_ref().is_some_and(|info| {
+                    info.is_non_negative(block.id, *index)
+                        || values
+                            .root(*index)
+                            .is_some_and(|root| info.is_non_negative(block.id, root))
+                })
+            } else {
+                false
+            };
+            if !non_negative {
+                continue;
+            }
+
             let (Some(slice), Some(index)) = (values.root(*base), values.root(*index)) else {
                 continue;
             };
@@ -172,14 +216,14 @@ fn guard_facts(
         else {
             continue;
         };
-        if !is_unsigned(func, *left, interner) || !is_unsigned(func, *right, interner) {
+        if !is_integer(func, *left, interner) || !is_integer(func, *right, interner) {
             continue;
         }
         let (Some(left), Some(right)) = (values.root(*left), values.root(*right)) else {
             continue;
         };
         // `l < r` and `r > l` hold on the true edge; `l >= r` and `r <= l`
-        // fail on the false edge. Each yields `l < r` for unsigned operands.
+        // fail on the false edge.
         let (target, fact) = match op {
             BinaryOp::Lt => (*if_true, (left, right)),
             BinaryOp::Gt => (*if_true, (right, left)),
@@ -218,9 +262,181 @@ fn dominating_facts(
     facts
 }
 
+fn is_integer(func: &AmirFunc, temp: TempId, interner: &TypeInterner) -> bool {
+    matches!(
+        interner.resolve(func.temps[temp.as_usize()].ty),
+        ArType::Primitive(primitive) if primitive.is_integer()
+    )
+}
+
 fn is_unsigned(func: &AmirFunc, temp: TempId, interner: &TypeInterner) -> bool {
     matches!(
         interner.resolve(func.temps[temp.as_usize()].ty),
         ArType::Primitive(primitive) if primitive.is_integer() && !primitive.is_signed()
     )
+}
+
+fn is_signed_integer(func: &AmirFunc, temp: TempId, interner: &TypeInterner) -> bool {
+    matches!(
+        interner.resolve(func.temps[temp.as_usize()].ty),
+        ArType::Primitive(primitive) if primitive.is_integer() && primitive.is_signed()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SymbolId;
+    use crate::amir::{AmirBasicBlock, AmirConstant, AmirStmtTable, AmirTemp};
+    use crate::cfg::compute_cfg_edges;
+    use crate::layout::DenseRange;
+    use crate::types::Primitive;
+
+    fn mk_temp(id: usize, ty: crate::types::TypeId) -> AmirTemp {
+        AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span: crate::Span::new(0, 0, 0),
+        }
+    }
+
+    #[test]
+    fn signed_index_requires_non_negative_range_before_discharging() {
+        let interner = TypeInterner::new();
+        let i32_ty = interner.intern(ArType::Primitive(Primitive::I32));
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let slice_ty = interner.intern(ArType::Slice(u8_ty));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let mut pool = AmirLiteralPool::default();
+        let zero = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("0")));
+
+        // Build CFG:
+        // b0: t2 = i >= 0; branch(t2, b1, b3)
+        // b1: t3 = len(s); t4 = i < t3; branch(t4, b2, b3)
+        // b2: t5 = s[i]  -> MUST be discharged (`in_bounds = true`)!
+        // b3: return
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        let s0 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(2),
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::GtEqual,
+                left: AmirOperand::Copy(TempId::from_usize(1)),
+                right: zero,
+            },
+        });
+        crate::amir::program::extend_block_range(&mut r0, s0);
+
+        let mut r1 = DenseRange::empty();
+        let s1 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(3),
+            rhs: AmirRvalue::Len(AmirOperand::Copy(TempId::from_usize(0))),
+        });
+        let s2 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(4),
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: AmirOperand::Copy(TempId::from_usize(1)),
+                right: AmirOperand::Copy(TempId::from_usize(3)),
+            },
+        });
+        crate::amir::program::extend_block_range(&mut r1, s1);
+        crate::amir::program::extend_block_range(&mut r1, s2);
+
+        let mut r2 = DenseRange::empty();
+        let s3 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(5),
+            rhs: AmirRvalue::IndexAccess {
+                base: AmirOperand::Copy(TempId::from_usize(0)),
+                index: AmirOperand::Copy(TempId::from_usize(1)),
+                in_bounds: false,
+            },
+        });
+        crate::amir::program::extend_block_range(&mut r2, s3);
+
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r0,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(3),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: r1,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(4)),
+                    if_true: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(3),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: r2,
+                terminator: AmirTerminator::Return,
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: SymbolId::new(0, 0),
+            return_type: u8_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(0), TempId::from_usize(1)],
+            locals: Vec::new(),
+            temps: vec![
+                mk_temp(0, slice_ty),
+                mk_temp(1, i32_ty),
+                mk_temp(2, bool_ty),
+                mk_temp(3, i32_ty),
+                mk_temp(4, bool_ty),
+                mk_temp(5, u8_ty),
+            ],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+
+        let mut am = crate::pass_manager::AnalysisManager::new();
+        let discharged =
+            eliminate_bounds_checks_with_analyses(&mut func, &interner, &pool, &mut am);
+        assert_eq!(discharged, 1);
+
+        // If the non-negativity guard is removed (b0 jumps unconditionally to b1),
+        // negative `i < len(s)` MUST NOT be discharged!
+        func.blocks[0].terminator = AmirTerminator::Goto {
+            target: BlockId::from_usize(1),
+            args: Vec::new(),
+        };
+        if let AmirStmt::Assign {
+            rhs: AmirRvalue::IndexAccess { in_bounds, .. },
+            ..
+        } = func.stmt_mut(s3)
+        {
+            *in_bounds = false;
+        }
+        func.cfg = compute_cfg_edges(&func.blocks);
+        am.invalidate(crate::pass_manager::PreservedAnalyses::none());
+        let discharged_unguarded =
+            eliminate_bounds_checks_with_analyses(&mut func, &interner, &pool, &mut am);
+        assert_eq!(discharged_unguarded, 0);
+    }
 }

@@ -14,7 +14,8 @@ use crate::remarks::MetricValue;
 use crate::{
     Diagnostic, bounds_check_elim::eliminate_bounds_checks_with_analyses,
     dce::mark_sweep_dce_with_removable_calls, gvn::gvn_with_dominators_counted,
-    licm::licm_with_analyses, loop_deletion::delete_dead_loops_with_analyses, sccp::sccp,
+    inst_simplify::inst_simplify, licm::licm_with_analyses,
+    loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt, sccp::sccp,
     simplify_cfg::simplify_cfg_with_interner, sroa::sroa,
 };
 
@@ -61,6 +62,47 @@ impl FunctionPass for SccpPass {
     }
 }
 
+/// Well-founded typed algebraic canonicalization and bounded reassociation (`OPT.5`).
+struct InstSimplifyPass;
+
+impl FunctionPass for InstSimplifyPass {
+    fn name(&self) -> &'static str {
+        "inst_simplify"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let doms = resources.analyses.dominators(func);
+        let rewritten = inst_simplify(func, resources.literal_pool, resources.interner, doms);
+        if rewritten > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "inst_simplify",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!("canonicalized {rewritten} expression(s)"),
+                None,
+                None,
+                smallvec![("rewritten", MetricValue::Uint(rewritten as u64))],
+            );
+        }
+        Ok(outcome(rewritten > 0, PreservedAnalyses::cfg_only()))
+    }
+}
+
 /// Scalar Replacement of Aggregates — limited to aggregate field forwarding.
 ///
 /// Propagates scalar operands from `StructLiteral`/`Tuple` assignments into
@@ -103,7 +145,7 @@ impl FunctionPass for SroaPass {
     }
 }
 
-/// Global Value Numbering (GVN).
+/// Scoped DomTree Global Value Numbering (GVN).
 struct GvnPass;
 
 impl FunctionPass for GvnPass {
@@ -144,6 +186,84 @@ impl FunctionPass for GvnPass {
     }
 }
 
+/// Layered load forwarding & DSE (`OPT.6`: intra-block at O1/Os, +MemorySSA at O2).
+struct MemoryOptPass {
+    use_memory_ssa: bool,
+}
+
+impl FunctionPass for MemoryOptPass {
+    fn name(&self) -> &'static str {
+        "memory_opt"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let (doms, alias, mssa) = resources.analyses.mem_opt_analyses(
+            func,
+            resources.interner,
+            resources.symbols,
+            self.use_memory_ssa,
+        );
+        #[cfg(debug_assertions)]
+        if let Some(m) = mssa
+            && let Err(reason) = m.validate(func, doms)
+        {
+            let span = func_remark_span(func);
+            return Err(crate::Diagnostic::ice(
+                crate::DiagCode::ICEO001,
+                format!("MemorySSA invariant failed: {reason}"),
+                span,
+            ));
+        }
+        let stats = run_memory_opt(func, doms, alias, mssa, resources.symbols);
+        let total = stats.total_changes();
+        if total > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "memory_opt",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!(
+                    "forwarded {} load(s) ({} global) and eliminated {} dead store(s)",
+                    stats.local_loads_forwarded + stats.global_loads_forwarded,
+                    stats.global_loads_forwarded,
+                    stats.local_stores_eliminated
+                ),
+                None,
+                None,
+                smallvec![
+                    (
+                        "local_forwarded",
+                        MetricValue::Uint(stats.local_loads_forwarded as u64),
+                    ),
+                    (
+                        "global_forwarded",
+                        MetricValue::Uint(stats.global_loads_forwarded as u64),
+                    ),
+                    (
+                        "stores_eliminated",
+                        MetricValue::Uint(stats.local_stores_eliminated as u64),
+                    ),
+                ],
+            );
+        }
+        Ok(outcome(total > 0, PreservedAnalyses::cfg_only()))
+    }
+}
+
 /// Mark-sweep dead code elimination (keeps side effects and jump arguments).
 struct MarkSweepDcePass;
 
@@ -171,7 +291,7 @@ impl FunctionPass for MarkSweepDcePass {
     }
 }
 
-/// Bounds-check elimination from dominating unsigned guards.
+/// Bounds-check elimination from dominating guards and Value-Range Analysis (`OPT.4`).
 struct BoundsCheckElimPass;
 
 impl FunctionPass for BoundsCheckElimPass {
@@ -193,7 +313,12 @@ impl FunctionPass for BoundsCheckElimPass {
         resources: &mut PassResources<'_>,
     ) -> Result<PassOutcome, Diagnostic> {
         let discharged = resources.interner.map_or(0, |interner| {
-            eliminate_bounds_checks_with_analyses(func, interner, resources.analyses)
+            eliminate_bounds_checks_with_analyses(
+                func,
+                interner,
+                resources.literal_pool,
+                resources.analyses,
+            )
         });
         if discharged > 0
             && let Some(collector) = resources.remarks.as_deref_mut()
@@ -253,8 +378,8 @@ impl FunctionPass for LoopDeletionPass {
 
 /// Loop-Invariant Code Motion.
 ///
-/// Hoists pure, dominating computations out of natural loops so the register
-/// allocator can keep them in registers across iterations.
+/// Hoists pure, dominating computations (and safe invariant loads / header GenGet)
+/// out of natural loops so registers remain hot across iterations.
 struct LicmPass;
 
 impl FunctionPass for LicmPass {
@@ -283,7 +408,7 @@ impl FunctionPass for LicmPass {
             resources.symbols,
             resources.remarks.as_deref_mut(),
         );
-        // LICM moves pure assigns to existing preheaders without altering CFG edges.
+        // LICM moves statements to existing preheaders without altering CFG edges.
         Ok(outcome(hoisted > 0, PreservedAnalyses::cfg_only()))
     }
 }
@@ -349,21 +474,18 @@ impl FunctionPass for LastUseMovePass {
 
 /// Builds the standard pass sequence for `level`.
 ///
-/// O1 runs baseline simplification (SCCP → bounds-check elimination → loop
-/// deletion → DCE → SimplifyCFG).
-/// O2 adds SROA, GVN and LICM before the O1 core.
-///
-/// LICM runs after SCCP so folded constants are visible to the invariance
-/// analysis, and before DCE so hoisted copies that turn out dead are collected
-/// in the same round.
-///
-/// The checked O2 entrypoint also scalarizes nonescaping Copy local fields and
-/// eliminates scalar self-tail recursion before this type-independent fixpoint.
+/// O1 runs baseline simplification (`SCCP` -> `InstSimplify` -> `MemoryOpt`
+/// local -> `BoundsCheckElim` -> `LoopDeletion` -> `DCE` -> `SimplifyCFG`).
+/// O2 adds `SROA`, `GVN`, `MemorySSA` forwarding and `LICM`.
 pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
     match level {
         OptLevel::O0 => Vec::new(),
         OptLevel::O1 => vec![
             Box::new(SccpPass),
+            Box::new(InstSimplifyPass),
+            Box::new(MemoryOptPass {
+                use_memory_ssa: false,
+            }),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),
             Box::new(MarkSweepDcePass),
@@ -372,6 +494,10 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
         ],
         OptLevel::Os => vec![
             Box::new(SccpPass),
+            Box::new(InstSimplifyPass),
+            Box::new(MemoryOptPass {
+                use_memory_ssa: false,
+            }),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),
             Box::new(MarkSweepDcePass),
@@ -381,8 +507,12 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
         ],
         OptLevel::O2 => vec![
             Box::new(SroaPass),
+            Box::new(InstSimplifyPass),
             Box::new(GvnPass),
             Box::new(SccpPass),
+            Box::new(MemoryOptPass {
+                use_memory_ssa: true,
+            }),
             Box::new(LicmPass),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),

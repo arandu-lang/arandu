@@ -6,10 +6,12 @@
 //! [`AnalysisId`] so statistics and invalidation order stay strictly
 //! deterministic.
 
+use crate::SymbolTable;
 use crate::alias_analysis::PlaceAliasAnalysis;
 use crate::amir::{AmirFunc, BlockId, Dominators, reverse_post_order};
 use crate::borrow_facts::{FuncBorrowFacts, analyze_borrow_facts, analyze_borrow_facts_with_types};
 use crate::loop_info::LoopForest;
+use crate::memory_ssa::MemorySsa;
 use crate::types::TypeInterner;
 
 /// Stable dense identifier for analyses cached in [`AnalysisManager`].
@@ -21,10 +23,11 @@ pub enum AnalysisId {
     LoopForest = 2,
     PlaceAlias = 3,
     BorrowFacts = 4,
+    MemorySsa = 5,
 }
 
 impl AnalysisId {
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::Dominators,
@@ -32,6 +35,7 @@ impl AnalysisId {
         Self::LoopForest,
         Self::PlaceAlias,
         Self::BorrowFacts,
+        Self::MemorySsa,
     ];
 
     #[must_use]
@@ -52,6 +56,7 @@ impl AnalysisId {
             Self::LoopForest => "loop_forest",
             Self::PlaceAlias => "place_alias",
             Self::BorrowFacts => "borrow_facts",
+            Self::MemorySsa => "memory_ssa",
         }
     }
 }
@@ -113,6 +118,10 @@ impl PreservedAnalyses {
         }
         if !self.contains(AnalysisId::Dominators) {
             self = self.abandon(AnalysisId::LoopForest);
+            self = self.abandon(AnalysisId::MemorySsa);
+        }
+        if !self.contains(AnalysisId::PlaceAlias) {
+            self = self.abandon(AnalysisId::MemorySsa);
         }
         self
     }
@@ -192,6 +201,7 @@ pub struct AnalysisManager {
     loop_forest: Option<LoopForest>,
     place_alias: Option<PlaceAliasAnalysis>,
     borrow_facts: Option<FuncBorrowFacts>,
+    memory_ssa: Option<MemorySsa>,
     stats: AnalysisStats,
 }
 
@@ -259,6 +269,98 @@ impl AnalysisManager {
             .loop_forest
             .get_or_insert_with(|| LoopForest::compute(func, doms));
         (doms, rpo.as_slice(), loops)
+    }
+
+    /// Borrows [`Dominators`], reverse post-order, [`LoopForest`], and [`PlaceAliasAnalysis`] simultaneously.
+    pub fn licm_analyses(
+        &mut self,
+        func: &AmirFunc,
+        interner: Option<&TypeInterner>,
+    ) -> (&Dominators, &[BlockId], &LoopForest, &PlaceAliasAnalysis) {
+        let dom_idx = AnalysisId::Dominators.as_usize();
+        if self.dominators.is_some() {
+            self.stats.counters[dom_idx].hits += 1;
+        } else {
+            self.stats.counters[dom_idx].builds += 1;
+        }
+        let doms = self.dominators.get_or_insert_with(|| Dominators::new(func));
+
+        let rpo_idx = AnalysisId::ReversePostOrder.as_usize();
+        if self.rpo.is_some() {
+            self.stats.counters[rpo_idx].hits += 1;
+        } else {
+            self.stats.counters[rpo_idx].builds += 1;
+        }
+        let rpo = self.rpo.get_or_insert_with(|| reverse_post_order(func));
+
+        let loop_idx = AnalysisId::LoopForest.as_usize();
+        if self.loop_forest.is_some() {
+            self.stats.counters[loop_idx].hits += 1;
+        } else {
+            self.stats.counters[loop_idx].builds += 1;
+        }
+        let loops = self
+            .loop_forest
+            .get_or_insert_with(|| LoopForest::compute(func, doms));
+
+        let aa_idx = AnalysisId::PlaceAlias.as_usize();
+        if self.place_alias.is_some() {
+            self.stats.counters[aa_idx].hits += 1;
+        } else {
+            self.stats.counters[aa_idx].builds += 1;
+        }
+        let aa = self.place_alias.get_or_insert_with(|| match interner {
+            Some(interner) => PlaceAliasAnalysis::analyze_with_types(func, interner),
+            None => PlaceAliasAnalysis::analyze(func),
+        });
+
+        (doms, rpo.as_slice(), loops, aa)
+    }
+
+    /// Borrows [`Dominators`], [`PlaceAliasAnalysis`], and optionally virtual [`MemorySsa`] together.
+    pub fn mem_opt_analyses(
+        &mut self,
+        func: &AmirFunc,
+        interner: Option<&TypeInterner>,
+        symbols: Option<&SymbolTable>,
+        with_memory_ssa: bool,
+    ) -> (&Dominators, &PlaceAliasAnalysis, Option<&MemorySsa>) {
+        let dom_idx = AnalysisId::Dominators.as_usize();
+        if self.dominators.is_some() {
+            self.stats.counters[dom_idx].hits += 1;
+        } else {
+            self.stats.counters[dom_idx].builds += 1;
+        }
+        let doms = self.dominators.get_or_insert_with(|| Dominators::new(func));
+
+        let aa_idx = AnalysisId::PlaceAlias.as_usize();
+        if self.place_alias.is_some() {
+            self.stats.counters[aa_idx].hits += 1;
+        } else {
+            self.stats.counters[aa_idx].builds += 1;
+        }
+        let aa = self.place_alias.get_or_insert_with(|| match interner {
+            Some(interner) => PlaceAliasAnalysis::analyze_with_types(func, interner),
+            None => PlaceAliasAnalysis::analyze(func),
+        });
+
+        let mssa = if with_memory_ssa {
+            let m_idx = AnalysisId::MemorySsa.as_usize();
+            if self.memory_ssa.is_some() {
+                self.stats.counters[m_idx].hits += 1;
+            } else {
+                self.stats.counters[m_idx].builds += 1;
+            }
+            Some(
+                &*self
+                    .memory_ssa
+                    .get_or_insert_with(|| MemorySsa::build(func, doms, symbols)),
+            )
+        } else {
+            None
+        };
+
+        (doms, aa, mssa)
     }
 
     /// Borrows both [`Dominators`] and [`LoopForest`] simultaneously.
@@ -336,6 +438,9 @@ impl AnalysisManager {
         }
         if !mask.contains(AnalysisId::BorrowFacts) && self.borrow_facts.take().is_some() {
             self.stats.counters[AnalysisId::BorrowFacts.as_usize()].invalidations += 1;
+        }
+        if !mask.contains(AnalysisId::MemorySsa) && self.memory_ssa.take().is_some() {
+            self.stats.counters[AnalysisId::MemorySsa.as_usize()].invalidations += 1;
         }
     }
 
@@ -441,5 +546,32 @@ mod tests {
         );
         assert_eq!(am.stats().get(AnalysisId::Dominators).invalidations, 1);
         assert_eq!(am.stats().get(AnalysisId::LoopForest).invalidations, 1);
+    }
+
+    #[test]
+    fn memory_ssa_invalidates_when_dominators_or_place_alias_are_dropped() {
+        let func = empty_func();
+        let mut am = AnalysisManager::new();
+
+        let _ = am.mem_opt_analyses(&func, None, None, true);
+        assert_eq!(am.stats().get(AnalysisId::MemorySsa).builds, 1);
+
+        // Dropping PlaceAlias (e.g., preserving only CFG + Dominators) must drop MemorySsa.
+        am.invalidate(PreservedAnalyses::cfg_only());
+        assert_eq!(am.stats().get(AnalysisId::PlaceAlias).invalidations, 1);
+        assert_eq!(am.stats().get(AnalysisId::MemorySsa).invalidations, 1);
+
+        let _ = am.mem_opt_analyses(&func, None, None, true);
+        assert_eq!(am.stats().get(AnalysisId::MemorySsa).builds, 2);
+
+        // Claiming PlaceAlias & MemorySsa preserved without Dominators must drop MemorySsa.
+        am.invalidate(
+            PreservedAnalyses::none()
+                .preserve(AnalysisId::ReversePostOrder)
+                .preserve(AnalysisId::PlaceAlias)
+                .preserve(AnalysisId::MemorySsa),
+        );
+        assert_eq!(am.stats().get(AnalysisId::Dominators).invalidations, 1);
+        assert_eq!(am.stats().get(AnalysisId::MemorySsa).invalidations, 2);
     }
 }

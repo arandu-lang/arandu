@@ -579,6 +579,8 @@ mod tests {
             PassManager::for_level(OptLevel::O1).pass_names(),
             vec![
                 "sccp",
+                "inst_simplify",
+                "memory_opt",
                 "bounds_check_elim",
                 "loop_deletion",
                 "mark_sweep_dce",
@@ -590,6 +592,8 @@ mod tests {
             PassManager::for_level(OptLevel::Os).pass_names(),
             vec![
                 "sccp",
+                "inst_simplify",
+                "memory_opt",
                 "bounds_check_elim",
                 "loop_deletion",
                 "mark_sweep_dce",
@@ -602,8 +606,10 @@ mod tests {
             PassManager::for_level(OptLevel::O2).pass_names(),
             vec![
                 "sroa",
+                "inst_simplify",
                 "gvn",
                 "sccp",
+                "memory_opt",
                 "licm",
                 "bounds_check_elim",
                 "loop_deletion",

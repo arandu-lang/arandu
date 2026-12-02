@@ -172,6 +172,23 @@ impl Dominators {
 
         frontiers
     }
+
+    /// Immediate dominator tree adjacency list indexed by `BlockId::as_usize()`.
+    ///
+    /// Children are ordered deterministically by ascending `BlockId`. The entry
+    /// block's self-dominance edge (`entry -> entry`) is excluded.
+    #[must_use]
+    pub fn children(&self) -> Vec<Vec<BlockId>> {
+        let mut children = vec![Vec::new(); self.idoms.len()];
+        for (v, &idom) in self.idoms.iter().enumerate() {
+            if let Some(u) = idom
+                && u.as_usize() != v
+            {
+                children[u.as_usize()].push(BlockId::from_usize(v));
+            }
+        }
+        children
+    }
 }
 
 fn intersect(

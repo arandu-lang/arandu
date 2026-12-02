@@ -293,7 +293,14 @@ impl FunctionPass for MemoryOptPass {
                 span,
             ));
         }
-        let stats = run_memory_opt(func, doms, alias, mssa, resources.symbols);
+        let stats = run_memory_opt(
+            func,
+            doms,
+            alias,
+            mssa,
+            resources.interner,
+            resources.symbols,
+        );
         let total = stats.total_changes();
         if total > 0
             && let Some(collector) = resources.remarks.as_deref_mut()

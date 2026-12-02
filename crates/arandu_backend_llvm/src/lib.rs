@@ -15,7 +15,7 @@ use arandu_middle::SymbolTable;
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::type_context::CodegenTypeContext;
 
-pub use codegen::emit_llvm_ir;
+pub use codegen::{emit_llvm_ir, emit_llvm_ir_with_alias_metadata};
 
 /// Codegen contract adapter for callers that want LLVM IR text.
 pub struct LlvmBackend;

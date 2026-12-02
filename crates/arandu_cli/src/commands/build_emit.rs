@@ -132,10 +132,16 @@ pub(super) fn emit_llvm_artifact(
         )
         .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
     } else {
-        arandu_backend_llvm::emit_llvm_ir(
+        let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata(
+            amir,
+            type_check.symbols.as_ref(),
+            &type_check.type_info.type_interner,
+        );
+        arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
             amir,
             type_check.symbols.as_ref(),
             type_check.type_info.as_ref(),
+            Some(&alias_meta),
         )
         .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
     };

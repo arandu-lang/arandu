@@ -105,6 +105,7 @@ pub struct CliInvocation {
     pub debug: bool,
     pub opt: bool,
     pub backend: RunBackend,
+    pub c_style: arandu_backend_c::CStyle,
     pub parallel: bool,
     pub genref_report: bool,
     pub cfg: bool,
@@ -127,6 +128,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
     let mut debug = false;
     let mut opt = false;
     let mut backend = RunBackend::Cranelift;
+    let mut c_style = arandu_backend_c::CStyle::Flat;
     let mut parallel = false;
     let mut genref_report = false;
     let mut cfg = false;
@@ -210,6 +212,29 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
                         "unknown backend '{value}'; expected cranelift or llvm"
                     ))
                 });
+            }
+            "--c-style" => {
+                i += 1;
+                let value = raw_args_vec
+                    .get(i)
+                    .unwrap_or_else(|| fail_usage("--c-style requires a value"));
+                c_style = match value.as_str() {
+                    "pretty" => arandu_backend_c::CStyle::Pretty,
+                    "flat" => arandu_backend_c::CStyle::Flat,
+                    _ => fail_usage(format!(
+                        "unknown C style '{value}'; expected flat or pretty"
+                    )),
+                };
+            }
+            s if s.starts_with("--c-style=") => {
+                let value = &s["--c-style=".len()..];
+                c_style = match value {
+                    "pretty" => arandu_backend_c::CStyle::Pretty,
+                    "flat" => arandu_backend_c::CStyle::Flat,
+                    _ => fail_usage(format!(
+                        "unknown C style '{value}'; expected flat or pretty"
+                    )),
+                };
             }
             "--parallel" => parallel = true,
             "--genref-report" => genref_report = true,
@@ -389,6 +414,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
         debug,
         opt,
         backend,
+        c_style,
         parallel,
         genref_report,
         cfg,
@@ -638,7 +664,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
             "Usage: arandu graph <file.aru>\n\nEmit a Graphviz dependency graph (compiler inspection tool).\n",
         ),
         "emit-c" => Some(
-            "Usage: arandu emit-c <file.aru> [--opt | --release | --size]\n\nEmit portable C source (compiler inspection tool).\nThe AMIR level matches `build`: --opt O1, --release O2, --size Os.\n",
+            "Usage: arandu emit-c <file.aru> [--c-style=flat|pretty] [--opt | --release | --size]\n\nEmit portable C source (compiler inspection tool).\nThe AMIR level matches `build`: --opt O1, --release O2, --size Os.\n--c-style=pretty structures loops/branches via Beyond Relooper.\n",
         ),
         "emit-llvm" => Some(
             "Usage: arandu emit-llvm <file.aru> [--target TRIPLE]\n\nEmit LLVM IR directly from AMIR (no Clang required to emit).\nLike the LLVM product, the AMIR is always optimized at O2.\nHost layout stays the default. Canonical bare-metal triples use a 32-bit layout.\n",

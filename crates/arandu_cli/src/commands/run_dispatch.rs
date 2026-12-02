@@ -241,11 +241,12 @@ pub(super) fn process_file(
             let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
 
             arandu_base::time_pass!("emit-c");
-            let c_src = arandu_backend_c::emit_c_with_context(
+            let c_src = arandu_backend_c::emit_c_with_style(
                 amir,
                 type_check.symbols.as_ref(),
                 type_check.type_info.as_ref(),
                 data_layout,
+                inv.c_style,
             )
             .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), &filepath));
             print!("{c_src}");
@@ -269,10 +270,16 @@ pub(super) fn process_file(
             );
             let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
             arandu_base::time_pass!("emit-llvm");
-            let ir = arandu_backend_llvm::emit_llvm_ir(
+            let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata(
+                amir,
+                type_check.symbols.as_ref(),
+                &type_check.type_info.type_interner,
+            );
+            let ir = arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
                 amir,
                 type_check.symbols.as_ref(),
                 type_check.type_info.as_ref(),
+                Some(&alias_meta),
             )
             .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), &filepath));
             print!("{ir}");

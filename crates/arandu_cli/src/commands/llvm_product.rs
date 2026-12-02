@@ -228,6 +228,15 @@ fn clang_compile(
 ) -> Result<(), CliFailure> {
     let mut command = Command::new("clang");
     command.args(["-c", "-O3"]);
+    if arandu_base::remarks_opt() {
+        command.args(["-Rpass=loop-vectorize", "-Rpass=slp-vectorizer"]);
+    }
+    if arandu_base::remarks_missed() {
+        command.args([
+            "-Rpass-missed=loop-vectorize",
+            "-Rpass-missed=slp-vectorizer",
+        ]);
+    }
     if let Some(profile) = embedded {
         command.arg(format!("--target={}", profile.llvm_triple()));
         command.args(profile.clang_args());

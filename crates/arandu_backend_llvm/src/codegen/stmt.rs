@@ -169,6 +169,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 let ty = self.temp_type(*lhs);
                 let result = self.destination(*lhs);
                 self.emit_rvalue(&result, &ty, rhs, Some(*lhs))?;
+                self.current_stmt_id = None;
                 if let Some(slot) = self.temp_slot(*lhs).map(str::to_owned) {
                     let ty_text = self.temp_llvm_ty[lhs.as_usize()]
                         .clone()

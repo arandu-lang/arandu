@@ -17,7 +17,28 @@ use crate::amir::{
 };
 use crate::memory_effects::{stmt_memory_effects, stmt_mod_ref_place};
 use crate::memory_ssa::{ClobberResult, MemorySsa};
-use crate::types::TypeId;
+use crate::types::{ArType, Primitive, TypeId, TypeInterner};
+
+/// Returns `true` when `ty` denotes an independent register-held scalar value
+/// rather than a stack-slot-backed aggregate view (`Array`, `Named`, `Tuple`, `Str`, etc.).
+#[must_use]
+pub(crate) fn is_scalar_value_type(ty: TypeId, interner: Option<&TypeInterner>) -> bool {
+    let Some(interner) = interner else {
+        return true;
+    };
+    matches!(
+        interner.resolve(ty),
+        ArType::Primitive(p) if !matches!(p, Primitive::Str | Primitive::Any)
+    ) || matches!(
+        interner.resolve(ty),
+        ArType::Ptr(_)
+            | ArType::Ref(_)
+            | ArType::RefMut(_)
+            | ArType::GenRef
+            | ArType::Vector(_)
+            | ArType::Func(_, _)
+    )
+}
 
 #[derive(Clone)]
 struct AvailableEntry {
@@ -51,6 +72,7 @@ pub(crate) fn run_memory_opt(
     doms: &Dominators,
     alias: &PlaceAliasAnalysis,
     mssa: Option<&MemorySsa>,
+    interner: Option<&TypeInterner>,
     symbols: Option<&SymbolTable>,
 ) -> MemoryOptStats {
     let mut stats = MemoryOptStats::default();
@@ -133,6 +155,7 @@ pub(crate) fn run_memory_opt(
                     if let AmirRvalue::Load(place) = rhs
                         && let Some(lhs_meta) = func.temps.get(lhs.as_usize())
                         && lhs_meta.is_copy
+                        && is_scalar_value_type(lhs_meta.ty, interner)
                         && !place_has_dynamic_index(place)
                         && let Some(pos) = available.iter().position(|e| {
                             e.ty == lhs_meta.ty
@@ -154,10 +177,11 @@ pub(crate) fn run_memory_opt(
                         }
                     }
 
-                    // Record Load-After-Load availability when temp is Copy and place is stable.
+                    // Record Load-After-Load availability when temp is Copy scalar and place is stable.
                     if let AmirRvalue::Load(place) = rhs
                         && let Some(lhs_meta) = func.temps.get(lhs.as_usize())
                         && lhs_meta.is_copy
+                        && is_scalar_value_type(lhs_meta.ty, interner)
                         && !place_has_deref_or_dynamic_index(place)
                     {
                         let g = temp_gen.get(lhs.as_usize()).copied().unwrap_or(0);
@@ -185,6 +209,7 @@ pub(crate) fn run_memory_opt(
 
                     if !place_has_dynamic_index(lhs)
                         && let Some((val_op, val_ty)) = operand_copy_value(rhs, func)
+                        && is_scalar_value_type(val_ty, interner)
                     {
                         let dse_id = if !place_has_deref_or_dynamic_index(lhs)
                             && !alias.is_address_taken(lhs.local)
@@ -255,7 +280,7 @@ pub(crate) fn run_memory_opt(
                 let Some(lhs_meta) = func.temps.get(lhs.as_usize()) else {
                     continue;
                 };
-                if !lhs_meta.is_copy {
+                if !lhs_meta.is_copy || !is_scalar_value_type(lhs_meta.ty, interner) {
                     continue;
                 }
                 let Some(start_ver) = mssa.reaching_def_of(stmt_id) else {
@@ -435,7 +460,7 @@ mod tests {
 
         let doms = Dominators::new(&func);
         let aa = PlaceAliasAnalysis::analyze(&func);
-        let stats = run_memory_opt(&mut func, &doms, &aa, None, None);
+        let stats = run_memory_opt(&mut func, &doms, &aa, None, Some(&interner), None);
         assert_eq!(stats.local_stores_eliminated, 1);
         assert_eq!(stats.local_loads_forwarded, 1);
         assert!(matches!(func.stmt(s0), AmirStmt::Nop));
@@ -542,7 +567,7 @@ mod tests {
         let aa = PlaceAliasAnalysis::analyze(&func);
         let mssa = MemorySsa::build(&func, &doms, None);
         assert_eq!(mssa.validate(&func, &doms), Ok(()));
-        let stats = run_memory_opt(&mut func, &doms, &aa, Some(&mssa), None);
+        let stats = run_memory_opt(&mut func, &doms, &aa, Some(&mssa), Some(&interner), None);
         assert_eq!(stats.global_loads_forwarded, 1);
         assert!(matches!(
             func.stmt(ld_p0),
@@ -552,5 +577,100 @@ mod tests {
             } if *t == TempId::from_usize(1)
         ));
         let _ = AmirConstant::Bool(true);
+    }
+
+    #[test]
+    fn does_not_forward_aggregate_array_load_across_snapshot_store_and_source_mutation() {
+        let interner = TypeInterner::new();
+        let u64_ty = interner.intern(ArType::Primitive(Primitive::U64));
+        let arr_ty = interner.intern(ArType::Array(4, u64_ty));
+        let mut pool = crate::literal_pool::AmirLiteralPool::default();
+        let c2 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("2")));
+        let c999 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("999")));
+
+        let s0 = AmirPlace {
+            local: LocalId::from_usize(0),
+            projections: smallvec![],
+        };
+        let s0_idx2 = AmirPlace {
+            local: LocalId::from_usize(0),
+            projections: smallvec![AmirProjection::Index(c2)],
+        };
+        let s2 = AmirPlace {
+            local: LocalId::from_usize(1),
+            projections: smallvec![],
+        };
+
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        let st_snap_ld = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(1),
+            rhs: AmirRvalue::Load(s0),
+        });
+        let st_snap_st = stmts.push(AmirStmt::Store {
+            lhs: s2.clone(),
+            rhs: AmirOperand::Copy(TempId::from_usize(1)),
+        });
+        let st_mut = stmts.push(AmirStmt::Store {
+            lhs: s0_idx2,
+            rhs: c999,
+        });
+        let st_read_snap = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(2),
+            rhs: AmirRvalue::Load(s2),
+        });
+        for sid in [st_snap_ld, st_snap_st, st_mut, st_read_snap] {
+            crate::amir::program::extend_block_range(&mut r0, sid);
+        }
+
+        let mk_temp = |id| AmirTemp {
+            id: TempId::from_usize(id),
+            ty: arr_ty,
+            is_copy: true,
+            is_nullable: false,
+            span: crate::Span::new(0, 0, 0),
+        };
+        let mk_local = |id| AmirLocal {
+            id: LocalId::from_usize(id),
+            ty: arr_ty,
+            is_memory: true,
+            symbol: None,
+            span: crate::Span::new(0, 0, 0),
+            use_span: None,
+        };
+        let blocks = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: r0,
+            terminator: AmirTerminator::Return,
+        }];
+        let cfg = compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: SymbolId::new(0, 0),
+            return_type: u64_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: vec![mk_local(0), mk_local(1)],
+            temps: vec![mk_temp(0), mk_temp(1), mk_temp(2)],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+
+        let doms = Dominators::new(&func);
+        let aa = PlaceAliasAnalysis::analyze_with_types(&func, &interner);
+        let mssa = MemorySsa::build(&func, &doms, None);
+        let stats = run_memory_opt(&mut func, &doms, &aa, Some(&mssa), Some(&interner), None);
+        assert_eq!(stats.local_loads_forwarded, 0);
+        assert_eq!(stats.global_loads_forwarded, 0);
+        assert_eq!(stats.local_stores_eliminated, 0);
+        assert!(matches!(
+            func.stmt(st_read_snap),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Load(_),
+                ..
+            }
+        ));
     }
 }

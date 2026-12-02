@@ -1,5 +1,6 @@
 pub mod aggregate_storage;
 pub mod alias_analysis;
+pub mod alias_metadata;
 pub mod analysis_limits;
 pub mod borrow_audit;
 pub mod borrow_check;

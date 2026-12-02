@@ -19,6 +19,17 @@ use arandu_middle::layout::{DataLayout, LayoutEngine, StructLayoutProvider};
 use arandu_middle::type_context::CodegenTypeContext;
 use arandu_middle::types::TypeInterner;
 
+/// Code generation formatting style for emitted C functions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CStyle {
+    /// Label-per-block CFG lowering (`bbN:` + `goto bbN;`).
+    #[default]
+    Flat,
+    /// Structured control flow (`if`/`else`, `while`, `switch`, `break`, `continue`)
+    /// via Beyond Relooper + collision-free source local names (`RFC 0018`).
+    Pretty,
+}
+
 /// Emit a full C translation unit for `program` under `data_layout`.
 ///
 /// Cranelift does not use this path; call with [`DataLayout::host`] only when
@@ -48,6 +59,17 @@ pub fn emit_c_with_context(
     types: &dyn CodegenTypeContext,
     data_layout: DataLayout,
 ) -> Result<String, Diagnostic> {
+    emit_c_with_style(program, symbols, types, data_layout, CStyle::Flat)
+}
+
+/// Emit a full C translation unit using the explicit [`CStyle`] (`Flat` or `Pretty`).
+pub fn emit_c_with_style(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    types: &dyn CodegenTypeContext,
+    data_layout: DataLayout,
+    style: CStyle,
+) -> Result<String, Diagnostic> {
     let interner = types.type_interner();
     if let Some(issue) = arandu_middle::validate_amir_program(program, symbols, interner)
         .into_iter()
@@ -58,6 +80,7 @@ pub fn emit_c_with_context(
     let engine = LayoutEngine::from_data_layout(data_layout);
     CEmitter::new(program, symbols, &engine, types, interner)
         .with_type_context(types)
+        .with_style(style)
         .emit()
 }
 

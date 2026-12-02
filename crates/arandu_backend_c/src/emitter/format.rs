@@ -233,7 +233,7 @@ impl<'a> CEmitter<'a> {
     pub(super) fn format_place(&mut self, place: &AmirPlace, func: &AmirFunc) -> String {
         let local_idx = place.local.as_usize();
         let mut current_ty = self.local_ty(func, place.local);
-        let mut path = format!("l{}", local_idx);
+        let mut path = self.local_c_name(local_idx);
         let mut address = format!("&{path}");
 
         for proj in &place.projections {

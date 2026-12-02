@@ -214,10 +214,13 @@ fn run_single_opt_test(
     }
 
     let llvm_ir = if spec.backend == OptTestBackend::Llvm {
-        match arandu_backend_llvm::emit_llvm_ir(
+        let alias_meta =
+            arandu_mir::alias_metadata::compute_program_alias_metadata(&amir, symbols, interner);
+        match arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
             &amir,
             symbols,
             artifacts.type_check.type_info.as_ref(),
+            Some(&alias_meta),
         ) {
             Ok(ir) => Some(ir),
             Err(diag) => {

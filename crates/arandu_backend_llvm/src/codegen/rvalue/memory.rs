@@ -18,9 +18,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 let (address, place_ty) = self.place(place)?;
                 let loaded_ty = self.module.llvm_ty(&place_ty)?;
                 let align = self.module.align_of(&place_ty);
+                let alias_suffix = self.mem_alias_suffix();
                 let raw = self.new_value();
                 self.writer.line(format!(
-                    "{raw} = load {loaded_ty}, ptr {address}, align {align}"
+                    "{raw} = load {loaded_ty}, ptr {address}, align {align}{alias_suffix}"
                 ));
                 self.assign_coerced(
                     result,

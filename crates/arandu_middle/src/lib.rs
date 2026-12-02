@@ -13,6 +13,7 @@
 //! Re-exports from `arandu_base` (bitset, index_vec, span, etc.)
 //! are provided so downstream crates need only depend on this crate.
 
+pub mod alias_metadata;
 pub mod amir;
 pub mod amir_validate;
 pub mod cfg;

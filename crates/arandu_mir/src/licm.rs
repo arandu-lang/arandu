@@ -332,7 +332,13 @@ fn hoist_loop(
 
             let memory_hoistable = if lp.dedicated_preheader == Some(preheader) {
                 match rhs {
-                    AmirRvalue::Load(place) => {
+                    AmirRvalue::Load(place)
+                        if interner.is_none_or(|ti| {
+                            result_ty.is_some_and(|ty| {
+                                crate::memory_opt::is_scalar_value_type(ty, Some(ti))
+                            })
+                        }) =>
+                    {
                         can_hoist_memory_load(func, lp, bid, place, doms, alias, symbols)
                     }
                     AmirRvalue::GenGet { gen_ref, .. } => can_hoist_header_gen_get(

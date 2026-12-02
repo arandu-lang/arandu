@@ -1,0 +1,20 @@
+// OPT-LEVEL: O2
+// BACKEND: llvm
+// IR-CHECK: memory(none)
+// IR-CHECK: noalias nonnull align
+// IR-CHECK: dereferenceable(
+
+func pure_mul(a: int, b: int): int {
+    return a * b
+}
+
+func add_into(dst: mut ref int, val: int): int {
+    *dst = *dst + val
+    return *dst
+}
+
+func main(): int {
+    let mut acc: int = 1
+    let p: int = pure_mul(6, 7)
+    return add_into(mut ref acc, p)
+}

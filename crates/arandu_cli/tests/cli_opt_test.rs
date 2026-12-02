@@ -32,7 +32,7 @@ fn opt_test_suite_passes_all_fixtures() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("opt-test summary: 8 passed, 0 failed"),
+        stdout.contains("opt-test summary: 9 passed, 0 failed"),
         "{stdout}"
     );
 }

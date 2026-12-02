@@ -7,6 +7,7 @@ use arandu_middle::amir::{
 };
 use arandu_middle::types::ArType;
 
+use super::alias_scopes::FuncAliasScopeMap;
 use super::export::lanes_ty;
 use super::{
     ExportReturn, FuncEmitter, ModuleEmitter, TypedValue, block_label, ice, local_name, quote_name,
@@ -20,6 +21,12 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         module: &'m ModuleEmitter<'a>,
         func: &'a AmirFunc,
     ) -> Result<Self, Diagnostic> {
+        let func_name = module.function_name(func.symbol);
+        let alias_scopes = module
+            .alias_metadata
+            .and_then(|meta| meta.for_func(func.symbol))
+            .map(|meta| FuncAliasScopeMap::from_metadata(module, &func_name, meta))
+            .unwrap_or_default();
         let mut this = Self {
             module,
             func,
@@ -40,6 +47,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             edge_args: HashMap::new(),
             export_return: None,
             emit_as_tail_call: false,
+            current_stmt_id: None,
+            alias_scopes,
         };
         for temp in &func.params {
             this.define(*temp, "function parameter")?;
@@ -187,6 +196,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             });
         }
 
+        let func_meta = self
+            .module
+            .alias_metadata
+            .and_then(|meta| meta.for_func(self.func.symbol));
         let mut params = Vec::new();
         let mut aggregate_params = Vec::new();
         if let Some((aggregate, align)) = &sret {
@@ -211,18 +224,38 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 }
                 aggregate_params.push((*temp, info, aggregate));
             } else {
-                let attribute = if matches!(ty, ArType::Ref(_) | ArType::RefMut(_)) {
-                    "nonnull "
-                } else if exported {
-                    super::export::scalar_extension(&ty)
-                } else {
-                    ""
+                let param_llvm_ty = self.module.llvm_ty(&ty)?;
+                let attribute = match &ty {
+                    ArType::Ref(inner) | ArType::RefMut(inner) if param_llvm_ty == "ptr" => {
+                        if let Some(meta) = func_meta {
+                            let mut attr = String::new();
+                            if meta.memory_attrs.no_alias_params.contains(temp) {
+                                attr.push_str("noalias ");
+                            }
+                            attr.push_str("nonnull ");
+                            let inner_ar = self.module.interner.resolve(*inner);
+                            if let Ok(layout) = self.module.layout.layout_of_type(
+                                &inner_ar,
+                                self.module.interner,
+                                self.module.info,
+                            ) && layout.size > 0
+                            {
+                                attr.push_str(&format!(
+                                    "align {} dereferenceable({}) ",
+                                    layout.align.max(1),
+                                    layout.size
+                                ));
+                            }
+                            attr
+                        } else {
+                            "nonnull ".to_owned()
+                        }
+                    }
+                    ArType::Ref(_) | ArType::RefMut(_) => "nonnull ".to_owned(),
+                    _ if exported => super::export::scalar_extension(&ty).to_owned(),
+                    _ => String::new(),
                 };
-                params.push(format!(
-                    "{} {attribute}{}",
-                    self.module.llvm_ty(&ty)?,
-                    temp_name(*temp)
-                ));
+                params.push(format!("{param_llvm_ty} {attribute}{}", temp_name(*temp)));
             }
         }
 
@@ -236,8 +269,19 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         } else {
             ""
         };
+        let mem_attr = if let Some(meta) = func_meta {
+            if meta.memory_attrs.read_none {
+                "memory(none) "
+            } else if meta.memory_attrs.read_only {
+                "memory(read) "
+            } else {
+                ""
+            }
+        } else {
+            ""
+        };
         self.writer.line(format!(
-            "define {linkage}{return_text} @{}({}) {cold_attr}nounwind {{",
+            "define {linkage}{return_text} @{}({}) {cold_attr}{mem_attr}nounwind {{",
             quote_name(&function_name),
             params.join(", ")
         ));
@@ -319,10 +363,17 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             self.current_return = None;
             let mut body = IrWriter::default();
             std::mem::swap(&mut self.writer, &mut body);
-            let statements = self.func.block_stmts(block.id).cloned().collect::<Vec<_>>();
-            for (stmt_idx, statement) in statements.iter().enumerate() {
+            let stmt_ids = self.func.block_stmt_ids(block.id).collect::<Vec<_>>();
+            let statements = stmt_ids
+                .iter()
+                .map(|&id| self.func.stmt(id).clone())
+                .collect::<Vec<_>>();
+            for (stmt_idx, (&stmt_id, statement)) in stmt_ids.iter().zip(&statements).enumerate() {
+                self.emit_noalias_decl_if_window(stmt_id);
+                self.current_stmt_id = Some(stmt_id);
                 self.emit_as_tail_call = self.can_emit_tail_call(block, &statements, stmt_idx);
                 let res = self.emit_statement(statement);
+                self.current_stmt_id = None;
                 self.emit_as_tail_call = false;
                 res?;
             }

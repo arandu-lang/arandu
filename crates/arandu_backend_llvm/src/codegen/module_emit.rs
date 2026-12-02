@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
+use arandu_middle::alias_metadata::ProgramAliasMetadata;
 use arandu_middle::amir::{AmirConstant, AmirFunc, AmirOperand, AmirProgram, AmirStmt};
 use arandu_middle::intrinsics::IntrinsicKind;
 use arandu_middle::layout::LayoutEngine;
@@ -17,6 +18,7 @@ impl<'a> ModuleEmitter<'a> {
         program: &'a AmirProgram,
         symbols: &'a SymbolTable,
         info: &'a dyn CodegenTypeContext,
+        alias_metadata: Option<&'a ProgramAliasMetadata>,
     ) -> Self {
         let mut string_globals = HashMap::new();
         let mut globals = Vec::new();
@@ -85,7 +87,9 @@ impl<'a> ModuleEmitter<'a> {
             globals,
             declarations: RefCell::new(BTreeMap::new()),
             host_runtime_refs: RefCell::new(BTreeMap::new()),
-            branch_weights: RefCell::new(Vec::new()),
+            metadata_nodes: RefCell::new(Vec::new()),
+            branch_weights_cache: RefCell::new(BTreeMap::new()),
+            alias_metadata,
         }
     }
 
@@ -103,17 +107,16 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     pub(super) fn require_branch_weights(&self, w_true: u32, w_false: u32) -> String {
-        let mut weights = self.branch_weights.borrow_mut();
-        if let Some(index) = weights
-            .iter()
-            .position(|&(t, f)| t == w_true && f == w_false)
-        {
-            format!("!{index}")
-        } else {
-            let index = weights.len();
-            weights.push((w_true, w_false));
-            format!("!{index}")
+        if let Some(&id) = self.branch_weights_cache.borrow().get(&(w_true, w_false)) {
+            return format!("!{id}");
         }
+        let id = self.alloc_metadata_node(|_| {
+            format!("!{{!\"branch_weights\", i32 {w_true}, i32 {w_false}}}")
+        });
+        self.branch_weights_cache
+            .borrow_mut()
+            .insert((w_true, w_false), id);
+        format!("!{id}")
     }
 
     pub(super) fn require_cold_trap_weights(&self) -> String {
@@ -335,14 +338,11 @@ impl<'a> ModuleEmitter<'a> {
         }
         output.push('\n');
         output.push_str(&body);
-        let weights = self.branch_weights.borrow();
-        if !weights.is_empty() {
+        let metadata_nodes = self.metadata_nodes.borrow();
+        if !metadata_nodes.is_empty() {
             output.push('\n');
-            for (index, (w_true, w_false)) in weights.iter().enumerate() {
-                let _ = writeln!(
-                    output,
-                    "!{index} = !{{!\"branch_weights\", i32 {w_true}, i32 {w_false}}}"
-                );
+            for (index, body) in metadata_nodes.iter().enumerate() {
+                let _ = writeln!(output, "!{index} = {body}");
             }
         }
         Ok(output)
@@ -865,7 +865,7 @@ mod tests {
             arandu_middle::db::TargetIdentity::from_triple("x86_64-pc-windows-msvc")
                 .expect("canonical Windows triple");
         info.target_layout = arandu_middle::DataLayout::ptr_width(8);
-        let module = ModuleEmitter::new(&program, &symbols, &info);
+        let module = ModuleEmitter::new(&program, &symbols, &info, None);
 
         assert_eq!(
             module.runtime_calling_convention("ar_env_arg"),

@@ -1,7 +1,7 @@
 # Arandu — Roadmap mestre
 
-**Revisão:** 2026-12-01. **Base publicada:** 0.3.0.
-**Próximo marco de produto:** 0.3.1 — fechamento da série 0.3.x (`INC.3d/3e` e `PLAT.2–3`).
+**Revisão:** 2026-12-02. **Base publicada:** 0.3.1.
+**Próximo marco de produto:** 0.4.0 — otimização AMIR cooperativa (`OPT.1–7`), observabilidade/oráculo (`RFC 0025`), metadados LLVM (`RFC 0031`) e emissor C estruturado (`RFC 0018`).
 
 Esta é a única fila permanente do projeto. Contratos descrevem comportamento
 implementado; RFCs descrevem propostas e seus recortes; relatórios de release
@@ -40,8 +40,8 @@ revisável; propostas dependem de aceitação e evidência antes de virar escopo
 | Incrementalidade: A1, A10, PERF.5 | `done` | Salsa em `arandu_query`, queries por item, cutoff de exports, IDs de arquivo monotônicos, `DocumentId` geracional e revisão de snapshots; CLI batch recria a DB |
 | A6/A7/A11 | `done` no recorte atual | lexer/categorização e caminhos SIMD existentes, tokens/internamento; nenhuma promessa geral de parsing branchless ou ganho em todo alvo |
 | A8 / execução concorrente | `partial` | workers LSP limitados, cancelamento/prioridade e paralelismo existente; scheduler universal de compilação lock-free/NUMA/affinity não é garantia atual |
-| BC, C_FB, Wasm | `done` nos contratos atuais | JIT/AOT Cranelift, emissor C e core-Wasm; LLVM, eBPF e SPIR-V não estão implementados |
-| O0/O1/O2 | `done` / `done` / `experimental` | O1: SCCP, BCE por guarda dominante, DCE e SimplifyCFG; O2 contém passes restritos, não SROA irrestrito nem promessa de spills/registradores |
+| BC, C_FB, Wasm, LLVM | `done` nos recortes atuais | JIT/AOT Cranelift, emissor C (`--c-style=flat|pretty` com Beyond Relooper, RFC 0018), core-Wasm e backend textual LLVM IR opt-in com metadados `noalias`/`memory` (RFC 0031) implementado na `0.4.0-dev`; empacotamento LLVM multiplataforma, eBPF e SPIR-V não estão implementados |
+| O0/O1/O2 | `done` / `done` / `done` (`0.4.0-dev`) | O1: SCCP, BCE, DCE, SimplifyCFG; O2 implementado na `0.4.0-dev` com `OPT.1–7` (`AnalysisManager`, `LoopForest`, `PlaceAliasAnalysis`/`MemoryEffects`, VRA, `inst_simplify` + DomTree GVN, `MemorySSA` + load forwarding/DSE restrito a escalares, LICM de memória/GenGet, PEA, self-TCO de agregados, tree-shaking e inliner calibrado); promoção a `gold` publicado aguarda `S0 / Gate` e runners multiplataforma |
 | Memória: F2, G2, BC.1a, BV.1–3, AUD.0–5 | `done` nos recortes publicados | borrows, contratos de retorno, carriers/views, drops de strings e fallback GenRef; não equivale a provar todos os retornos/agregados/FFI |
 | GenRef R0 | `Frozen-R0` | host/thread-confined, contratos e medição preservados; concorrência de handles/FFI/persistência não entram implicitamente |
 | A4 / layout | `done` no recorte | LayoutEngine por alvo, classificação ABI e nichos admitidos; `@Repr("C")` tem política própria, raw ptr/GenRef não recebem nicho por suposição; SOO/tagging/reordenação universais não são garantias |
@@ -58,7 +58,7 @@ revisável; propostas dependem de aceitação e evidência antes de virar escopo
 | CTFE CT.0–5 | `partial` na RFC ampla | núcleo público integrado; VM/superfície admitidas `done`; ver matriz específica abaixo |
 | DIST.1/.2/.4 | `done`, publicados na 0.1.10 | empacotador TAR/ZIP, assets/checksums e CLI archive validate nativos; DIST.3 ainda parcial |
 | E2 / ciclo de pacotes E4 | `done` no recorte | `arandu doc` HTML/JSON/Markdown e comandos de projeto/dependências; não há promessa de `arandu pkg`/registry |
-| RFC 0022 / RFC 0027 | `done` nos recortes | AranduSmith e matriz diferencial; `--size`/`-Oz`, alcance e runtime sob demanda; framework completo de remarks continua proposto |
+| RFC 0022 / RFC 0027 / RFC 0025 | `done` nos recortes (`0.4.0-dev`) | AranduSmith e matriz diferencial; `--size`/`-Oz`, alcance e runtime sob demanda; RFC 0025 (`-Zremarks=opt|missed|analysis|all|json`, `arandu opt-test`, `OptFuzz` metamórfico com redutor) implementado na `0.4.0-dev` |
 
 ### Releases e campanhas encerradas
 
@@ -197,7 +197,7 @@ associada. Cada candidata declara seu recorte e limitações antes da promoção
 | 0.1.x / 0.1.11 | fundação publicada e fechamento autorizado da stdlib | bloqueadores, ST.0–16, regressões e distribuição do pacote exato | 0.1.11 publicada (2026-10-26) |
 | 0.2.x | motor quente e imagem dev recuperável | sessão Salsa viva, protocolo/fallback, equivalência clean e p95 ≤100 ms em edição de corpo no host/corpus de referência | 0.2.0 publicada (2026-11-06); p95 registrado, não imposto |
 | 0.3.x | granularidade por instância, closures, reflexão, holes e caminho quente nas três plataformas | gates de trabalho determinísticos (corte por símbolo, composição incremental, memos), patch/daemon em ELF, Mach-O e PE, LAMBDA L1–L3, `types.info<T>()` e holes `todo`; p95 registrado, não imposto | 0.3.0 publicada (2026-11-27, [relatório](releases/0.3.0.md)); 0.3.1 fecha `INC.3d/3e` e `PLAT.2–3` (validação nativa de `PLAT.2–3` em CI pendente) |
-| 0.4.x | qualidade de código de release mensurada | OPT/AOT oracle, segurança de alias/escape e benchmarks; LLVM opcional só após aceitação da RFC 0031, paridade e distribuição | `experimental` O2; backend novo `planned` |
+| 0.4.x | qualidade de código de release mensurada (`0.4.0-dev`) | `OPT.1–7`, remarks/oráculo (RFC 0025), backend LLVM textual opt-in com metadados `noalias`/`memory` (RFC 0031) e `--c-style=pretty` (RFC 0018) implementados e verificados localmente no Linux; aguarda `S0 / Gate` e runners multiplataforma para publicação | O2 `done` (`0.4.0-dev`); LLVM opt-in `done` (`0.4.0-dev`); distribuição multiplataforma LLVM `planned` |
 | 0.5.x | contratos portáveis de ABI, recursos e interoperabilidade | layout/calling convention por alvo, ownership/FFI e runtime; capabilities/freestanding e WIT/mobile avançam por recortes | base `partial`; expansões `planned` |
 | 0.6.x | ferramentas e armazenamento sustentáveis | CAS/GC/formatos compatíveis quando justificados; documentação/pacotes existentes evoluem, REPL/bindgen/linter por contrato | base `partial`; expansões `planned` |
 | 0.7.x | convergência dos contratos candidatos à estabilidade | fechar inventário público, deprecações, ambiguidades de linguagem e incompatibilidades entre alvos suportados; com a linguagem estável, locais relativos ao item (RFC 0042 §8.13, custo do `let` novo dentro do arquivo) | `planned` |
@@ -293,17 +293,18 @@ validação de compatibilidade e dependências explícitas.
 
 ### 0.4.x — Otimização e backend de release
 
-Sequência: provas de place/alias/efeitos → análises reutilizáveis → passes
-restritos medidos → oráculo de codegen → promoção do nível de otimização.
-O1 permanece baseline; O2 não vira estável apenas porque `--release` o usa.
+Sequência executada na `0.4.0-dev`: provas de place/alias/efeitos → análises
+reutilizáveis → passes cooperativos medidos → oráculo de codegen → promoção do
+nível O2 e metadados LLVM. O1 permanece baseline seguro; promoção a `gold`
+publicado depende de PR `S0 / Gate` e runners nativos Windows/macOS.
 
-| IDs | Entrega planejada | Gate |
+| IDs | Entrega | Estado e gate |
 | --- | --- | --- |
-| OPT.1–7 / [RFC 0033](rfcs/0033-amir-cooperative-optimization-place-provenance-and-memoryssa.md) | análises, loops, dataflow, canonicalização, memória, TCO/escape | sequência e regressões detalhadas adiante; sem ganho prometido por contagem de clones/linhas |
-| AOT / RFC 0025 | remarks estruturados, runner de diretivas e fuzz metamórfico especializado | política por passe, replay/redutor e oráculo independente; AranduSmith existente não comprova essas ferramentas |
-| LLVM / RFC 0031 | tier opt-in de produção, se a proposta for aceita | backend puro, layout por alvo, paridade/ABI, compile-time/RSS/tamanho/runtime medidos e empacotamento próprio; Cranelift continua disponível |
-| GEN / REG / PGO ([RFC 0034](rfcs/0034-adaptive-hybrid-polymorphism-and-witness-tables.md)) | investigar monomorfização adaptativa e perfil guiado | workload primeiro; alocação física de registradores pertence ao backend; nenhum algoritmo ou zero-spill garantido pelo Arandu |
-| C_PRETTY.1–4 | CFG estruturado, nomes/escopos, coalescência e headers C | paridade de efeitos/CFG, cobertura de fluxo irredutível e contrato de headers; legibilidade não equivale a certificação MISRA |
+| OPT.1–7 / [RFC 0033](rfcs/0033-amir-cooperative-optimization-place-provenance-and-memoryssa.md) | `AnalysisManager`, `LoopForest`, `PlaceAliasAnalysis`/`MemoryEffects`, dataflow/VRA, `inst_simplify` + GVN, `MemorySSA` + load forwarding/DSE escalar, LICM de memória/`GenGet`, PEA, self-TCO de agregados, tree-shaking e inliner O2 | `done` na `0.4.0-dev` (testes de crate, paridade O0/O1/O2, determinismo e guards de agregados); `S0 / Gate` pendente |
+| AOT / RFC 0025 | `-Zremarks=opt\|missed\|analysis\|all\|json`, runner `arandu opt-test` (9 fixtures em `tests/opt`) e `OptFuzz` metamórfico com redutor | `done` na `0.4.0-dev` (`cli_opt_test` e `opt_fuzz` verdes no Linux) |
+| LLVM / RFC 0031 | backend textual `.ll` opt-in, `noalias`/`nonnull`/`align`/`dereferenceable`/`memory(none\|read)`, `llvm.experimental.noalias.scope.decl`, `!alias.scope`/`!noalias` e `-Rpass=loop-vectorize`/`slp-vectorizer` | `done` no recorte opt-in na `0.4.0-dev` (`opt -passes='verify,default<O3>'` + `clang -O3` vs Cranelift); empacotamento/distribuição multiplataforma LLVM `planned` |
+| GEN / REG / PGO ([RFC 0034](rfcs/0034-adaptive-hybrid-polymorphism-and-witness-tables.md)) | investigar monomorfização adaptativa e perfil guiado | `planned` / pesquisa; alocação física de registradores pertence ao backend; nenhum algoritmo ou zero-spill garantido pelo Arandu |
+| C_PRETTY / RFC 0018 | CFG estruturado Beyond Relooper (`--c-style=flat\|pretty`), `while (1)`/`break`/`continue`/`switch`, nomes sem colisão | `done` na `0.4.0-dev` (`pretty_structurer_parity` + 137/137 `parity_tests` no Linux); legibilidade não equivale a certificação MISRA |
 
 MLIR, Linalg/StableHLO e aceleradores não são requisito de um primeiro backend
 LLVM. Metadados noalias dependem de prova de proveniência/alias e escopo de
@@ -403,36 +404,40 @@ do caminho quente; nenhuma delas autoriza serializar o grafo Salsa.
 
 ## Otimização AMIR — estado e sequência
 
-O `PassManager` executa transformações puras por função, separado da
-memoização Salsa. O0 não transforma; O1 itera SCCP → eliminação de bounds
-checks por guarda dominante → deleção de laços → DCE mark-sweep → SimplifyCFG.
-O DCE também remove stores a locais nunca observados e chamadas sem uso a
-intrínsecos sem efeito, mas mantém todo índice dinâmico não provado: o trap é
-observável mesmo sem uso do valor. A deleção de laços só remove laços sem efeito
-cuja terminação é provada (`iv < limite` invariante, passo `+1`); um laço sem
-prova, como `while true {}`, fica. O2 é experimental: scalar replacement Copy e self-tail calls
-restritos, field forwarding/GVN/SCCP/LICM/DCE/tail merging/SimplifyCFG.
-Alcance compartilhado de funções/drop/runtime existe (RFC 0027); expansão
-interprocedural e reflection futura precisam preservar raízes públicas e tooling.
-SROA irrestrito, LoopInfo reutilizável/nesting e promoção geral por escape não
-são garantias atuais. OPT.1–7 abaixo preservam a ordem técnica da trilha 0.4.x;
-alguns recortes já existem, e a promoção depende do contrato completo.
+O `PassManager` executa transformações puras por função via `AnalysisManager`
+cooperativo, separado da memoização Salsa. O0 não transforma; O1 itera SCCP →
+VRA/bounds-check elim → deleção de laços → `memory_opt` escalar → DCE mark-sweep
+→ SimplifyCFG. O DCE também remove stores a locais nunca observados e chamadas
+sem uso a intrínsecos sem efeito, mas mantém todo índice dinâmico não provado:
+o trap é observável mesmo sem uso do valor. A deleção de laços só remove laços
+sem efeito cuja terminação é provada (`iv < limite` invariante, passo `+1`); um
+laço sem prova, como `while true {}`, fica. Na `0.4.0-dev`, O2 coordena o
+pipeline completo `OPT.1–7`: `LoopForest`, `PlaceAliasAnalysis`, `MemoryEffects`,
+VRA/BCE, `inst_simplify` + DomTree GVN, `MemorySSA` + load forwarding/DSE
+(restrito a escalares de registrador para preservar visões de slot de agregados
+no Cranelift), LICM de memória e `GenGet`, PEA (`GenInsert` escalarizado,
+materialização preguiçosa e promoção de pequenos `Alloc`/`ArenaAlloc`),
+self-TCO de agregados/enums, tree-shaking em `product_amir` e inliner
+calibrado (`INLINE_LEAF_BUDGET_O2 = 48` + desconto por argumento constante).
+Alcance compartilhado de funções/drop/runtime existe (RFC 0027); promoção geral
+de heap além de pequenos allocs limitados e recursão mútua continuam fora do
+escopo atual.
 
 ### OPT.1–7 — Sequência executiva
 
-O desenho técnico foi consolidado na [RFC 0033](rfcs/0033-amir-cooperative-optimization-place-provenance-and-memoryssa.md),
-ainda `Draft`. Esta tabela mantém estado, dependências e prova de saída; os
-nomes de APIs propostos na RFC não representam código implementado.
+O desenho técnico consolidado na [RFC 0033](rfcs/0033-amir-cooperative-optimization-place-provenance-and-memoryssa.md)
+foi implementado na `0.4.0-dev` (com evidência local em Linux; promoção `gold`
+aguarda gate de PR e runners multiplataforma).
 
-| Etapa / dono | Estado atual | Trabalho restante e prova de saída |
+| Etapa / dono | Estado atual | Escopo entregue e limites |
 | --- | --- | --- |
-| OPT.1 / pass manager | scratch/fixpoint `done`; manager cooperativo `planned` | cache lazy por função, invalidação transitiva de CFG/dominadores/loops/alias/memória e lifetime separado de scratch; contagens determinísticas de construção/reuso/invalidação e medição CPU/RSS |
-| OPT.2 / análises de loops | LICM restrito e LoopInfo privado `experimental` | análise reutilizável com nesting/latches/preheader e tratamento conservador de CFG irredutível; zero iterações, traps, Move e efeitos preservados; hoist só com prova de disponibilidade e especulação/must-execute |
-| OPT.3 / memória | places/OSSA existentes; alias/ModRef unificados `planned` | identidade/proveniência/sobreposição de locais, campos, índices, reborrows, globals e calls; após Deref, bases distintas não bastam para NoAlias; unknown permanece conservador |
-| OPT.4 / dataflow | análises existentes `done`; engine compartilhada `planned` | extrair comportamento forward comum, uma análise por vez; comparar estados/diagnósticos, boundary/join/arestas, argumentos de Goto/Branch/SwitchInt/Suspend e convergência determinística |
-| OPT.5 / canonicalização/GVN | GVN O2 restrito `experimental` | regras puras, tipadas e idempotentes; preservar overflow/traps/NaN/signed-zero/Copy/Move; dominância do líder e fixpoint validado antes de compartilhar regras entre passes |
-| OPT.6 / otimizações de memória | field forwarding restrito existente; expansão `planned` | OPT.3 primeiro, load forwarding/DSE local medidos antes de MemorySSA; tabela virtual de uses/defs/merges fora da IR executável, walker limitado para ciclos e validator próprio |
-| OPT.7 / TCO/alcance/escape | self-tail calls e alcance restritos implementados | preservar ABI/header SSA/drops/borrows/retornos/roots públicas, tooling, callbacks e runtime; promoção geral de heap exige lifetime/escape/layout, incluindo loops; recursão mútua não é extensão automática |
+| OPT.1 / pass manager | `done` (`0.4.0-dev`) | cache lazy (`AnalysisManager`) por função em `arandu_mir`, invalidação transitiva de CFG/dominadores/`LoopForest`/`PlaceAliasAnalysis`/`MemoryEffects`/`MemorySSA`, separação de scratch e estatísticas determinísticas de hit/rebuild/invalidation |
+| OPT.2 / análises de loops e LICM | `done` (`0.4.0-dev`) | `LoopForest` reutilizável com nesting/latches/preheaders e tratamento conservador de CFG irredutível; LICM seguro de loads escalares e `GenGet` invariantes preservando traps/zero iterações/`Move`/efeitos |
+| OPT.3 / memória | `done` (`0.4.0-dev`) | `PlaceAliasAnalysis` (proveniência, campos, índices, reborrows, globals, `Deref` conservador) e `MemoryEffects` unificados como análise memoizada |
+| OPT.4 / dataflow | `done` (`0.4.0-dev`) | engine forward genérica em `arandu_mir::dataflow` e Value Range Analysis (VRA) aplicada à eliminação de bounds checks por domínio e join de arestas (`Goto`/`Branch`/`SwitchInt`/`Suspend`) |
+| OPT.5 / canonicalização/GVN | `done` (`0.4.0-dev`) | `inst_simplify` puro e tipado (preserva overflow/traps e recusa simplificação não IEEE-754 de `NaN`/`-0.0`) + DomTree-preorder GVN com `ScopedExprTable` |
+| OPT.6 / otimizações de memória | `done` (`0.4.0-dev`) | camada local (forwarding + DSE intra-bloco) + camada global via `MemorySSA` virtual com validator próprio e walker limitado; restrito a cargas de tipos escalares (`is_scalar_value_type`) para preservar snapshots de agregados no Cranelift |
+| OPT.7 / TCO/alcance/escape | `done` (`0.4.0-dev`) | PEA flow-sensitivo para `GenInsert` + materialização tardia em ramos frios + promoção de pequenos `Alloc`/`ArenaAlloc` em O2; self-TCO de agregados/enums/options com guards de borrow/drop/suspend; `prune_unreachable_program` no `product_amir` (`O2`/`Os`); inliner O2 com desconto de argumento constante; recursão mútua e escape interprocedural irrestrito continuam fora do escopo |
 
 ### Gates obrigatórios de correção e desempenho
 

@@ -3,7 +3,8 @@
 //! Runs the full pass sequence repeatedly until no pass reports a change, or
 //! fails with the `ICE-O-001` guardrail instead of looping forever.
 
-use super::{FunctionPass, PassResources, PassStats};
+use super::analysis::AnalysisManager;
+use super::{FunctionPass, PassOutcome, PassResources, PassStats};
 use crate::amir::AmirFunc;
 use crate::literal_pool::AmirLiteralPool;
 use crate::{DiagCode, Diagnostic, Span};
@@ -28,6 +29,9 @@ where
     // One scratch arena per function; reset between mutating rounds so
     // SCCP/SimplifyCFG allocations stay O(function size) overall.
     let mut bump = bumpalo::Bump::new();
+    // Persistent analysis cache across fixpoint rounds; cleared strictly by
+    // each pass's PreservedAnalyses mask rather than per-round scratch resets.
+    let mut analyses = AnalysisManager::new();
     for iteration in 1..=max_iterations {
         stats.iterations = iteration;
         let mut changed = false;
@@ -37,16 +41,22 @@ where
                 literal_pool: &mut *literal_pool,
                 bump: &mut bump,
                 removable_callees,
+                analyses: &mut analyses,
             };
             for pass in passes {
-                if pass.run(func, &mut resources)? {
-                    stats.note_change(pass.name());
-                    changed = true;
+                match pass.run_with_preservation(func, &mut resources)? {
+                    PassOutcome::Unchanged => {}
+                    PassOutcome::Changed(preserved) => {
+                        resources.analyses.invalidate(preserved);
+                        stats.note_change(pass.name());
+                        changed = true;
+                    }
                 }
                 validate(func, pass.name())?;
             }
         }
         if !changed {
+            stats.analysis = analyses.take_stats();
             return Ok(stats);
         }
         bump.reset();

@@ -3,12 +3,22 @@
 //! New passes join these lists at named positions. Keep O0 empty (LLVM-style:
 //! only semantically required work belongs at O0 — here, nothing).
 
-use super::{FunctionPass, OptLevel, PassResources};
+use super::{FunctionPass, OptLevel, PassOutcome, PassResources, PreservedAnalyses};
 use crate::amir::AmirFunc;
 use crate::{
-    Diagnostic, dce::mark_sweep_dce_with_removable_calls, gvn::gvn, licm::licm, sccp::sccp,
+    Diagnostic, bounds_check_elim::eliminate_bounds_checks_with_analyses,
+    dce::mark_sweep_dce_with_removable_calls, gvn::gvn_with_dominators, licm::licm_with_analyses,
+    loop_deletion::delete_dead_loops_with_analyses, sccp::sccp,
     simplify_cfg::simplify_cfg_with_interner, sroa::sroa,
 };
+
+fn outcome(changed: bool, preserved: PreservedAnalyses) -> PassOutcome {
+    if changed {
+        PassOutcome::Changed(preserved)
+    } else {
+        PassOutcome::Unchanged
+    }
+}
 
 /// Sparse conditional constant propagation + branch folding.
 struct SccpPass;
@@ -47,9 +57,17 @@ impl FunctionPass for SroaPass {
     fn run(
         &self,
         func: &mut AmirFunc,
-        _resources: &mut PassResources<'_>,
+        resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(sroa(func))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        _resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        Ok(outcome(sroa(func), PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -64,9 +82,19 @@ impl FunctionPass for GvnPass {
     fn run(
         &self,
         func: &mut AmirFunc,
-        _resources: &mut PassResources<'_>,
+        resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(gvn(func))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let doms = resources.analyses.dominators(func);
+        let changed = gvn_with_dominators(func, doms);
+        Ok(outcome(changed, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -85,6 +113,16 @@ impl FunctionPass for MarkSweepDcePass {
     ) -> Result<bool, Diagnostic> {
         mark_sweep_dce_with_removable_calls(func, resources.removable_callees)
     }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let changed = mark_sweep_dce_with_removable_calls(func, resources.removable_callees)?;
+        // Mark-sweep DCE only drops dead statements without altering terminators or CFG edges.
+        Ok(outcome(changed, PreservedAnalyses::cfg_only()))
+    }
 }
 
 /// Bounds-check elimination from dominating unsigned guards.
@@ -100,9 +138,18 @@ impl FunctionPass for BoundsCheckElimPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(resources.interner.is_some_and(|interner| {
-            crate::bounds_check_elim::eliminate_bounds_checks(func, interner)
-        }))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let changed = resources.interner.is_some_and(|interner| {
+            eliminate_bounds_checks_with_analyses(func, interner, resources.analyses)
+        });
+        Ok(outcome(changed, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -120,11 +167,12 @@ impl FunctionPass for LoopDeletionPass {
         resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
         Ok(resources.interner.is_some_and(|interner| {
-            crate::loop_deletion::delete_dead_loops(
+            delete_dead_loops_with_analyses(
                 func,
                 resources.removable_callees,
                 resources.literal_pool,
                 interner,
+                resources.analyses,
             )
         }))
     }
@@ -144,9 +192,24 @@ impl FunctionPass for LicmPass {
     fn run(
         &self,
         func: &mut AmirFunc,
-        _resources: &mut PassResources<'_>,
+        resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(licm(func))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let changed = licm_with_analyses(
+            func,
+            resources.analyses,
+            resources.interner,
+            Some(resources.literal_pool),
+        );
+        // LICM moves pure assigns to existing preheaders without altering CFG edges.
+        Ok(outcome(changed, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -195,6 +258,17 @@ impl FunctionPass for LastUseMovePass {
         _resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
         Ok(crate::copy_elision::demote_last_use_copies(func))
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        _resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        Ok(outcome(
+            crate::copy_elision::demote_last_use_copies(func),
+            PreservedAnalyses::cfg_only(),
+        ))
     }
 }
 

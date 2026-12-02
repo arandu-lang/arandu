@@ -15,48 +15,61 @@ use crate::amir::{
     AmirTerminator, BlockId, Dominators, TempId,
 };
 use crate::cfg::compute_cfg_edges;
-use crate::licm::{LoopInfo, compute_invariant, discover_loops};
+use crate::licm::compute_invariant;
 use crate::literal_pool::{AmirLiteralEntry, AmirLiteralPool, parse_int_literal};
+use crate::loop_info::NaturalLoop;
 use crate::ops::{BinaryOp, UnaryOp};
+use crate::pass_manager::AnalysisManager;
 use crate::types::{ArType, TypeInterner};
 use rustc_hash::FxHashSet;
 
 /// How far a bound's definition chain is followed inside the loop.
 const MAX_BOUND_DEPTH: usize = 8;
 
-/// Removes one dead counted loop per call; the fixpoint repeats it.
-pub(crate) fn delete_dead_loops(
+/// Removes one dead counted loop per call, reusing cached [`Dominators`] and [`LoopForest`].
+pub(crate) fn delete_dead_loops_with_analyses(
     func: &mut AmirFunc,
     removable_callees: &FxHashSet<crate::SymbolId>,
     literal_pool: &AmirLiteralPool,
     interner: &TypeInterner,
+    analyses: &mut AnalysisManager,
 ) -> bool {
     if func.blocks.is_empty() {
         return false;
     }
-    let doms = Dominators::new(func);
-    let mut loops = discover_loops(func, &doms);
-    loops.sort_by_key(|lp| lp.body.len());
     let context = Context {
         removable_callees,
         literal_pool,
         interner,
     };
-    for lp in &loops {
-        if let Some((exit, args)) = context.deletable_exit(func, lp, &doms) {
-            retarget(
-                &mut func.block_mut(lp.preheader).terminator,
-                lp.body[0],
-                exit,
-                &args,
-            );
-            // The loop is now unreachable; SimplifyCFG drops its blocks.
-            for &block in &lp.body {
-                func.block_mut(block).terminator = AmirTerminator::Unreachable;
+    let decision = {
+        let (doms, forest) = analyses.doms_and_loops(func);
+        let mut chosen = None;
+        for loop_id in forest.innermost_first() {
+            let lp = &forest.loops[loop_id.as_usize()];
+            let Some(preheader) = lp.single_entry_pred else {
+                continue;
+            };
+            if let Some((exit, args)) = context.deletable_exit(func, lp, preheader, doms) {
+                chosen = Some((preheader, lp.header, lp.body.clone(), exit, args));
+                break;
             }
-            func.cfg = compute_cfg_edges(&func.blocks);
-            return true;
         }
+        chosen
+    };
+    if let Some((preheader, header, body, exit, args)) = decision {
+        retarget(
+            &mut func.block_mut(preheader).terminator,
+            header,
+            exit,
+            &args,
+        );
+        // The loop is now unreachable; SimplifyCFG drops its blocks.
+        for block in body {
+            func.block_mut(block).terminator = AmirTerminator::Unreachable;
+        }
+        func.cfg = compute_cfg_edges(&func.blocks);
+        return true;
     }
     false
 }
@@ -72,10 +85,11 @@ impl Context<'_> {
     fn deletable_exit(
         &self,
         func: &AmirFunc,
-        lp: &LoopInfo,
+        lp: &NaturalLoop,
+        preheader: BlockId,
         doms: &Dominators,
     ) -> Option<(BlockId, Vec<AmirOperand>)> {
-        let header = lp.body[0];
+        let header = lp.header;
         let AmirTerminator::Branch {
             condition: AmirOperand::Copy(condition) | AmirOperand::Move(condition),
             if_true,
@@ -90,7 +104,7 @@ impl Context<'_> {
             return None;
         }
         let defined = defined_in(func, lp);
-        let invariant = compute_invariant(func, lp, doms);
+        let invariant = compute_invariant(func, preheader, &lp.body, doms);
         let is_invariant = |op: &AmirOperand| match op {
             AmirOperand::Copy(temp) | AmirOperand::Move(temp) => invariant.contains(temp),
             AmirOperand::Constant(_) => true,
@@ -133,7 +147,7 @@ impl Context<'_> {
     fn counts_by_one(
         &self,
         func: &AmirFunc,
-        lp: &LoopInfo,
+        lp: &NaturalLoop,
         condition: TempId,
         is_invariant: &impl Fn(&AmirOperand) -> bool,
     ) -> bool {
@@ -203,7 +217,7 @@ impl Context<'_> {
     fn recomputes_invariant(
         &self,
         func: &AmirFunc,
-        lp: &LoopInfo,
+        lp: &NaturalLoop,
         value: &AmirOperand,
         is_invariant: &impl Fn(&AmirOperand) -> bool,
         depth: usize,
@@ -337,7 +351,7 @@ fn is_pure_binary(op: BinaryOp) -> bool {
 }
 
 /// Temps whose definitions sit inside the loop.
-fn defined_in(func: &AmirFunc, lp: &LoopInfo) -> FxHashSet<TempId> {
+fn defined_in(func: &AmirFunc, lp: &NaturalLoop) -> FxHashSet<TempId> {
     let mut defined = FxHashSet::default();
     for &block in &lp.body {
         defined.extend(
@@ -354,7 +368,7 @@ fn defined_in(func: &AmirFunc, lp: &LoopInfo) -> FxHashSet<TempId> {
     defined
 }
 
-fn used_outside(func: &AmirFunc, lp: &LoopInfo, defined: &FxHashSet<TempId>) -> bool {
+fn used_outside(func: &AmirFunc, lp: &NaturalLoop, defined: &FxHashSet<TempId>) -> bool {
     let mut used = false;
     let mut visit = |op: &AmirOperand| {
         if let AmirOperand::Copy(temp) | AmirOperand::Move(temp) = op {
@@ -375,7 +389,7 @@ fn used_outside(func: &AmirFunc, lp: &LoopInfo, defined: &FxHashSet<TempId>) -> 
 
 /// No cycle other than the header's back edges: a nested loop could run
 /// forever, which the counted header test says nothing about.
-fn nested_acyclic(func: &AmirFunc, lp: &LoopInfo) -> bool {
+fn nested_acyclic(func: &AmirFunc, lp: &NaturalLoop) -> bool {
     let header = lp.body[0];
     let mut state = vec![0u8; func.blocks.len()];
     let mut stack = vec![(header, 0usize)];

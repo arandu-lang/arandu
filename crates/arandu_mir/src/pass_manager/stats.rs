@@ -4,12 +4,16 @@
 //! inputs always produce identical [`PassStats`] — a requirement inherited
 //! from the workspace determinism invariants.
 
+use super::analysis::AnalysisStats;
+
 /// Aggregated change counters for one [`super::PassManager`] run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PassStats {
     /// Number of full-pipeline iterations executed (O0 reports 0).
     pub iterations: usize,
     changes: Vec<(&'static str, u32)>,
+    /// Lazy analysis build/hit/invalidation telemetry for this run.
+    pub analysis: AnalysisStats,
 }
 
 impl PassStats {
@@ -38,6 +42,7 @@ impl PassStats {
     /// Merges `other` into `self`, summing iterations and counters.
     pub fn merge(&mut self, other: PassStats) {
         self.iterations += other.iterations;
+        self.analysis.merge(other.analysis);
         for (name, count) in other.changes {
             match self.changes.iter_mut().find(|(n, _)| *n == name) {
                 Some((_, c)) => *c += count,

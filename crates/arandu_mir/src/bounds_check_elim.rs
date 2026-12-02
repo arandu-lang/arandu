@@ -18,18 +18,21 @@ use crate::amir::{
 use crate::ops::BinaryOp;
 use crate::types::{ArType, TypeInterner};
 
-/// Marks every slice index access proven in bounds. Returns whether any
-/// access changed.
-pub(crate) fn eliminate_bounds_checks(func: &mut AmirFunc, interner: &TypeInterner) -> bool {
+/// Marks every slice index access proven in bounds, reusing cached [`Dominators`].
+pub(crate) fn eliminate_bounds_checks_with_analyses(
+    func: &mut AmirFunc,
+    interner: &TypeInterner,
+    analyses: &mut crate::pass_manager::AnalysisManager,
+) -> bool {
     let values = Values::new(func);
     let guards = guard_facts(func, &values, interner);
     if guards.iter().all(Vec::is_empty) {
         return false;
     }
-    let dominators = Dominators::new(func);
+    let dominators = analyses.dominators(func);
     let mut proven = Vec::new();
     for block in &func.blocks {
-        let facts = dominating_facts(block.id, &dominators, &guards);
+        let facts = dominating_facts(block.id, dominators, &guards);
         if facts.is_empty() {
             continue;
         }

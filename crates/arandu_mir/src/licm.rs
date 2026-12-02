@@ -6,50 +6,52 @@
 //!
 //! ## Speculation safety
 //!
-//! Only nontrapping operations on Copy values move, and their operands must
-//! already be available at the preheader. Divisions, shifts, loads, addresses,
-//! ownership moves and calls remain in place. Each result has one definition;
-//! natural-loop headers dominate their whole body. These conditions also cover
-//! zero iterations and paths that do not execute a candidate's original block.
+//! Only pure operations proven trap-free by [`rvalue_can_speculate`] move, and
+//! their operands must already be available at the preheader. Ownership moves,
+//! general loads, dereferences and calls remain in place.
 
 use crate::amir::{
     AmirBasicBlock, AmirFunc, AmirOperand, AmirRvalue, AmirStmt, AmirStmtTable, BlockId,
     Dominators, InstrId, TempId,
 };
+use crate::literal_pool::AmirLiteralPool;
+use crate::loop_info::{NaturalLoop, rvalue_can_speculate};
+use crate::pass_manager::AnalysisManager;
+use crate::types::TypeInterner;
 use rustc_hash::FxHashSet;
-
-/// A natural loop reduced to what LICM needs.
-#[derive(Debug, Clone)]
-pub(crate) struct LoopInfo {
-    /// The single predecessor outside the loop, where hoisted code is placed.
-    pub(crate) preheader: BlockId,
-    /// Blocks in the loop, header first.
-    pub(crate) body: Vec<BlockId>,
-}
 
 /// Applies Loop-Invariant Code Motion to `func`.
 ///
 /// Returns `true` if any instruction was hoisted.
 pub fn licm(func: &mut AmirFunc) -> bool {
+    let mut analyses = AnalysisManager::new();
+    licm_with_analyses(func, &mut analyses, None, None)
+}
+
+/// Applies Loop-Invariant Code Motion using shared [`AnalysisManager`] caches.
+pub(crate) fn licm_with_analyses(
+    func: &mut AmirFunc,
+    analyses: &mut AnalysisManager,
+    interner: Option<&TypeInterner>,
+    literal_pool: Option<&AmirLiteralPool>,
+) -> bool {
     if func.blocks.is_empty() || func.stmts.is_empty() {
         return false;
     }
 
-    let doms = Dominators::new(func);
-    let order = crate::amir::reverse_post_order(func);
-    let loops = discover_loops(func, &doms);
-
-    // Smaller loops first so deep nesting is scheduled before the loops that
-    // contain it; an outer pass then sees inner-hoisted values as invariant.
-    let mut worklist = loops;
-    worklist.sort_by_key(|l| l.body.len());
+    let (doms, order, forest) = analyses.cfg_analyses(func);
+    let worklist = forest.innermost_first();
+    if worklist.is_empty() {
+        return false;
+    }
 
     let mut changed = false;
-    for lp in &worklist {
-        // Re-derive dominators between hoists: moving statements can change
-        // block shapes, and stale idom data would admit unsafe candidates.
-        let fresh = Dominators::new(func);
-        if hoist_loop(func, lp, &fresh, &order) {
+    for loop_id in worklist {
+        let lp = &forest.loops[loop_id.as_usize()];
+        let Some(preheader) = lp.single_entry_pred else {
+            continue;
+        };
+        if hoist_loop(func, lp, preheader, doms, order, interner, literal_pool) {
             changed = true;
         }
     }
@@ -57,93 +59,12 @@ pub fn licm(func: &mut AmirFunc) -> bool {
     changed
 }
 
-/// Finds natural loops that have a unique preheader candidate.
-pub(crate) fn discover_loops(func: &AmirFunc, doms: &Dominators) -> Vec<LoopInfo> {
-    let mut headers: Vec<BlockId> = Vec::new();
-    let mut back_edges: Vec<(BlockId, BlockId)> = Vec::new();
-    for (bid, succs) in successors_of(func) {
-        for succ in succs {
-            // Back edge: the successor dominates this block.
-            if doms.dominates(succ, bid) {
-                back_edges.push((bid, succ));
-                if !headers.contains(&succ) {
-                    headers.push(succ);
-                }
-            }
-        }
-    }
-    if headers.is_empty() {
-        return Vec::new();
-    }
-
-    let mut loops = Vec::new();
-    for header in headers {
-        // Natural loop body: walk predecessors starting from the *back-edge
-        // sources*, never from the header itself. Seeding the worklist with the
-        // header would pull the preheader into the body (it is a predecessor of
-        // the header), which then makes every loop look like it has no outside
-        // edge and silently disables LICM.
-        let mut body = vec![header];
-        let mut worklist: Vec<BlockId> = back_edges
-            .iter()
-            .filter(|&&(_, v)| v == header)
-            .map(|&(u, _)| u)
-            .filter(|&u| !body.contains(&u))
-            .collect();
-        for &b in &worklist {
-            body.push(b);
-        }
-        while let Some(b) = worklist.pop() {
-            for &p in func.predecessors(b) {
-                // `p != header` stops the walk at the header instead of
-                // escaping through the preheader.
-                if p != header && !body.contains(&p) {
-                    body.push(p);
-                    worklist.push(p);
-                }
-            }
-        }
-
-        let mut outside = Vec::new();
-        // An irreducible region can contain paths entering the body without
-        // passing the header. Hoisting would then remove their definitions.
-        if body.iter().any(|&block| !doms.dominates(header, block)) {
-            continue;
-        }
-        for &p in func.predecessors(header) {
-            if !body.contains(&p) {
-                outside.push(p);
-            }
-        }
-        // Zero outside predecessors means the header *is* the entry; several
-        // means there is no single edge to split into a preheader. Either way
-        // we cannot place hoisted code, so skip the loop.
-        if outside.len() != 1 {
-            continue;
-        }
-        loops.push(LoopInfo {
-            preheader: outside[0],
-            body,
-        });
-    }
-    loops
-}
-
-fn successors_of(func: &AmirFunc) -> Vec<(BlockId, Vec<BlockId>)> {
-    (0..func.blocks.len())
-        .map(|i| {
-            let b = BlockId::from_usize(i);
-            let succs = func.successors(b).to_vec();
-            (b, succs)
-        })
-        .collect()
-}
-
-/// Values available at the preheader with exactly one definition outside the loop.
+/// Values available at `preheader` with exactly one definition outside `body`.
 /// Header parameters are not available before their incoming edge executes.
 pub(crate) fn compute_invariant(
     func: &AmirFunc,
-    lp: &LoopInfo,
+    preheader: BlockId,
+    body: &[BlockId],
     doms: &Dominators,
 ) -> FxHashSet<TempId> {
     let mut definitions = vec![Vec::new(); func.temps.len()];
@@ -169,64 +90,13 @@ pub(crate) fn compute_invariant(
     }
     for (index, defs) in definitions.iter().enumerate() {
         if let [block] = defs.as_slice()
-            && !lp.body.contains(block)
-            && doms.dominates(*block, lp.preheader)
+            && !body.contains(block)
+            && doms.dominates(*block, preheader)
         {
             invariant.insert(TempId::from_usize(index));
         }
     }
     invariant
-}
-
-/// Whether `rv` is safe to execute earlier than it appears.
-fn is_speculatable(rv: &AmirRvalue) -> bool {
-    match rv {
-        AmirRvalue::Use(AmirOperand::Move(_)) => false,
-        AmirRvalue::Use(_) => true,
-        AmirRvalue::Binary { op, .. } => matches!(
-            op,
-            crate::ops::BinaryOp::Add
-                | crate::ops::BinaryOp::Sub
-                | crate::ops::BinaryOp::Mul
-                | crate::ops::BinaryOp::Equal
-                | crate::ops::BinaryOp::NotEqual
-                | crate::ops::BinaryOp::Lt
-                | crate::ops::BinaryOp::Gt
-                | crate::ops::BinaryOp::LtEqual
-                | crate::ops::BinaryOp::GtEqual
-                | crate::ops::BinaryOp::BitAnd
-                | crate::ops::BinaryOp::BitOr
-                | crate::ops::BinaryOp::BitXor
-        ),
-        AmirRvalue::Unary { op, .. } => {
-            matches!(op, crate::ops::UnaryOp::Not | crate::ops::UnaryOp::BitNot)
-        }
-        AmirRvalue::Select {
-            condition,
-            if_true,
-            if_false,
-        } => {
-            !matches!(condition, AmirOperand::Move(_))
-                && !matches!(if_true, AmirOperand::Move(_))
-                && !matches!(if_false, AmirOperand::Move(_))
-        }
-        // Loads, calls, allocations and projections may trap or have effects.
-        _ => false,
-    }
-}
-
-fn operands(rv: &AmirRvalue) -> Vec<AmirOperand> {
-    match rv {
-        AmirRvalue::Use(op) => vec![*op],
-        AmirRvalue::Binary { left, right, .. } => vec![*left, *right],
-        AmirRvalue::Unary { operand, .. } => vec![*operand],
-        AmirRvalue::Select {
-            condition,
-            if_true,
-            if_false,
-        } => vec![*condition, *if_true, *if_false],
-        _ => Vec::new(),
-    }
 }
 
 fn operand_is_invariant(op: &AmirOperand, invariant: &FxHashSet<TempId>) -> bool {
@@ -237,8 +107,26 @@ fn operand_is_invariant(op: &AmirOperand, invariant: &FxHashSet<TempId>) -> bool
     }
 }
 
-fn hoist_loop(func: &mut AmirFunc, lp: &LoopInfo, doms: &Dominators, order: &[BlockId]) -> bool {
-    let invariant = compute_invariant(func, lp, doms);
+fn rvalue_operands_invariant(rv: &AmirRvalue, invariant: &FxHashSet<TempId>) -> bool {
+    let mut all_invariant = true;
+    crate::amir::visit::for_each_rvalue_operand(rv, |op| {
+        if !operand_is_invariant(op, invariant) {
+            all_invariant = false;
+        }
+    });
+    all_invariant
+}
+
+fn hoist_loop(
+    func: &mut AmirFunc,
+    lp: &NaturalLoop,
+    preheader: BlockId,
+    doms: &Dominators,
+    order: &[BlockId],
+    interner: Option<&TypeInterner>,
+    literal_pool: Option<&AmirLiteralPool>,
+) -> bool {
+    let invariant = compute_invariant(func, preheader, &lp.body, doms);
     let mut definitions = vec![0usize; func.temps.len()];
     for &param in func
         .params
@@ -264,22 +152,20 @@ fn hoist_loop(func: &mut AmirFunc, lp: &LoopInfo, doms: &Dominators, order: &[Bl
             let Some(AmirStmt::Assign { lhs, rhs }) = func.try_stmt(stmt_id) else {
                 continue;
             };
+            let result_ty = func.temps.get(lhs.as_usize()).map(|temp| temp.ty);
             // The result must not already be available at the preheader, and
             // the computation must be safe to run earlier than written.
             if invariant.contains(lhs)
                 || definitions[lhs.as_usize()] != 1
                 || !func.temps[lhs.as_usize()].is_copy
-                || !is_speculatable(rhs)
+                || !rvalue_can_speculate(rhs, result_ty, interner, literal_pool)
             {
                 continue;
             }
             // Every operand must already hold its loop-invariant value in the
-            // preheader. Combined with `is_speculatable` this is what makes the
+            // preheader. Combined with `rvalue_can_speculate` this makes the
             // move safe even when the body never executes.
-            if !operands(rhs)
-                .iter()
-                .all(|op| operand_is_invariant(op, &invariant))
-            {
+            if !rvalue_operands_invariant(rhs, &invariant) {
                 continue;
             }
             candidates.push((bid, stmt_id, *lhs));
@@ -309,14 +195,14 @@ fn hoist_loop(func: &mut AmirFunc, lp: &LoopInfo, doms: &Dominators, order: &[Bl
         return false;
     }
 
-    let preheader_ids: Vec<InstrId> = func.block_stmt_ids(lp.preheader).collect();
+    let preheader_ids: Vec<InstrId> = func.block_stmt_ids(preheader).collect();
     let mut table = AmirStmtTable::new();
     let mut blocks: Vec<AmirBasicBlock> = Vec::with_capacity(func.blocks.len());
 
     for (bi, block) in func.blocks.iter().enumerate() {
         let bid = BlockId::from_usize(bi);
         let start = table.len();
-        if bid == lp.preheader {
+        if bid == preheader {
             for id in &preheader_ids {
                 if let Some(s) = func.try_stmt(*id) {
                     table.push(s.clone());
@@ -345,6 +231,6 @@ fn hoist_loop(func: &mut AmirFunc, lp: &LoopInfo, doms: &Dominators, order: &[Bl
 
     func.stmts = table;
     func.blocks = blocks;
-    func.cfg = crate::cfg::compute_cfg_edges(&func.blocks);
+    // Terminators and CFG edges are unchanged; cached Dominators/LoopForest stay valid.
     true
 }

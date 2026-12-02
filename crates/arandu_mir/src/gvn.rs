@@ -22,13 +22,22 @@ enum ValueExpr {
 /// Applies Global Value Numbering to `func`.
 ///
 /// Returns `true` if any instruction was rewritten.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn gvn(func: &mut AmirFunc) -> bool {
+    if func.blocks.is_empty() || func.stmts.is_empty() {
+        return false;
+    }
+    let doms = Dominators::new(func);
+    gvn_with_dominators(func, &doms)
+}
+
+/// Applies Global Value Numbering using precomputed [`Dominators`].
+pub(crate) fn gvn_with_dominators(func: &mut AmirFunc, doms: &Dominators) -> bool {
     let n_blocks = func.blocks.len();
     if n_blocks == 0 || func.stmts.is_empty() {
         return false;
     }
 
-    let doms = Dominators::new(func);
     let mut changed = false;
 
     // Maps TempId -> canonical temporary leader.

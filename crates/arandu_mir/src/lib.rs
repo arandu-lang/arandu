@@ -1,4 +1,5 @@
 pub mod aggregate_storage;
+pub mod alias_analysis;
 pub mod analysis_limits;
 pub mod borrow_audit;
 pub mod borrow_check;
@@ -18,6 +19,8 @@ pub mod inlining;
 pub mod licm;
 pub mod liveness;
 pub(crate) mod loop_deletion;
+pub mod loop_info;
+pub mod memory_effects;
 pub mod move_checker;
 pub mod optimize;
 pub mod pass_manager;
@@ -40,7 +43,10 @@ pub use optimize::{
     optimize_amir, optimize_amir_checked, optimize_amir_checked_with_level,
     optimize_amir_with_level,
 };
-pub use pass_manager::{FunctionPass, OptLevel, PassManager, PassStats};
+pub use pass_manager::{
+    AnalysisCounters, AnalysisId, AnalysisManager, AnalysisStats, FunctionPass, OptLevel,
+    PassManager, PassOutcome, PassStats, PreservedAnalyses,
+};
 pub use pin_free::apply_pin_free_refs;
 pub use suspend_check::check_borrow_across_suspend;
 

@@ -25,9 +25,17 @@ fn equivalent_projects_produce_identical_graph_lock_and_build_metadata() {
 
     // Same typed manifest, deliberately different comments, whitespace and
     // table/key declaration order.
+    let version = env!("CARGO_PKG_VERSION");
+    let next_minor = {
+        let mut parts = version.split('.');
+        let major: u64 = parts.next().unwrap().parse().unwrap();
+        let minor: u64 = parts.next().unwrap().parse().unwrap();
+        format!("{major}.{}.0", minor + 1)
+    };
     fs::write(
         second.join("arandu.toml"),
-        r#"schema = 1
+        format!(
+            r#"schema = 1
 
 [policy.effects]
 deny = ["UnknownCapability"]
@@ -47,7 +55,7 @@ filesystem_read = []
 network = []
 
 [toolchain]
-arandu = ">=0.3.0, <0.4.0"
+arandu = ">={version}, <{next_minor}"
 
 [package]
 edition = "2026"
@@ -55,7 +63,8 @@ version = "0.0.1"
 name = "deterministic_gold"
 
 [dependencies]
-"#,
+"#
+        ),
     )
     .unwrap();
 

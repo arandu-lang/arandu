@@ -7,7 +7,7 @@ use crate::SymbolTable;
 use crate::amir::{AmirOperand, AmirProgram, AmirStmt, BlockId, InstrId, TempId};
 use crate::remarks::{MetricValue, RemarkCollector};
 use cost::{
-    INLINE_LEAF_BUDGET, evaluate_leaf_inlining_with_intrinsics,
+    INLINE_LEAF_BUDGET, call_site_effective_cost, evaluate_leaf_inlining_with_intrinsics,
     evaluate_nonleaf_inlining_with_intrinsics, nested_call_targets,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -142,6 +142,25 @@ pub fn inline_leaf_functions_with_remarks(
     cold_functions: &FxHashSet<crate::SymbolId>,
     inline_intrinsics: &FxHashSet<crate::SymbolId>,
     symbols: Option<&SymbolTable>,
+    remarks: Option<&mut RemarkCollector>,
+) -> usize {
+    inline_leaf_functions_with_budget_and_remarks(
+        program,
+        cold_functions,
+        inline_intrinsics,
+        INLINE_LEAF_BUDGET,
+        symbols,
+        remarks,
+    )
+}
+
+/// Calibrated inliner entry point with an explicit callee budget (`O1` vs `O2`).
+pub fn inline_leaf_functions_with_budget_and_remarks(
+    program: &mut AmirProgram,
+    cold_functions: &FxHashSet<crate::SymbolId>,
+    inline_intrinsics: &FxHashSet<crate::SymbolId>,
+    leaf_budget: usize,
+    symbols: Option<&SymbolTable>,
     mut remarks: Option<&mut RemarkCollector>,
 ) -> usize {
     let mut total_inlined = 0usize;
@@ -169,7 +188,7 @@ pub fn inline_leaf_functions_with_remarks(
                 continue;
             }
             if let Some(cost) =
-                evaluate_leaf_inlining_with_intrinsics(func, INLINE_LEAF_BUDGET, inline_intrinsics)
+                evaluate_leaf_inlining_with_intrinsics(func, leaf_budget, inline_intrinsics)
             {
                 eligible.insert(func.symbol, (idx, cost));
             }
@@ -187,11 +206,9 @@ pub fn inline_leaf_functions_with_remarks(
                 if cold_functions.contains(&func.symbol) || eligible.contains_key(&func.symbol) {
                     continue;
                 }
-                let Some(cost) = evaluate_nonleaf_inlining_with_intrinsics(
-                    func,
-                    INLINE_LEAF_BUDGET,
-                    inline_intrinsics,
-                ) else {
+                let Some(cost) =
+                    evaluate_nonleaf_inlining_with_intrinsics(func, leaf_budget, inline_intrinsics)
+                else {
                     continue;
                 };
                 let all_nested_inlinable = nested_call_targets(func)
@@ -257,13 +274,14 @@ pub fn inline_leaf_functions_with_remarks(
                                 caller_name.clone(),
                                 format!("skipped recursive call to `{callee_name}`"),
                                 None,
-                                Some(INLINE_LEAF_BUDGET as u32),
+                                Some(leaf_budget as u32),
                                 smallvec![("callee", MetricValue::Text(callee_name))],
                             );
                         }
                         continue;
                     }
-                    if let Some(&(callee_idx, cost)) = eligible.get(callee_sym) {
+                    if let Some(&(callee_idx, base_cost)) = eligible.get(callee_sym) {
+                        let cost = call_site_effective_cost(base_cost, args);
                         candidates.push((
                             cost,
                             callee_idx,
@@ -303,7 +321,7 @@ pub fn inline_leaf_functions_with_remarks(
                                 caller_name.clone(),
                                 msg,
                                 Some(callee_stmts),
-                                Some(INLINE_LEAF_BUDGET as u32),
+                                Some(leaf_budget as u32),
                                 smallvec![
                                     ("callee", MetricValue::Text(callee_name)),
                                     (
@@ -350,7 +368,7 @@ pub fn inline_leaf_functions_with_remarks(
                         caller_name.clone(),
                         format!("inlined `{callee_name}` into caller"),
                         cost,
-                        Some(INLINE_LEAF_BUDGET as u32),
+                        Some(leaf_budget as u32),
                         smallvec![("callee", MetricValue::Text(callee_name))],
                     );
                 }

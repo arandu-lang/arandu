@@ -1,0 +1,18 @@
+// OPT-LEVEL: O2
+// OPT-FUNC: sum_pair
+// OPT-CHECK: pass=tail_calls kind=passed
+// CALL-COUNT: 0
+// HEAP-ALLOCS: 0
+
+struct Acc { n: int, sum: int }
+
+func sum_pair(acc: Acc): int {
+    if acc.n <= 0 {
+        return acc.sum
+    }
+    return sum_pair(Acc { n: acc.n - 1, sum: acc.sum + acc.n })
+}
+
+func main(): int {
+    return sum_pair(Acc { n: 10, sum: 0 })
+}

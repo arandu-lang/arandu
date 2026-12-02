@@ -5,10 +5,157 @@ use crate::amir::{AmirFunc, AmirOperand, AmirProgram, AmirRvalue, AmirStmt};
 use crate::layout::{
     StructLayoutProvider, instantiated_enum_variant_payload_type, instantiated_field_type,
 };
+use crate::remarks::{MetricValue, RemarkCollector};
 use crate::types::{ArType, TypeInterner, TypeShape};
 use crate::{DiagCode, Diagnostic, Span, SymbolId, SymbolKind, SymbolTable};
 use arandu_middle::Visibility;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::smallvec;
+
+/// Summary counters produced by [`prune_unreachable_program`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TreeShakeStats {
+    pub pruned_funcs: usize,
+    pub pruned_statics: usize,
+}
+
+impl TreeShakeStats {
+    #[must_use]
+    pub const fn total_pruned(self) -> usize {
+        self.pruned_funcs + self.pruned_statics
+    }
+}
+
+/// Computes the set of reachable `static mut` symbols in `program`.
+///
+/// In library mode (no `main`), every static is retained for callers and tests.
+#[must_use]
+pub fn live_statics(
+    program: &AmirProgram,
+    live_funcs: &FxHashSet<SymbolId>,
+    symbols: &SymbolTable,
+) -> FxHashSet<SymbolId> {
+    let library = !program.funcs.iter().any(|f| {
+        symbols
+            .try_get(f.symbol)
+            .is_some_and(|s| symbols.host_func_name(s) == "main")
+    });
+    if library {
+        return program.statics.iter().map(|s| s.symbol).collect();
+    }
+
+    let mut live: FxHashSet<SymbolId> = program
+        .statics
+        .iter()
+        .filter_map(|s| {
+            let sym = symbols.try_get(s.symbol)?;
+            (matches!(sym.visibility, Visibility::Public | Visibility::Internal)
+                || symbols.is_exported(s.symbol))
+            .then_some(s.symbol)
+        })
+        .collect();
+
+    for func in &program.funcs {
+        if !live_funcs.contains(&func.symbol) {
+            continue;
+        }
+        for id in func.stmts.iter_ids() {
+            let Some(stmt) = func.stmts.get(id) else {
+                continue;
+            };
+            if let AmirStmt::Assign {
+                rhs: AmirRvalue::StaticAddr(sym),
+                ..
+            } = stmt
+            {
+                live.insert(*sym);
+            }
+            for_each_stmt_operand(stmt, &mut |op: &AmirOperand| {
+                if let AmirOperand::GlobalRef(sym) = op {
+                    live.insert(*sym);
+                }
+            });
+        }
+        for block in &func.blocks {
+            for_each_terminator_operand(&block.terminator, &mut |op: &AmirOperand| {
+                if let AmirOperand::GlobalRef(sym) = op {
+                    live.insert(*sym);
+                }
+            });
+        }
+    }
+
+    live
+}
+
+/// Prunes unreachable functions, statics, and matching debug metadata from `program`.
+pub fn prune_unreachable_program(
+    program: &mut AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    provider: &dyn StructLayoutProvider,
+    remarks: Option<&mut RemarkCollector>,
+) -> TreeShakeStats {
+    let live_f = live_functions(program, symbols, interner, provider);
+    let live_s = live_statics(program, &live_f, symbols);
+
+    let before_funcs = program.funcs.len();
+    let before_statics = program.statics.len();
+
+    program.funcs.retain(|f| live_f.contains(&f.symbol));
+    program.statics.retain(|s| live_s.contains(&s.symbol));
+    program
+        .debug_bindings
+        .retain(|b| live_f.contains(&b.function));
+    program
+        .debug_blocks
+        .retain(|b| live_f.contains(&b.function));
+
+    let pruned_funcs = before_funcs.saturating_sub(program.funcs.len());
+    let pruned_statics = before_statics.saturating_sub(program.statics.len());
+    let stats = TreeShakeStats {
+        pruned_funcs,
+        pruned_statics,
+    };
+
+    if stats.total_pruned() > 0
+        && let Some(collector) = remarks
+    {
+        let root = program
+            .funcs
+            .iter()
+            .find(|f| {
+                symbols
+                    .try_get(f.symbol)
+                    .is_some_and(|s| symbols.host_func_name(s) == "main")
+            })
+            .or_else(|| program.funcs.first());
+        let root_sym = root.map(|f| f.symbol);
+        let root_name = root_sym
+            .and_then(|sym| symbols.try_get(sym))
+            .map(|s| s.name.clone());
+        let span = root
+            .and_then(|f| f.temps.first().map(|t| t.span))
+            .unwrap_or_else(|| Span::new(0, 0, 0));
+        collector.record_passed(
+            "tree_shake",
+            span,
+            root_sym,
+            root_name,
+            format!(
+                "pruned {pruned_funcs} unreachable function(s) and {pruned_statics} dead static(s)"
+            ),
+            None,
+            None,
+            smallvec![
+                ("pruned_funcs", MetricValue::Uint(pruned_funcs as u64)),
+                ("pruned_statics", MetricValue::Uint(pruned_statics as u64)),
+            ],
+        );
+    }
+
+    stats
+}
 
 /// Retain executable roots and their dependencies. Without `main`, retain all
 /// definitions: library inspection and host lookup can intentionally use private

@@ -27,6 +27,7 @@ pub mod memory_opt;
 pub mod memory_ssa;
 pub mod move_checker;
 pub mod optimize;
+pub mod partial_escape;
 pub mod pass_manager;
 pub mod pin_free;
 pub mod reachability;

@@ -147,12 +147,34 @@ pub fn product_opt_level(
     }
 }
 
-/// The AMIR a product consumes: optimized at `level`, or `None` for baseline.
+/// The AMIR a product consumes: optimized at `level` (with tree-shaking at `O2`/`Os`), or `None` for baseline.
 pub fn product_amir(
     amir: &arandu_semantics::amir::AmirProgram,
     type_check: &arandu_semantics::TypeCheckResult,
     level: Option<arandu_semantics::OptLevel>,
     filepath: &str,
+) -> Result<Option<arandu_semantics::amir::AmirProgram>, CliFailure> {
+    product_amir_impl(amir, type_check, level, filepath, true)
+}
+
+/// Same optimization pipeline as [`product_amir`] without dead-function pruning,
+/// for `arandu amir` inspection commands.
+pub fn inspection_amir_or_exit(
+    amir: &arandu_semantics::amir::AmirProgram,
+    type_check: &arandu_semantics::TypeCheckResult,
+    level: Option<arandu_semantics::OptLevel>,
+    filepath: &str,
+) -> Option<arandu_semantics::amir::AmirProgram> {
+    product_amir_impl(amir, type_check, level, filepath, false)
+        .unwrap_or_else(|failure| finish(Err(failure)))
+}
+
+fn product_amir_impl(
+    amir: &arandu_semantics::amir::AmirProgram,
+    type_check: &arandu_semantics::TypeCheckResult,
+    level: Option<arandu_semantics::OptLevel>,
+    filepath: &str,
+    prune: bool,
 ) -> Result<Option<arandu_semantics::amir::AmirProgram>, CliFailure> {
     let Some(level) = level else {
         return Ok(None);
@@ -171,6 +193,20 @@ pub fn product_amir(
         collector.as_mut(),
     )
     .map_err(|diag| diagnostics_failure(std::iter::once(diag), filepath))?;
+    if prune
+        && matches!(
+            level,
+            arandu_semantics::OptLevel::O2 | arandu_semantics::OptLevel::Os
+        )
+    {
+        let _ = arandu_mir::reachability::prune_unreachable_program(
+            &mut amir,
+            type_check.symbols.as_ref(),
+            &type_check.type_info.type_interner,
+            type_check.type_info.as_ref(),
+            collector.as_mut(),
+        );
+    }
     if let Some(collector) = collector.as_ref() {
         emit_collected_remarks(collector, filter);
     }

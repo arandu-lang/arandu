@@ -57,10 +57,16 @@ pub fn optimize_amir_checked_with_remarks(
     }
     if matches!(level, OptLevel::O1 | OptLevel::O2) {
         let inline_intrinsics = inline_intrinsic_callees(program, symbols);
-        crate::inlining::inline_leaf_functions_with_remarks(
+        let leaf_budget = if level == OptLevel::O2 {
+            crate::inlining::cost::INLINE_LEAF_BUDGET_O2
+        } else {
+            crate::inlining::cost::INLINE_LEAF_BUDGET
+        };
+        crate::inlining::inline_leaf_functions_with_budget_and_remarks(
             program,
             &symbols.cold_functions,
             &inline_intrinsics,
+            leaf_budget,
             Some(symbols),
             remarks.as_deref_mut(),
         );
@@ -94,26 +100,45 @@ pub fn optimize_amir_checked_with_remarks(
                     return Err(issue.with_note("AMIR invariant failed after `scalarize_locals`"));
                 }
             }
-            if crate::tail_calls::eliminate_self_tail_calls(func, interner) {
-                if let Some(collector) = remarks.as_deref_mut() {
-                    collector.record_passed(
-                        "tail_calls",
-                        func_remark_span(func),
-                        Some(func.symbol),
-                        func_remark_name(Some(symbols), func.symbol),
-                        "eliminated self-tail recursion into O(1)-stack loop",
-                        None,
-                        None,
-                        smallvec![],
-                    );
+            match crate::tail_calls::eliminate_self_tail_calls_with_reason(func, interner) {
+                crate::tail_calls::TailCallOutcome::Transformed(count) => {
+                    if let Some(collector) = remarks.as_deref_mut() {
+                        collector.record_passed(
+                            "tail_calls",
+                            func_remark_span(func),
+                            Some(func.symbol),
+                            func_remark_name(Some(symbols), func.symbol),
+                            format!("eliminated {count} self-tail recursion site(s) into O(1)-stack loop"),
+                            None,
+                            None,
+                            smallvec![],
+                        );
+                    }
+                    if let Some(issue) =
+                        crate::amir_validate::validate_amir_func(func, symbols, interner)
+                            .into_iter()
+                            .next()
+                    {
+                        return Err(
+                            issue.with_note("AMIR invariant failed after `self_tail_calls`")
+                        );
+                    }
                 }
-                if let Some(issue) =
-                    crate::amir_validate::validate_amir_func(func, symbols, interner)
-                        .into_iter()
-                        .next()
-                {
-                    return Err(issue.with_note("AMIR invariant failed after `self_tail_calls`"));
+                crate::tail_calls::TailCallOutcome::Missed(reason) => {
+                    if let Some(collector) = remarks.as_deref_mut() {
+                        collector.record_missed(
+                            "tail_calls",
+                            func_remark_span(func),
+                            Some(func.symbol),
+                            func_remark_name(Some(symbols), func.symbol),
+                            reason,
+                            None,
+                            None,
+                            smallvec![],
+                        );
+                    }
                 }
+                crate::tail_calls::TailCallOutcome::NotApplicable => {}
             }
         }
     }
@@ -144,7 +169,20 @@ pub fn optimize_amir_with_level(
     level: OptLevel,
 ) -> Result<(), Diagnostic> {
     if matches!(level, OptLevel::O1 | OptLevel::O2) {
-        crate::inlining::inline_leaf_functions(program);
+        let empty = rustc_hash::FxHashSet::default();
+        let leaf_budget = if level == OptLevel::O2 {
+            crate::inlining::cost::INLINE_LEAF_BUDGET_O2
+        } else {
+            crate::inlining::cost::INLINE_LEAF_BUDGET
+        };
+        crate::inlining::inline_leaf_functions_with_budget_and_remarks(
+            program,
+            &empty,
+            &empty,
+            leaf_budget,
+            None,
+            None,
+        );
     }
     PassManager::for_level(level).run_program(program)?;
     Ok(())

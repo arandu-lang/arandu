@@ -15,8 +15,9 @@ use crate::{
     Diagnostic, bounds_check_elim::eliminate_bounds_checks_with_analyses,
     dce::mark_sweep_dce_with_removable_calls, gvn::gvn_with_dominators_counted,
     inst_simplify::inst_simplify, licm::licm_with_analyses,
-    loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt, sccp::sccp,
-    simplify_cfg::simplify_cfg_with_interner, sroa::sroa,
+    loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt,
+    partial_escape::run_partial_escape, sccp::sccp, simplify_cfg::simplify_cfg_with_interner,
+    sroa::sroa,
 };
 
 fn outcome(changed: bool, preserved: PreservedAnalyses) -> PassOutcome {
@@ -183,6 +184,72 @@ impl FunctionPass for GvnPass {
             );
         }
         Ok(outcome(eliminated > 0, PreservedAnalyses::cfg_only()))
+    }
+}
+
+/// Flow-sensitive Partial Escape Analysis (`OPT.7`: scalarize non-escaping GenInsert
+/// & stack-promote small linear allocations, lazily materializing cold escapes).
+struct PartialEscapePass;
+
+impl FunctionPass for PartialEscapePass {
+    fn name(&self) -> &'static str {
+        "partial_escape"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let (doms, _, loops, alias) = resources.analyses.licm_analyses(func, resources.interner);
+        let stats = run_partial_escape(
+            func,
+            doms,
+            loops,
+            alias,
+            resources.interner,
+            resources.literal_pool,
+        );
+        let total = stats.total_changes();
+        if total > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "partial_escape",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!(
+                    "eliminated {} GenInsert, lazily materialized {}, stack-promoted {} alloc(s)",
+                    stats.gen_eliminated, stats.gen_lazy_materialized, stats.alloc_stack_promoted
+                ),
+                None,
+                None,
+                smallvec![
+                    (
+                        "gen_eliminated",
+                        MetricValue::Uint(stats.gen_eliminated as u64)
+                    ),
+                    (
+                        "gen_lazy_materialized",
+                        MetricValue::Uint(stats.gen_lazy_materialized as u64),
+                    ),
+                    (
+                        "alloc_stack_promoted",
+                        MetricValue::Uint(stats.alloc_stack_promoted as u64),
+                    ),
+                ],
+            );
+        }
+        Ok(outcome(total > 0, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -510,6 +577,7 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
             Box::new(InstSimplifyPass),
             Box::new(GvnPass),
             Box::new(SccpPass),
+            Box::new(PartialEscapePass),
             Box::new(MemoryOptPass {
                 use_memory_ssa: true,
             }),

@@ -609,6 +609,7 @@ mod tests {
                 "inst_simplify",
                 "gvn",
                 "sccp",
+                "partial_escape",
                 "memory_opt",
                 "licm",
                 "bounds_check_elim",

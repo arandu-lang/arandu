@@ -2,9 +2,9 @@ use super::{execute_jit_main, execute_llvm_main};
 use crate::args::RunBackend;
 use crate::commands::run::CliFailure;
 use crate::pipeline::{
-    ensure_host_jit_layout, fail_operational, fail_usage, finish, optimize_amir_or_exit,
-    parse_and_check, pipeline_lower, print_diagnostics_and_exit, print_genref_report,
-    product_amir_or_exit, product_opt_level, validate_hir_and_monomorphize,
+    ensure_host_jit_layout, fail_operational, fail_usage, finish, inspection_amir_or_exit,
+    optimize_amir_or_exit, parse_and_check, pipeline_lower, print_diagnostics_and_exit,
+    print_genref_report, product_amir_or_exit, product_opt_level, validate_hir_and_monomorphize,
 };
 use crate::project::ProjectFlags;
 use arandu_middle::layout::DataLayout;
@@ -114,7 +114,7 @@ pub(super) fn process_file(
             }
             let symbols = artifacts.type_check.symbols.as_ref();
             let interner = &artifacts.type_check.type_info.type_interner;
-            let amir_owned = product_amir_or_exit(
+            let amir_owned = inspection_amir_or_exit(
                 &artifacts.amir,
                 &artifacts.type_check,
                 product_opt_level(opt, project_flags, false),

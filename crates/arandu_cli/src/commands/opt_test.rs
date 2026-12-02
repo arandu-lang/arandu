@@ -41,6 +41,9 @@ enum Directive {
         func: Option<String>,
         expected: usize,
     },
+    FuncCount {
+        expected: usize,
+    },
     IrCheck {
         negate: bool,
         func: Option<String>,
@@ -51,6 +54,7 @@ enum Directive {
 struct ParsedSpec {
     level: OptLevel,
     backend: OptTestBackend,
+    tree_shake: bool,
     directives: Vec<Directive>,
 }
 
@@ -199,6 +203,15 @@ fn run_single_opt_test(
     {
         return Err(vec![format!("optimization failed: {}", diag.message)]);
     }
+    if spec.tree_shake {
+        let _ = arandu_mir::reachability::prune_unreachable_program(
+            &mut amir,
+            symbols,
+            interner,
+            artifacts.type_check.type_info.as_ref(),
+            Some(&mut remarks),
+        );
+    }
 
     let llvm_ir = if spec.backend == OptTestBackend::Llvm {
         match arandu_backend_llvm::emit_llvm_ir(
@@ -299,6 +312,14 @@ fn run_single_opt_test(
                     ));
                 }
             }
+            Directive::FuncCount { expected } => {
+                let actual = amir.funcs.len();
+                if actual != *expected {
+                    errors.push(format!(
+                        "FUNC-COUNT mismatch: expected {expected}, got {actual}"
+                    ));
+                }
+            }
             Directive::IrCheck {
                 negate,
                 func,
@@ -354,6 +375,7 @@ fn parse_opt_level(raw: &str) -> Result<OptLevel, CliFailure> {
 fn parse_directives(source: &str) -> Result<ParsedSpec, Vec<String>> {
     let mut level = OptLevel::O2;
     let mut backend = OptTestBackend::Amir;
+    let mut tree_shake = false;
     let mut current_func: Option<String> = None;
     let mut directives = Vec::new();
     let mut errors = Vec::new();
@@ -428,6 +450,23 @@ fn parse_directives(source: &str) -> Result<ParsedSpec, Vec<String>> {
                     line_no + 1
                 )),
             }
+        } else if let Some(rest) = comment.strip_prefix("TREE-SHAKE:") {
+            match rest.trim() {
+                "true" => tree_shake = true,
+                "false" => tree_shake = false,
+                other => errors.push(format!(
+                    "line {}: TREE-SHAKE expects true or false, got '{other}'",
+                    line_no + 1
+                )),
+            }
+        } else if let Some(rest) = comment.strip_prefix("FUNC-COUNT:") {
+            match rest.trim().parse::<usize>() {
+                Ok(expected) => directives.push(Directive::FuncCount { expected }),
+                Err(_) => errors.push(format!(
+                    "line {}: FUNC-COUNT requires a non-negative integer",
+                    line_no + 1
+                )),
+            }
         } else if let Some(rest) = comment.strip_prefix("IR-CHECK:") {
             let substr = rest.trim();
             if substr.is_empty() {
@@ -460,6 +499,7 @@ fn parse_directives(source: &str) -> Result<ParsedSpec, Vec<String>> {
         Ok(ParsedSpec {
             level,
             backend,
+            tree_shake,
             directives,
         })
     } else {

@@ -4,8 +4,26 @@ use crate::SymbolId;
 use crate::amir::{AmirFunc, AmirOperand, AmirStmt, AmirTerminator, BlockId};
 use rustc_hash::FxHashSet;
 
-/// Default maximum statement/operation budget for inlining a leaf function.
+/// Default maximum statement/operation budget for inlining a leaf function (`O1`).
 pub const INLINE_LEAF_BUDGET: usize = 32;
+
+/// Expanded leaf/wrapper inlining budget for release builds (`O2`).
+pub const INLINE_LEAF_BUDGET_O2: usize = 48;
+
+/// Bonus reduction per compile-time constant argument at a call site.
+const CONSTANT_ARG_BONUS: usize = 2;
+
+/// Computes effective call-site inlining cost, prioritizing sites where constant
+/// arguments unlock downstream constant propagation / DCE after splicing.
+#[must_use]
+pub fn call_site_effective_cost(base_cost: usize, args: &[AmirOperand]) -> usize {
+    let const_bonus = args
+        .iter()
+        .filter(|arg| matches!(arg, AmirOperand::Constant(_)))
+        .count()
+        .saturating_mul(CONSTANT_ARG_BONUS);
+    base_cost.saturating_sub(const_bonus).max(1)
+}
 
 /// Maximum number of basic blocks allowed in an inlinable leaf function.
 /// Short-circuit predicates and small branch-only classification helpers can

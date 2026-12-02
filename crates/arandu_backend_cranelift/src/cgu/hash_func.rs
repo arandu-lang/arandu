@@ -99,7 +99,14 @@ impl HashContext<'_> {
         self.hash.usize(callees.len());
         for symbol in callees {
             self.symbol(symbol);
-            if let Some(callee) = self.program.funcs.iter().find(|func| func.symbol == symbol) {
+            let callee = self
+                .funcs_by_symbol
+                .and_then(|map| {
+                    map.get(&symbol)
+                        .and_then(|&idx| self.program.funcs.get(idx))
+                })
+                .or_else(|| self.program.funcs.iter().find(|func| func.symbol == symbol));
+            if let Some(callee) = callee {
                 self.hash.tag(0);
                 self.func_signature(callee);
             } else if let Some((params, result)) = self.program.extern_funcs.get(&symbol) {

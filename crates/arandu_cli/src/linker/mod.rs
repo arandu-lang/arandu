@@ -25,6 +25,8 @@ pub enum LinkerKind {
     System,
     RustcDevelopmentFallback,
     InProcessElf,
+    InProcessMachO,
+    InProcessPe,
 }
 
 /// Host libraries needed when invoking Clang for LLVM-generated programs.
@@ -53,6 +55,8 @@ impl LinkerKind {
             Self::System => "system",
             Self::RustcDevelopmentFallback => "rustc-development-fallback",
             Self::InProcessElf => "in-process-elf",
+            Self::InProcessMachO => "in-process-macho",
+            Self::InProcessPe => "in-process-pe",
         }
     }
 }
@@ -161,16 +165,22 @@ fn hashed_development_runtime(profile_dir: &Path, filename: &str) -> Option<Path
     candidates.pop()
 }
 
-/// Links Cranelift objects with the target-matched Arandu runtime.
-pub fn link_objects(objects: &[&Path], output: &Path) -> Result<LinkerKind, CliFailure> {
-    link_objects_with_mode(objects, output, true, false)
+/// Links Cranelift dev objects for in-place patching, optionally writing an
+/// MSVC/lld-link `.map` file to `map_output` on Windows PE targets (PLAT.3).
+pub fn link_objects_patchable(
+    objects: &[&Path],
+    output: &Path,
+    map_output: Option<&Path>,
+) -> Result<LinkerKind, CliFailure> {
+    link_objects_with_mode(objects, output, true, false, map_output)
 }
 
 fn link_objects_with_mode(
     objects: &[&Path],
     output: &Path,
-    patchable_elf: bool,
+    patchable: bool,
     size: bool,
+    map_output: Option<&Path>,
 ) -> Result<LinkerKind, CliFailure> {
     if objects.is_empty() {
         return Err(CliFailure::operational(
@@ -188,12 +198,14 @@ fn link_objects_with_mode(
         let workspace = msvc_workspace::MsvcWorkspace::new(objects, &runtime)
             .map_err(|error| link_failure(output, error.to_string()))?;
         let object_refs: Vec<_> = workspace.objects.iter().map(PathBuf::as_path).collect();
+        let workspace_map = map_output.map(|_| workspace.map_file.as_path());
         let kind = link_prepared_objects(
             &object_refs,
             &workspace.runtime,
             &workspace.output,
-            patchable_elf,
+            patchable,
             size,
+            workspace_map,
         )
         .map_err(|mut failure| {
             if let CliFailure::Operational { context, .. } = &mut failure {
@@ -204,18 +216,33 @@ fn link_objects_with_mode(
         workspace
             .copy_output(output)
             .map_err(|error| link_failure(output, error.to_string()))?;
+        if patchable {
+            crate::linker_pe::normalize_patchable_pe_timestamps(output)?;
+        }
+        if let Some(map_dest) = map_output {
+            let _ = workspace.copy_map(map_dest);
+        }
         Ok(kind)
     }
     #[cfg(not(windows))]
-    link_prepared_objects(objects, &runtime, output, patchable_elf, size)
+    {
+        let _ = map_output;
+        let kind = link_prepared_objects(objects, &runtime, output, patchable, size, None)?;
+        #[cfg(target_os = "macos")]
+        if patchable {
+            crate::linker_macho::normalize_patchable_macho_uuid(output)?;
+        }
+        Ok(kind)
+    }
 }
 
 fn link_prepared_objects(
     objects: &[&Path],
     runtime: &Path,
     output: &Path,
-    patchable_elf: bool,
+    patchable: bool,
     size: bool,
+    map_output: Option<&Path>,
 ) -> Result<LinkerKind, CliFailure> {
     if let Some(explicit) = std::env::var_os("ARANDU_LINKER") {
         // A configured relative executable belongs to the caller, not to the
@@ -223,12 +250,7 @@ fn link_prepared_objects(
         let explicit = resolve_linker_executable(explicit)
             .map_err(|error| link_failure(output, format!("resolve ARANDU_LINKER: {error}")))?;
         return match fast_link::run_system_linker(
-            &explicit,
-            objects,
-            runtime,
-            output,
-            patchable_elf,
-            size,
+            &explicit, objects, runtime, output, patchable, size, map_output,
         ) {
             Ok(()) => Ok(LinkerKind::System),
             Err(LinkAttempt::NotFound) => Err(link_failure(
@@ -244,12 +266,7 @@ fn link_prepared_objects(
 
     for candidate in system_linker_candidates() {
         match fast_link::run_system_linker(
-            &candidate,
-            objects,
-            runtime,
-            output,
-            patchable_elf,
-            size,
+            &candidate, objects, runtime, output, patchable, size, map_output,
         ) {
             Ok(()) => return Ok(LinkerKind::System),
             Err(LinkAttempt::NotFound) => {}
@@ -263,7 +280,8 @@ fn link_prepared_objects(
     }
 
     #[cfg(windows)]
-    match msvc_discover::run_discovered_msvc(objects, runtime, output, size) {
+    match msvc_discover::run_discovered_msvc(objects, runtime, output, patchable, size, map_output)
+    {
         Ok(()) => return Ok(LinkerKind::System),
         Err(LinkAttempt::NotFound) => {}
         Err(LinkAttempt::Failed(message)) => return Err(link_failure(output, message)),
@@ -272,7 +290,7 @@ fn link_prepared_objects(
     // This fallback keeps compiler-development checkouts testable without a
     // separately configured native linker. Public SDKs do not contain rustc;
     // their native release smoke must exercise the system path above.
-    fast_link::link_with_rustc(objects, runtime, output, patchable_elf, size)?;
+    fast_link::link_with_rustc(objects, runtime, output, patchable, size, map_output)?;
     Ok(LinkerKind::RustcDevelopmentFallback)
 }
 
@@ -293,12 +311,12 @@ fn resolve_linker_executable(linker: OsString) -> std::io::Result<OsString> {
 
 /// Links a single Cranelift object with the target-matched Arandu runtime.
 pub fn link(object: &Path, output: &Path) -> Result<LinkerKind, CliFailure> {
-    link_objects_with_mode(&[object], output, false, false)
+    link_objects_with_mode(&[object], output, false, false, None)
 }
 
 /// Link a size-profile artifact with section GC and symbol stripping.
 pub fn link_size(object: &Path, output: &Path) -> Result<LinkerKind, CliFailure> {
-    link_objects_with_mode(&[object], output, false, true)
+    link_objects_with_mode(&[object], output, false, true, None)
 }
 
 enum LinkAttempt {
@@ -355,8 +373,9 @@ fn build_system_linker_command(
     objects: &[&Path],
     runtime: &Path,
     output: &Path,
-    patchable_elf: bool,
+    patchable: bool,
     size: bool,
+    map_output: Option<&Path>,
 ) -> Command {
     let mut command = Command::new(linker);
     let work_dir = linker_work_dir(objects, runtime, output);
@@ -381,6 +400,13 @@ fn build_system_linker_command(
     } else {
         strip_verbatim_prefix(runtime)
     };
+    let map_arg = map_output.map(|map| {
+        if let Some(dir) = work_dir {
+            make_relative(map, dir)
+        } else {
+            strip_verbatim_prefix(map)
+        }
+    });
     let spec = TargetSpec::for_host();
     match spec.linker_flavor() {
         LinkerFlavor::MsvcLink => {
@@ -395,6 +421,11 @@ fn build_system_linker_command(
                 .arg(format!("/OUT:{}", output_arg.display()));
             if size {
                 command.args(["/OPT:REF", "/OPT:ICF"]);
+            } else if patchable {
+                command.args(["/OPT:NOREF", "/OPT:NOICF"]);
+                if let Some(map_arg) = &map_arg {
+                    command.arg(format!("/MAP:{}", map_arg.display()));
+                }
             }
             for obj in &object_args {
                 command.arg(obj);
@@ -402,12 +433,16 @@ fn build_system_linker_command(
             command.arg(&runtime_arg).args(spec.msvc_runtime_libs());
         }
         LinkerFlavor::DarwinCc => {
-            let _ = (patchable_elf, size);
+            let _ = size;
             for obj in &object_args {
                 command.arg(obj);
             }
             command.arg(&runtime_arg).arg("-o").arg(&output_arg);
-            command.args(["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
+            if patchable {
+                command.args(["-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
+            } else {
+                command.args(["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
+            }
             for framework in spec.darwin_frameworks() {
                 command.arg("-framework").arg(framework);
             }
@@ -421,7 +456,7 @@ fn build_system_linker_command(
             }
             command.arg(&runtime_arg).arg("-o").arg(&output_arg);
             if spec.os() == TargetOs::Linux {
-                command.arg("-Wl,--gc-sections").arg(if patchable_elf {
+                command.arg("-Wl,--gc-sections").arg(if patchable {
                     "-Wl,--build-id=none"
                 } else {
                     "-Wl,--build-id=sha1"
@@ -561,6 +596,7 @@ mod tests {
             Path::new("artifact"),
             false,
             false,
+            None,
         );
         assert_eq!(command.get_current_dir(), None);
         let args: Vec<_> = command.get_args().collect();
@@ -579,6 +615,7 @@ mod tests {
             &output,
             false,
             false,
+            None,
         );
         assert_eq!(command.get_current_dir(), None);
         assert!(command.get_args().any(|arg| arg == "sdk/runtime.a"));
@@ -598,6 +635,7 @@ mod tests {
             &output,
             false,
             false,
+            None,
         );
         assert_eq!(command.get_current_dir(), Some(objects.as_path()));
         let args: Vec<_> = command.get_args().collect();
@@ -639,6 +677,7 @@ mod tests {
             Path::new("/tmp/artifact"),
             false,
             true,
+            None,
         );
         let args: Vec<_> = command.get_args().collect();
         assert!(args.contains(&std::ffi::OsStr::new("-Wl,--gc-sections")));

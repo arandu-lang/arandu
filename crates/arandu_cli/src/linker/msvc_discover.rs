@@ -12,7 +12,9 @@ pub(super) fn run_discovered_msvc(
     objects: &[&Path],
     runtime: &Path,
     output: &Path,
+    patchable: bool,
     size: bool,
+    map_output: Option<&Path>,
 ) -> Result<(), LinkAttempt> {
     use std::collections::HashMap;
 
@@ -111,7 +113,7 @@ pub(super) fn run_discovered_msvc(
         };
         let linker = strip_verbatim_prefix(&linker);
         match run_system_linker_with_environment(
-            &linker, objects, runtime, output, &variables, size,
+            &linker, objects, runtime, output, &variables, patchable, size, map_output,
         ) {
             Ok(()) => return Ok(()),
             Err(LinkAttempt::NotFound) => {}
@@ -123,16 +125,26 @@ pub(super) fn run_discovered_msvc(
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn run_system_linker_with_environment(
     linker: &Path,
     objects: &[&Path],
     runtime: &Path,
     output: &Path,
     environment: &std::collections::HashMap<String, String>,
+    patchable: bool,
     size: bool,
+    map_output: Option<&Path>,
 ) -> Result<(), LinkAttempt> {
-    let mut command =
-        build_system_linker_command(linker.as_os_str(), objects, runtime, output, false, size);
+    let mut command = build_system_linker_command(
+        linker.as_os_str(),
+        objects,
+        runtime,
+        output,
+        patchable,
+        size,
+        map_output,
+    );
     command.envs(environment);
     let result = command
         .output()

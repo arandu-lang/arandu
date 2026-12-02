@@ -50,6 +50,9 @@ fn atomic_platform_replace(path: &Path, staging: &Path) -> Result<(), CliFailure
         let _ = fs::remove_file(staging);
         failure("read staged build state", staging, error)
     })?;
+    let is_exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
     for attempt in 0..8 {
         // Staging is a sibling on the same filesystem. std's Windows rename
         // uses MoveFileExW(REPLACE_EXISTING), avoiding ReplaceFileW's partial
@@ -62,9 +65,29 @@ fn atomic_platform_replace(path: &Path, staging: &Path) -> Result<(), CliFailure
             let _ = fs::remove_file(staging);
             return Ok(());
         }
-        // Sharing/locking violations can be transient. Other failures remain
-        // operational errors; never delete the destination to force publication.
-        if !matches!(error.raw_os_error(), Some(32 | 33)) || attempt == 7 {
+        // Replacing a running or antivirus-scanned `.exe` on Windows yields
+        // ERROR_ACCESS_DENIED (5) in addition to ERROR_SHARING_VIOLATION (32)
+        // and ERROR_LOCK_VIOLATION (33). Renaming the mapped `.exe` aside to a
+        // sibling `.old` name is allowed by Windows even while the image is
+        // executing, freeing the primary path for the new binary.
+        if is_exe && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+            let displaced = unique_staging_path(path, "old");
+            if fs::rename(path, &displaced).is_ok() {
+                match fs::rename(staging, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&displaced);
+                        return Ok(());
+                    }
+                    Err(_) => {
+                        // Restore the displaced executable before retrying.
+                        let _ = fs::rename(&displaced, path);
+                    }
+                }
+            }
+        }
+        // Sharing/locking/access-denied violations can be transient. Other
+        // failures remain operational errors; never delete the destination.
+        if !matches!(error.raw_os_error(), Some(5 | 32 | 33)) || attempt == 7 {
             let _ = fs::remove_file(staging);
             return Err(failure("publish build state", path, error));
         }

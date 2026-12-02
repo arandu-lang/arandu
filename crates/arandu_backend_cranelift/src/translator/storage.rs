@@ -209,7 +209,7 @@ mod tests {
         let compiler = AranduModule {
             module: cranelift_jit::JITModule::new(builder),
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         };
         let module = compiler
@@ -477,7 +477,7 @@ func main(): int {
         let compiler = AranduModule {
             module: cranelift_jit::JITModule::new(create_jit_builder().unwrap()),
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         };
         let error = compiler

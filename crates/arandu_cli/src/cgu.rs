@@ -113,17 +113,21 @@ pub fn compile_partitioned(
         .lock()
         .map_err(|error| failure("lock CGU cache", &lock_path, error.to_string()))?;
 
-    // Each digest is a pure function of the program; computed in parallel and
+    // Build the shared program index once (INC.3e) so each CGU hashes and
+    // compiles against O(1) symbol lookups without scanning `program.funcs`.
+    let index = arandu_backend_cranelift::CguProgramIndex::new(program, symbols, type_info);
+
+    // Each digest is a pure function of the unit; computed in parallel and
     // collected in program order, as `partition_program` would.
-    let units = {
+    let mut units = {
         use rayon::prelude::*;
-        program
-            .funcs
+        index
+            .funcs()
             .par_iter()
             .map(|func| {
-                arandu_backend_cranelift::codegen_unit(
+                arandu_backend_cranelift::codegen_unit_indexed(
                     func,
-                    program,
+                    &index,
                     symbols,
                     type_info,
                     target,
@@ -134,8 +138,7 @@ pub fn compile_partitioned(
             .collect::<Vec<_>>()
     };
     // `static mut` data lives in one unit of its own.
-    let mut units = units;
-    if !program.statics.is_empty() {
+    if index.has_statics() {
         units.push(arandu_backend_cranelift::statics_unit(
             program,
             type_info,
@@ -166,9 +169,9 @@ pub fn compile_partitioned(
         }
 
         recompiled_count += 1;
-        let (bytes, code_bytes) = arandu_backend_cranelift::compile_cgu_measured(
+        let (bytes, code_bytes) = arandu_backend_cranelift::compile_cgu_indexed_measured(
             unit,
-            program,
+            &index,
             symbols,
             type_info,
             target,

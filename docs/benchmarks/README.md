@@ -105,27 +105,32 @@ o relatório deve identificar corpus/host/toolchain/filesystem, intervalo de
 tempo medido, warm-up, repetições e distribuição; comparar sessão quente,
 batch e clean; e verificar artefatos equivalentes.
 
-### Linha de base da 0.3.x (corpus `representative`)
+### Resultados da 0.3.x (corpus `representative`)
 
 `bench-incremental --release --daemon --count-work --corpus representative
---samples 5 --warmup 2`, mesmo host, branch `0.3.0-dev` em 2026-11-07,
-determinismo `true`. São os pontos de partida dos gates de trabalho da
-[campanha 0.3.x](../campaigns/0.3.x-instances-and-closures.md); valores máximos
-por classe.
+--samples 5 --warmup 2`, mesmo host (Linux x86-64, CachyOS, btrfs, Rust 1.97.1),
+determinismo `true`. Comparação entre a linha de base de 2026-11-07 (antes de
+`INC.3a–e`) e a medição de 2026-12-01 (`0.3.1-dev`, pós-`INC.3a–e`); valores
+máximos por classe:
 
-| Edição                  | Units reexecutadas | Memos verificados | Arquivos recompostos | p50 / p95 (ms) |
-| ----------------------- | -----------------: | ----------------: | -------------------: | -------------: |
-| corpo privado           | 1                  | 2551              | 9                    | 96,8 / 101,7   |
-| `let` novo              | 12                 | 2421              | 9                    | 151,7 / 221,2  |
-| corpo de genérico       | 1                  | 2551              | 9                    | 69,7 / 101,0   |
-| instância nova          | 161                | 1396              | 9                    | 1031 / 1068    |
-| assinatura pública      | 103                | 1706              | 9                    | 764,6 / 789,2  |
-| assinatura de `direct`  | 103                | 1706              | 9                    | 540,8 / 787,3  |
+| Edição                  | Units (base → 0.3.1) | Memos verificados (base → 0.3.1) | Arquivos recompostos (base → 0.3.1) | p50 / p95 ms (0.3.1) |
+| ----------------------- | -------------------: | -------------------------------: | ----------------------------------: | -------------------: |
+| corpo privado           | 1 → 1                | 2551 → 4070                      | 9 → 1                               | 129,6 / 132,4        |
+| `let` novo              | 12 → 12              | 2421 → 3878                      | 9 → 1                               | 333,3 / 368,3        |
+| corpo de genérico       | 1 → 1                | 2551 → 4069                      | 9 → 1                               | 130,1 / 132,0        |
+| instância nova          | 161 → 132            | 1396 → 3170                      | 9 → 6                               | 1275,6 / 1294,6      |
+| assinatura pública      | 103 → 84             | 1706 → 3333                      | 9 → 4                               | 1019,6 / 1039,3      |
+| assinatura de `direct`  | 103 → 84             | 1706 → 3333                      | 9 → 4                               | 1046,1 / 1095,1      |
 
-Uma assinatura lida por um só chamador reexecuta as 103 units de `m4`–`m7` e
-`main` (alvo INC.3a/b: 2); toda composição recompõe os 9 arquivos (alvo
-INC.3c: os arquivos com units mudadas). Sem `--count-work`, o p50 do corpo
-privado foi 82,1 ms e o da assinatura de `direct`, 548,9 ms.
+Após `INC.3a–e`, edições em corpo privado e corpo de genérico recompõem apenas
+1 arquivo (`file_composed_units`), recompilam 1 CGU e aplicam patch in-place em
+5/5 amostras (`private-body` e `generic-body`). O aumento no número de memos
+verificados reflete a maior granularidade das queries (`declaration_slice` e
+`file_composed_units`), coberta pelo teste determinístico de teto em
+`arandu_cli` (`a_private_body_edit_stays_within_work_and_memo_caps`). Em
+`direct-call-signature`, a mutação alterna a aridade de `direct` (declarando um
+novo símbolo no arquivo); uma mudança de tipo de parâmetro sem alterar aridade
+reexecuta apenas as 2 units envolvidas (`transitive_signature_cutoff.rs`).
 
 ### Resultados da 0.2.0 (host de desenvolvimento)
 

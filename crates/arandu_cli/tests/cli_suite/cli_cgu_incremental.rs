@@ -401,12 +401,20 @@ func main(): int {
     );
     let stderr4 = String::from_utf8_lossy(&build4.stderr);
     assert!(stderr4.contains("[cgu] 3 units: 3 cached, 0 recompiled"));
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+    ))]
     {
         assert!(stderr4.contains("[incremental-artifact] all CGUs are verified cache hits"));
         assert!(String::from_utf8_lossy(&build4.stdout).contains("backend=incremental-reuse"));
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+    )))]
     assert!(String::from_utf8_lossy(&build4.stdout).contains("backend=cranelift-dev"));
 
     let state4: serde_json::Value =

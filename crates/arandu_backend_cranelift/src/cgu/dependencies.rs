@@ -37,6 +37,7 @@ pub(crate) fn function_dependencies(
 
 pub(crate) fn declaration_closure(
     program: &AmirProgram,
+    funcs_by_symbol: Option<&rustc_hash::FxHashMap<SymbolId, usize>>,
     symbols: &SymbolTable,
     info: &dyn CodegenTypeContext,
     definitions: &[SymbolId],
@@ -47,10 +48,14 @@ pub(crate) fn declaration_closure(
         .iter()
         .filter(|symbol| **symbol != super::STATICS_UNIT)
     {
-        let function = program
-            .funcs
-            .iter()
-            .find(|function| function.symbol == *symbol)
+        let function = funcs_by_symbol
+            .and_then(|map| map.get(symbol).and_then(|&idx| program.funcs.get(idx)))
+            .or_else(|| {
+                program
+                    .funcs
+                    .iter()
+                    .find(|function| function.symbol == *symbol)
+            })
             .ok_or_else(|| codegen_ice("CGU definition has no AMIR body"))?;
         declarations.extend(function_dependencies(function, program, symbols, info)?);
     }

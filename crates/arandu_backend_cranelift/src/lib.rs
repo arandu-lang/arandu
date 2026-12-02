@@ -29,14 +29,17 @@ pub use crate::aot::{
     AotOptimization, CraneliftObjectBackend, ObjectArtifact, aot_triple_for_pointer_width,
 };
 pub use crate::cgu::{
-    CodegenUnit, STATICS_UNIT, codegen_unit, compile_cgu, compile_cgu_measured, compute_cgu_hash,
+    CguProgramIndex, CodegenUnit, STATICS_UNIT, SlotPadding, codegen_unit, codegen_unit_indexed,
+    compile_cgu, compile_cgu_indexed_measured, compile_cgu_measured, compute_cgu_hash,
     partition_program, statics_unit,
 };
 pub use crate::debug::DebugSource;
 pub use crate::jit::CompiledModule;
 pub use crate::jit::{BlockCoverage, BlockCoverageHit, BlockSourceMapping};
 pub use cranelift_object::object;
-pub use target_lexicon::{Architecture as TargetArchitecture, Triple};
+pub use target_lexicon::{
+    Architecture as TargetArchitecture, BinaryFormat as TargetBinaryFormat, Triple,
+};
 
 /// Host callback ABI used by the JIT for `std.env.arg(index)`.
 #[cfg(not(windows))]

@@ -27,11 +27,11 @@ mod compile;
 pub struct AranduModule<M> {
     pub module: M,
     pub(crate) debug: Option<DebugCompilation>,
-    /// Trap byte that pads each defined function to its [`slot_capacity`],
+    /// Trap bytes that pad each defined function to its [`slot_capacity`],
     /// for dev CGUs whose executable is patched in place.
     ///
     /// [`slot_capacity`]: crate::cgu::slot_capacity
-    pub(crate) slot_trap: Option<u8>,
+    pub(crate) slot_padding: Option<crate::cgu::SlotPadding>,
     /// Code bytes of the functions padded so far, before their padding.
     pub(crate) code_bytes: u64,
 }
@@ -94,7 +94,7 @@ impl AranduModule<JITModule> {
         Ok(Self {
             module,
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         })
     }
@@ -109,7 +109,7 @@ impl AranduModule<JITModule> {
         Ok(Self {
             module,
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         })
     }
@@ -128,7 +128,7 @@ impl AranduModule<JITModule> {
         Ok(Self {
             module,
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         })
     }
@@ -148,7 +148,7 @@ impl AranduModule<JITModule> {
         Ok(Self {
             module,
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         })
     }
@@ -173,7 +173,7 @@ impl AranduModule<JITModule> {
         Ok(Self {
             module,
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         })
     }
@@ -198,7 +198,7 @@ impl AranduModule<JITModule> {
         Ok(Self {
             module,
             debug: None,
-            slot_trap: None,
+            slot_padding: None,
             code_bytes: 0,
         })
     }
@@ -272,7 +272,15 @@ impl<M: Module> AranduModule<M> {
         type_info: &dyn arandu_middle::type_context::CodegenTypeContext,
         coverage: &BlockCoverageSession,
     ) -> Result<FxHashMap<String, FuncId>, Diagnostic> {
-        self.compile_filtered_module_inner(program, symbols, type_info, None, Some(coverage))
+        self.compile_filtered_module_inner(
+            program,
+            symbols,
+            type_info,
+            None,
+            Some(coverage),
+            None,
+            None,
+        )
     }
 
     #[tracing::instrument(
@@ -287,6 +295,39 @@ impl<M: Module> AranduModule<M> {
         type_info: &dyn arandu_middle::type_context::CodegenTypeContext,
         unit_func_symbols: Option<&[SymbolId]>,
     ) -> Result<FxHashMap<String, FuncId>, Diagnostic> {
-        self.compile_filtered_module_inner(program, symbols, type_info, unit_func_symbols, None)
+        self.compile_filtered_module_inner(
+            program,
+            symbols,
+            type_info,
+            unit_func_symbols,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[tracing::instrument(
+        level = "trace",
+        target = "arandu_backend_cranelift",
+        skip(self, program, symbols, type_info, funcs_by_symbol)
+    )]
+    pub(crate) fn compile_filtered_module_indexed(
+        &mut self,
+        program: &AmirProgram,
+        symbols: &SymbolTable,
+        type_info: &dyn arandu_middle::type_context::CodegenTypeContext,
+        unit_func_symbols: Option<&[SymbolId]>,
+        funcs_by_symbol: Option<&FxHashMap<SymbolId, usize>>,
+        precomputed_gen_shutdown: Option<bool>,
+    ) -> Result<FxHashMap<String, FuncId>, Diagnostic> {
+        self.compile_filtered_module_inner(
+            program,
+            symbols,
+            type_info,
+            unit_func_symbols,
+            None,
+            funcs_by_symbol,
+            precomputed_gen_shutdown,
+        )
     }
 }

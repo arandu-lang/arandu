@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_backend_c"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_codegen",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_backend_cranelift"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_codegen",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_backend_llvm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_codegen",
  "arandu_middle",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_backend_wasm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_codegen",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_base"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rustc-hash 2.1.3",
  "stacker",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_backend_c",
  "arandu_backend_cranelift",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_codegen"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_middle",
  "arandu_testing_contract",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_diagnostics"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "miette",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_doc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_middle",
  "serde",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_ffi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_middle",
  "arandu_typeck",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_fmt"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_lexer",
  "arandu_parser",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_fuzz"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_fuzz_support",
  "arandu_lexer",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_fuzz_support"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_backend_c",
  "arandu_backend_cranelift",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_ide"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_lexer",
  "arandu_middle",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_lexer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "unicode-ident",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_lsp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_cli",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_middle"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_diagnostics",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_mir"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_middle",
  "bumpalo",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_parser"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_diagnostics",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_query"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_diagnostics",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_resolve"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_lexer",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_runtime"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_testing_contract",
  "blake3",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "arandu_semantics"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_codegen",
@@ -383,14 +383,14 @@ dependencies = [
 
 [[package]]
 name = "arandu_testing_contract"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "arandu_typeck"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arandu_base",
  "arandu_lexer",

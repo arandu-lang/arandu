@@ -263,9 +263,7 @@ fn rustc_reproducible_link_args(patchable: bool) -> Vec<&'static str> {
                 "-C",
                 "link-arg=-Wl,-oso_prefix,.",
             ];
-            if patchable {
-                args.extend(["-C", "link-arg=-Wl,-no_uuid"]);
-            } else {
+            if !patchable {
                 args.extend(["-C", "link-arg=-Wl,-dead_strip"]);
             }
             args

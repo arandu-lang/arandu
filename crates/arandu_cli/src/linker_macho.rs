@@ -29,7 +29,16 @@ const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const LC_SYMTAB: u32 = 0x0000_0002;
 const LC_DYSYMTAB: u32 = 0x0000_000B;
 const LC_SEGMENT_64: u32 = 0x0000_0019;
+const LC_UUID: u32 = 0x0000_001B;
 const LC_CODE_SIGNATURE: u32 = 0x0000_001D;
+
+/// Non-zero RFC 4122 v5 UUID stamped into patchable dev Mach-O binaries so
+/// `dyld` (which rejects missing or all-zero `LC_UUID` on macOS 15+/26) accepts
+/// the executable while clean builds and in-place patched builds remain
+/// byte-for-byte identical.
+const PATCHABLE_MACHO_UUID: [u8; 16] = [
+    0xA5, 0xA1, 0xD0, 0x03, 0x01, 0x4D, 0x5A, 0x43, 0x8F, 0x68, 0x6F, 0x50, 0x61, 0x74, 0x63, 0x68,
+];
 
 // Mach-O section types (lowest 8 bits of `section_64.flags`).
 const S_NON_LAZY_SYMBOL_POINTERS: u32 = 0x06;
@@ -664,6 +673,81 @@ fn apply_arm64_relocation(
     true
 }
 
+/// Stamps a fixed, non-zero RFC 4122 v5 UUID into the existing `LC_UUID` load
+/// command of a freshly linked patchable Mach-O executable and refreshes the
+/// affected ad-hoc `LC_CODE_SIGNATURE` page hash in-process.
+///
+/// Modern macOS `dyld` rejects executables lacking `LC_UUID` (`-Wl,-no_uuid`)
+/// or carrying an all-zero UUID, while Apple's `ld` otherwise derives `LC_UUID`
+/// from link inputs (breaking byte-for-byte parity between clean and patched
+/// builds). Normalizing the UUID in-place satisfies both `dyld`/`codesign` and
+/// clean-build equivalence.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn normalize_patchable_macho_uuid(executable_path: &Path) -> Result<(), CliFailure> {
+    let mut bytes = fs::read(executable_path).map_err(|error| {
+        failure(
+            "read Mach-O artifact to normalize LC_UUID",
+            executable_path,
+            error.to_string(),
+        )
+    })?;
+    if normalize_macho_uuid_bytes(&mut bytes) {
+        fs::write(executable_path, &bytes).map_err(|error| {
+            failure(
+                "write normalized Mach-O artifact",
+                executable_path,
+                error.to_string(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn normalize_macho_uuid_bytes(bytes: &mut [u8]) -> bool {
+    let Some(uuid_off) = find_uuid_payload_offset(bytes) else {
+        return false;
+    };
+    if bytes[uuid_off..uuid_off + 16] == PATCHABLE_MACHO_UUID {
+        return false;
+    }
+    let original = bytes[uuid_off..uuid_off + 16].to_vec();
+    bytes[uuid_off..uuid_off + 16].copy_from_slice(&PATCHABLE_MACHO_UUID);
+    if !refresh_adhoc_code_signature(bytes, &[(uuid_off, uuid_off + 16)]) {
+        // Restore original bytes if the signature cannot be refreshed cleanly.
+        bytes[uuid_off..uuid_off + 16].copy_from_slice(&original);
+        return false;
+    }
+    true
+}
+
+fn find_uuid_payload_offset(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 32 || read_le_u32(bytes, 0) != MH_MAGIC_64 {
+        return None;
+    }
+    let ncmds = read_le_u32(bytes, 16) as usize;
+    let sizeofcmds = read_le_u32(bytes, 20) as usize;
+    let end_cmds = 32usize.checked_add(sizeofcmds)?;
+    if end_cmds > bytes.len() {
+        return None;
+    }
+    let mut cursor = 32usize;
+    for _ in 0..ncmds {
+        if cursor + 8 > end_cmds {
+            return None;
+        }
+        let cmd = read_le_u32(bytes, cursor);
+        let cmdsize = read_le_u32(bytes, cursor + 4) as usize;
+        if cmdsize < 8 || cursor + cmdsize > end_cmds {
+            return None;
+        }
+        if cmd == LC_UUID && cmdsize >= 24 {
+            return Some(cursor + 8);
+        }
+        cursor += cmdsize;
+    }
+    None
+}
+
 /// Refreshes the SHA-256 `codeSlots` hashes inside an ad-hoc
 /// `LC_CODE_SIGNATURE` for every 4 KiB page intersecting `dirty_ranges`.
 ///
@@ -1273,5 +1357,59 @@ mod tests {
         let (stubs, got) = extract_indirect_stubs_and_got(&img);
         assert_eq!(stubs.get("malloc"), Some(&0x1_0000_8000));
         assert_eq!(got.get("errno"), Some(&0x1_0000_C000));
+    }
+
+    #[test]
+    fn normalize_macho_uuid_stamps_fixed_uuid_and_refreshes_page0_hash() {
+        let code_limit = 4096usize;
+        let cd_header_len = 44usize;
+        let cd_len = cd_header_len + 32;
+        let sb_len = 12 + 8 + cd_len;
+        let mut image = vec![0u8; code_limit + sb_len];
+
+        // Header with 2 load commands: LC_UUID (24 B) + LC_CODE_SIGNATURE (16 B).
+        image[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+        image[16..20].copy_from_slice(&2u32.to_le_bytes());
+        image[20..24].copy_from_slice(&40u32.to_le_bytes());
+
+        // LC_UUID at offset 32 (payload at 40..56).
+        image[32..36].copy_from_slice(&LC_UUID.to_le_bytes());
+        image[36..40].copy_from_slice(&24u32.to_le_bytes());
+        image[40..56].copy_from_slice(&[0x11; 16]);
+
+        // LC_CODE_SIGNATURE at offset 56.
+        image[56..60].copy_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
+        image[60..64].copy_from_slice(&16u32.to_le_bytes());
+        image[64..68].copy_from_slice(&(code_limit as u32).to_le_bytes());
+        image[68..72].copy_from_slice(&(sb_len as u32).to_le_bytes());
+
+        // SuperBlob + ad-hoc CodeDirectory for 1 page (4096 B).
+        let sb = code_limit;
+        image[sb..sb + 4].copy_from_slice(&CSMAGIC_EMBEDDED_SIGNATURE.to_be_bytes());
+        image[sb + 4..sb + 8].copy_from_slice(&(sb_len as u32).to_be_bytes());
+        image[sb + 8..sb + 12].copy_from_slice(&1u32.to_be_bytes());
+        image[sb + 12..sb + 16].copy_from_slice(&CSSLOT_CODEDIRECTORY.to_be_bytes());
+        image[sb + 16..sb + 20].copy_from_slice(&20u32.to_be_bytes());
+
+        let cd = sb + 20;
+        image[cd..cd + 4].copy_from_slice(&CSMAGIC_CODEDIRECTORY.to_be_bytes());
+        image[cd + 4..cd + 8].copy_from_slice(&(cd_len as u32).to_be_bytes());
+        image[cd + 8..cd + 12].copy_from_slice(&0x0002_0000u32.to_be_bytes());
+        image[cd + 12..cd + 16].copy_from_slice(&CS_ADHOC.to_be_bytes());
+        image[cd + 16..cd + 20].copy_from_slice(&(cd_header_len as u32).to_be_bytes());
+        image[cd + 28..cd + 32].copy_from_slice(&1u32.to_be_bytes());
+        image[cd + 32..cd + 36].copy_from_slice(&(code_limit as u32).to_be_bytes());
+        image[cd + 36] = 32;
+        image[cd + 37] = CS_HASHTYPE_SHA256;
+        image[cd + 39] = 12;
+
+        assert!(normalize_macho_uuid_bytes(&mut image));
+        assert_eq!(&image[40..56], &PATCHABLE_MACHO_UUID);
+        let expected = Sha256::digest(&image[0..4096]);
+        assert_eq!(
+            &image[cd + cd_header_len..cd + cd_header_len + 32],
+            expected.as_slice()
+        );
+        assert!(!normalize_macho_uuid_bytes(&mut image));
     }
 }

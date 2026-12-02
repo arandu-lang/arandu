@@ -227,7 +227,12 @@ fn link_objects_with_mode(
     #[cfg(not(windows))]
     {
         let _ = map_output;
-        link_prepared_objects(objects, &runtime, output, patchable, size, None)
+        let kind = link_prepared_objects(objects, &runtime, output, patchable, size, None)?;
+        #[cfg(target_os = "macos")]
+        if patchable {
+            crate::linker_macho::normalize_patchable_macho_uuid(output)?;
+        }
+        Ok(kind)
     }
 }
 
@@ -434,7 +439,7 @@ fn build_system_linker_command(
             }
             command.arg(&runtime_arg).arg("-o").arg(&output_arg);
             if patchable {
-                command.args(["-Wl,-no_uuid", "-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
+                command.args(["-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
             } else {
                 command.args(["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S", "-Wl,-oso_prefix,."]);
             }

@@ -41,7 +41,7 @@ pub use licm::licm;
 pub use move_checker::check_moves;
 pub use optimize::{
     optimize_amir, optimize_amir_checked, optimize_amir_checked_with_level,
-    optimize_amir_with_level,
+    optimize_amir_checked_with_remarks, optimize_amir_with_level,
 };
 pub use pass_manager::{
     AnalysisCounters, AnalysisId, AnalysisManager, AnalysisStats, FunctionPass, OptLevel,
@@ -53,5 +53,5 @@ pub use suspend_check::check_borrow_across_suspend;
 pub use arandu_middle::{
     BitMatrix, BitSet, CodeReplacement, DiagCode, Diagnostic, DocCommentMap, Label,
     NO_GENERATIONAL_FALLBACK, NodeKey, ScopeId, Severity, Span, SymbolId, SymbolKind, SymbolTable,
-    amir, amir_validate, cfg, diagnostics, hir, layout, literal_pool, ops, types,
+    amir, amir_validate, cfg, diagnostics, hir, layout, literal_pool, ops, remarks, types,
 };

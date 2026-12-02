@@ -489,6 +489,7 @@ pub fn global_help() -> &'static str {
         "  build      Compile a package to a native executable or library\n",
         "  check      Type-check and validate a package or source file\n",
         "  test       Execute unit and integration test suites\n",
+        "  opt-test   Verify optimization remarks, allocation and IR assertions\n",
         "  bench      Run benchmarks and compare baseline metrics\n",
         "  doc        Generate package documentation\n\n",
         "Project & Dependency Management:\n",
@@ -538,6 +539,8 @@ pub fn global_help() -> &'static str {
         "  -Zprofile-queries          Profile Salsa incremental semantic query costs\n",
         "  -Zprint-alloc-stats        Print scratch arena allocation statistics\n",
         "  -Zdump-mir                 Dump intermediate AMIR between optimization passes\n",
+        "  -Zremarks=KIND             Emit optimization remarks (opt|opt-missed|analysis|all)\n",
+        "  -Zremarks-format=FMT       Format remarks output (text|json)\n",
         "  -Zdebug-parser             Trace Rowan CST parsing steps\n",
         "  -Zdebug-typeck             Trace bidirectional type inference & constraints\n",
         "  -Zdebug-ossa               Trace ownership SSA generation and joins\n",
@@ -651,6 +654,9 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         }
         "archive" => Some(
             "Usage: arandu archive validate <archive>\n\nValidate an Arandu package archive.\n",
+        ),
+        "opt-test" => Some(
+            "Usage: arandu opt-test <file-or-dir>... [--release|--opt]\n\nVerify optimization remarks, heap allocations, call counts, bounds checks, and IR invariants declared via `// OPT-*` comments.\n",
         ),
         _ => None,
     }

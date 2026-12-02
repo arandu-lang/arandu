@@ -1,0 +1,18 @@
+// OPT-LEVEL: O2
+// OPT-FUNC: sum_scaled
+// OPT-CHECK: pass=licm kind=passed contains="hoisted"
+// HEAP-ALLOCS: 0
+
+func sum_scaled(n: int, a: int, b: int): int {
+    let mut i: int = 0
+    let mut acc: int = 0
+    while i < n {
+        acc = acc + (a * b) + i
+        i = i + 1
+    }
+    return acc
+}
+
+func main(): int {
+    return sum_scaled(5, 3, 7)
+}

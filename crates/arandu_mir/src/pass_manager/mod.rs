@@ -30,6 +30,7 @@ use crate::Diagnostic;
 use crate::SymbolTable;
 use crate::amir::{AmirFunc, AmirProgram};
 use crate::literal_pool::AmirLiteralPool;
+use crate::remarks::RemarkCollector;
 use crate::types::TypeInterner;
 use bumpalo::Bump;
 
@@ -64,6 +65,27 @@ pub struct PassResources<'a> {
     /// Lazy per-function analysis cache surviving across fixpoint rounds via
     /// [`PreservedAnalyses`].
     pub analyses: &'a mut AnalysisManager,
+    /// Optional symbol table for human-readable diagnostic/remark naming.
+    pub symbols: Option<&'a SymbolTable>,
+    /// Optional side-channel optimization remarks collector.
+    pub remarks: Option<&'a mut RemarkCollector>,
+}
+
+pub(crate) fn func_remark_name(
+    symbols: Option<&SymbolTable>,
+    symbol: crate::SymbolId,
+) -> Option<smol_str::SmolStr> {
+    symbols
+        .and_then(|s| s.try_get(symbol))
+        .map(|def| def.name.clone())
+}
+
+pub(crate) fn func_remark_span(func: &AmirFunc) -> crate::Span {
+    func.temps
+        .first()
+        .map(|temp| temp.span)
+        .or_else(|| func.locals.first().map(|local| local.span))
+        .unwrap_or_else(|| crate::Span::new(func.symbol.file_id, 0, 0))
 }
 
 /// Intrinsic callees of `func` that read no memory, cannot trap and return.
@@ -181,7 +203,9 @@ impl PassManager {
             func,
             literal_pool,
             None,
+            None,
             &rustc_hash::FxHashSet::default(),
+            None,
             fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
             &mut |_, _| Ok(()),
         )
@@ -198,6 +222,18 @@ impl PassManager {
         symbols: &SymbolTable,
         interner: &TypeInterner,
     ) -> Result<PassStats, Diagnostic> {
+        self.run_function_checked_with_remarks(func, literal_pool, symbols, interner, None)
+    }
+
+    /// Checked per-function optimization optionally recording side-channel remarks.
+    pub fn run_function_checked_with_remarks(
+        &self,
+        func: &mut AmirFunc,
+        literal_pool: &mut AmirLiteralPool,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
         if self.passes.is_empty() {
             return Ok(PassStats::default());
         }
@@ -207,7 +243,9 @@ impl PassManager {
             func,
             literal_pool,
             Some(interner),
+            Some(symbols),
             &removable,
+            remarks,
             fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
             &mut |func, pass| match crate::amir_validate::validate_amir_func(
                 func, symbols, interner,
@@ -252,7 +290,9 @@ impl PassManager {
                 func,
                 &mut program.literal_pool,
                 Some(interner),
+                None,
                 &rustc_hash::FxHashSet::default(),
+                None,
                 fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
                 &mut |_, _| Ok(()),
             )?;
@@ -268,10 +308,26 @@ impl PassManager {
         symbols: &SymbolTable,
         interner: &TypeInterner,
     ) -> Result<PassStats, Diagnostic> {
+        self.run_program_checked_with_remarks(program, symbols, interner, None)
+    }
+
+    /// Checked program optimization optionally recording side-channel remarks.
+    pub fn run_program_checked_with_remarks(
+        &self,
+        program: &mut AmirProgram,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        mut remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
         let mut total = PassStats::default();
         for func in &mut program.funcs {
-            let stats =
-                self.run_function_checked(func, &mut program.literal_pool, symbols, interner)?;
+            let stats = self.run_function_checked_with_remarks(
+                func,
+                &mut program.literal_pool,
+                symbols,
+                interner,
+                remarks.as_deref_mut(),
+            )?;
             total.merge(stats);
         }
         Ok(total)

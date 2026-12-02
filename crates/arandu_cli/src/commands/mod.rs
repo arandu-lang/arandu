@@ -9,6 +9,7 @@ pub mod explain;
 pub mod fmt;
 pub mod hash;
 mod llvm_product;
+pub mod opt_test;
 pub mod project;
 pub mod run;
 pub mod test;
@@ -27,6 +28,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "build",
     "check",
     "test",
+    "opt-test",
     "bench",
     "doc",
     "new",
@@ -90,6 +92,10 @@ const GLOBAL_COMPLETION_FLAGS: &[&str] = &[
     "-Zprofile-queries",
     "-Zprint-alloc-stats",
     "-Zdump-mir",
+    "-Zremarks=opt",
+    "-Zremarks=opt-missed",
+    "-Zremarks=all",
+    "-Zremarks-format=json",
     "-Zdebug-parser",
     "-Zdebug-typeck",
     "-Zdebug-ossa",
@@ -248,6 +254,14 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
             return fmt::cmd_format_paths(&paths, check_only, inv.quiet);
         }
         "archive" => return archive::cmd_archive(&inv.args),
+        "opt-test" => {
+            return opt_test::cmd_opt_test(
+                &inv.args[2..],
+                &inv.project_flags,
+                inv.opt,
+                inv.data_layout,
+            );
+        }
         "doc" => return doc::cmd_doc(&inv.args, &inv.project_flags, inv.data_layout),
         "new" => return project::cmd_new(&inv.args, inv.quiet),
         "init" => return project::cmd_init(&inv.args, inv.quiet),

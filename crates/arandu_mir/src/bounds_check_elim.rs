@@ -18,16 +18,17 @@ use crate::amir::{
 use crate::ops::BinaryOp;
 use crate::types::{ArType, TypeInterner};
 
-/// Marks every slice index access proven in bounds, reusing cached [`Dominators`].
+/// Marks every slice index access proven in bounds, reusing cached [`Dominators`]
+/// and returning how many bounds checks were discharged.
 pub(crate) fn eliminate_bounds_checks_with_analyses(
     func: &mut AmirFunc,
     interner: &TypeInterner,
     analyses: &mut crate::pass_manager::AnalysisManager,
-) -> bool {
+) -> usize {
     let values = Values::new(func);
     let guards = guard_facts(func, &values, interner);
     if guards.iter().all(Vec::is_empty) {
-        return false;
+        return 0;
     }
     let dominators = analyses.dominators(func);
     let mut proven = Vec::new();
@@ -76,7 +77,7 @@ pub(crate) fn eliminate_bounds_checks_with_analyses(
             *in_bounds = true;
         }
     }
-    !proven.is_empty()
+    proven.len()
 }
 
 /// Definitions of each temp; only single-definition temps carry facts.

@@ -10,53 +10,122 @@
 //! their operands must already be available at the preheader. Ownership moves,
 //! general loads, dereferences and calls remain in place.
 
+use crate::SymbolTable;
 use crate::amir::{
     AmirBasicBlock, AmirFunc, AmirOperand, AmirRvalue, AmirStmt, AmirStmtTable, BlockId,
     Dominators, InstrId, TempId,
 };
 use crate::literal_pool::AmirLiteralPool;
 use crate::loop_info::{NaturalLoop, rvalue_can_speculate};
-use crate::pass_manager::AnalysisManager;
+use crate::pass_manager::{AnalysisManager, func_remark_name, func_remark_span};
+use crate::remarks::{MetricValue, RemarkCollector, RemarkKind};
 use crate::types::TypeInterner;
 use rustc_hash::FxHashSet;
+use smallvec::smallvec;
 
 /// Applies Loop-Invariant Code Motion to `func`.
 ///
 /// Returns `true` if any instruction was hoisted.
 pub fn licm(func: &mut AmirFunc) -> bool {
     let mut analyses = AnalysisManager::new();
-    licm_with_analyses(func, &mut analyses, None, None)
+    licm_with_analyses(func, &mut analyses, None, None, None, None) > 0
 }
 
-/// Applies Loop-Invariant Code Motion using shared [`AnalysisManager`] caches.
+/// Applies Loop-Invariant Code Motion using shared [`AnalysisManager`] caches,
+/// returning how many statements were hoisted.
 pub(crate) fn licm_with_analyses(
     func: &mut AmirFunc,
     analyses: &mut AnalysisManager,
     interner: Option<&TypeInterner>,
     literal_pool: Option<&AmirLiteralPool>,
-) -> bool {
+    symbols: Option<&SymbolTable>,
+    mut remarks: Option<&mut RemarkCollector>,
+) -> usize {
     if func.blocks.is_empty() || func.stmts.is_empty() {
-        return false;
+        return 0;
     }
 
     let (doms, order, forest) = analyses.cfg_analyses(func);
+    let has_irreducible = forest.has_irreducible;
     let worklist = forest.innermost_first();
     if worklist.is_empty() {
-        return false;
+        if has_irreducible && let Some(collector) = remarks {
+            let fn_name = func_remark_name(symbols, func.symbol);
+            let msg = "irreducible CFG prevented loop hoisting";
+            let already = collector.remarks().iter().any(|r| {
+                r.pass_name == "licm"
+                    && r.kind == RemarkKind::Missed
+                    && r.symbol == Some(func.symbol)
+                    && r.message == msg
+            });
+            if !already {
+                collector.record_missed(
+                    "licm",
+                    func_remark_span(func),
+                    Some(func.symbol),
+                    fn_name,
+                    msg,
+                    None,
+                    None,
+                    smallvec![],
+                );
+            }
+        }
+        return 0;
     }
 
-    let mut changed = false;
+    let mut total_hoisted = 0usize;
+    let mut skipped_multi_entry = 0u64;
     for loop_id in worklist {
         let lp = &forest.loops[loop_id.as_usize()];
         let Some(preheader) = lp.single_entry_pred else {
+            skipped_multi_entry += 1;
             continue;
         };
-        if hoist_loop(func, lp, preheader, doms, order, interner, literal_pool) {
-            changed = true;
+        total_hoisted += hoist_loop(func, lp, preheader, doms, order, interner, literal_pool);
+    }
+
+    if total_hoisted > 0
+        && let Some(collector) = remarks.as_deref_mut()
+    {
+        let fn_name = func_remark_name(symbols, func.symbol);
+        collector.record_passed(
+            "licm",
+            func_remark_span(func),
+            Some(func.symbol),
+            fn_name,
+            format!("hoisted {total_hoisted} loop-invariant statement(s)"),
+            None,
+            None,
+            smallvec![("hoisted", MetricValue::Uint(total_hoisted as u64))],
+        );
+    }
+    if skipped_multi_entry > 0
+        && let Some(collector) = remarks
+    {
+        let fn_name = func_remark_name(symbols, func.symbol);
+        let msg = format!("{skipped_multi_entry} loop(s) skipped due to multiple entry edges");
+        let already = collector.remarks().iter().any(|r| {
+            r.pass_name == "licm"
+                && r.kind == RemarkKind::Missed
+                && r.symbol == Some(func.symbol)
+                && r.message == msg
+        });
+        if !already {
+            collector.record_missed(
+                "licm",
+                func_remark_span(func),
+                Some(func.symbol),
+                fn_name,
+                msg,
+                None,
+                None,
+                smallvec![("loops_skipped", MetricValue::Uint(skipped_multi_entry))],
+            );
         }
     }
 
-    changed
+    total_hoisted
 }
 
 /// Values available at `preheader` with exactly one definition outside `body`.
@@ -125,7 +194,7 @@ fn hoist_loop(
     order: &[BlockId],
     interner: Option<&TypeInterner>,
     literal_pool: Option<&AmirLiteralPool>,
-) -> bool {
+) -> usize {
     let invariant = compute_invariant(func, preheader, &lp.body, doms);
     let mut definitions = vec![0usize; func.temps.len()];
     for &param in func
@@ -173,7 +242,7 @@ fn hoist_loop(
     }
 
     if candidates.is_empty() {
-        return false;
+        return 0;
     }
 
     // Deterministic order keeps the transform reproducible.
@@ -192,8 +261,9 @@ fn hoist_loop(
         }
     }
     if hoisted.is_empty() {
-        return false;
+        return 0;
     }
+    let hoisted_count = hoisted.len();
 
     let preheader_ids: Vec<InstrId> = func.block_stmt_ids(preheader).collect();
     let mut table = AmirStmtTable::new();
@@ -232,5 +302,5 @@ fn hoist_loop(
     func.stmts = table;
     func.blocks = blocks;
     // Terminators and CFG edges are unchanged; cached Dominators/LoopForest stay valid.
-    true
+    hoisted_count
 }

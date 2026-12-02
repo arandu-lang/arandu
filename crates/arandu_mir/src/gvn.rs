@@ -28,17 +28,18 @@ pub fn gvn(func: &mut AmirFunc) -> bool {
         return false;
     }
     let doms = Dominators::new(func);
-    gvn_with_dominators(func, &doms)
+    gvn_with_dominators_counted(func, &doms) > 0
 }
 
-/// Applies Global Value Numbering using precomputed [`Dominators`].
-pub(crate) fn gvn_with_dominators(func: &mut AmirFunc, doms: &Dominators) -> bool {
+/// Applies Global Value Numbering using precomputed [`Dominators`], returning
+/// the number of eliminated redundant computations.
+pub(crate) fn gvn_with_dominators_counted(func: &mut AmirFunc, doms: &Dominators) -> usize {
     let n_blocks = func.blocks.len();
     if n_blocks == 0 || func.stmts.is_empty() {
-        return false;
+        return 0;
     }
 
-    let mut changed = false;
+    let mut eliminated = 0usize;
 
     // Maps TempId -> canonical temporary leader.
     let mut temp_leader: Vec<TempId> = (0..func.temps.len()).map(TempId::from_usize).collect();
@@ -97,16 +98,16 @@ pub(crate) fn gvn_with_dominators(func: &mut AmirFunc, doms: &Dominators) -> boo
     }
 
     if !replacements.is_empty() {
+        eliminated = replacements.len();
         for (stmt_id, new_stmt, lhs, leader) in replacements {
             if let Some(target) = func.stmts.get_mut(stmt_id) {
                 *target = new_stmt;
             }
             temp_leader[lhs.as_usize()] = leader;
         }
-        changed = true;
     }
 
-    changed
+    eliminated
 }
 
 fn canonicalize_temp(op: &AmirOperand, temp_leader: &[TempId]) -> Option<TempId> {

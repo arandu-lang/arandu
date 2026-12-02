@@ -43,9 +43,7 @@ fn run_with_sequence_reduction(data: &[u8], verify: fn(&[u8]) -> Result<(), Stri
         .collect::<String>();
     panic!(
         "incremental fuzz failure: {original_failure}; {sequence_label}={sequence_hex}; shrink_reproduced={}; shrink_confirmed={shrink_confirmed}; shrink_attempts={}; shrink_reductions={}",
-        reduced.reproduced,
-        reduced.attempts,
-        reduced.reductions
+        reduced.reproduced, reduced.attempts, reduced.reductions
     );
 }
 
@@ -305,7 +303,10 @@ fn verify_incremental_sequence(data: &[u8]) -> Result<(), String> {
             if **actual != **expected {
                 return Err(format!(
                     "incremental/cold mismatch: step={step}, operations={:?}, file={}\n--- dependency ---\n{}\n--- consumer ---\n{}",
-                    &data[..=step], PATHS[index], sources[0], sources[1]
+                    &data[..=step],
+                    PATHS[index],
+                    sources[0],
+                    sources[1]
                 ));
             }
             let actual_type_check = arandu_query::passes::type_check(warm.db(), files[index]);
@@ -318,7 +319,10 @@ fn verify_incremental_sequence(data: &[u8]) -> Result<(), String> {
             if actual_type_check_hash != expected_type_check_hash {
                 return Err(format!(
                     "incremental/cold type_check mismatch: step={step}, operations={:?}, file={}\n--- dependency ---\n{}\n--- consumer ---\n{}",
-                    &data[..=step], PATHS[index], sources[0], sources[1]
+                    &data[..=step],
+                    PATHS[index],
+                    sources[0],
+                    sources[1]
                 ));
             }
             if let Some(diagnostic) = actual

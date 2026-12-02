@@ -455,7 +455,7 @@ fn check_source_internal(
         })
 }
 
-fn lower_validated_source(
+pub(crate) fn lower_validated_source(
     source: &str,
 ) -> Result<arandu_query::db::HashEq<arandu_query::LowerAmirArtifacts>, Failure> {
     match catch_unwind(AssertUnwindSafe(|| lower_validated_source_inner(source))) {

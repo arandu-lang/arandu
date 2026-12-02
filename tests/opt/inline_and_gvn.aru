@@ -1,0 +1,19 @@
+// OPT-LEVEL: O2
+// OPT-FUNC: main
+// OPT-CHECK: pass=inlining kind=passed contains="inlined `add_twice`"
+// OPT-CHECK: pass=inlining kind=passed contains="inlined `compute`"
+// OPT-CHECK: pass=gvn kind=passed
+// CALL-COUNT: 0
+// HEAP-ALLOCS: 0
+
+func add_twice(x: int): int {
+    return x + x
+}
+
+func compute(a: int, b: int): int {
+    return (a + b) + (b + a)
+}
+
+func main(): int {
+    return add_twice(10) + compute(3, 4)
+}

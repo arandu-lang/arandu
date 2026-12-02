@@ -78,17 +78,51 @@ pub fn print_parse_error_and_exit(err: &arandu_parser::ParseError, filepath: &st
     print_diagnostics_and_exit(std::iter::once(diag), filepath);
 }
 
+fn active_remark_filter() -> arandu_middle::remarks::RemarkFilter {
+    arandu_middle::remarks::RemarkFilter {
+        include_passed: arandu_base::remarks_opt(),
+        include_missed: arandu_base::remarks_missed(),
+        include_analysis: arandu_base::remarks_analysis(),
+    }
+}
+
+fn emit_collected_remarks(
+    collector: &arandu_middle::remarks::RemarkCollector,
+    filter: arandu_middle::remarks::RemarkFilter,
+) {
+    let rendered = if arandu_base::remarks_json() {
+        collector.render_json(filter)
+    } else {
+        collector.render_text(filter)
+    };
+    if !rendered.is_empty() {
+        eprint!("{rendered}");
+        if arandu_base::remarks_json() && !rendered.ends_with('\n') {
+            eprintln!();
+        }
+    }
+}
+
 pub fn optimize_amir_or_exit(
     amir: &mut arandu_semantics::amir::AmirProgram,
     type_check: &arandu_semantics::TypeCheckResult,
     filepath: &str,
 ) {
-    if let Err(diag) = arandu_semantics::optimize_amir_checked(
+    let filter = active_remark_filter();
+    let mut collector = filter
+        .any()
+        .then(arandu_middle::remarks::RemarkCollector::new);
+    if let Err(diag) = arandu_mir::optimize_amir_checked_with_remarks(
         amir,
         type_check.symbols.as_ref(),
         &type_check.type_info.type_interner,
+        arandu_mir::OptLevel::O1,
+        collector.as_mut(),
     ) {
         print_diagnostics_and_exit(std::iter::once(diag), filepath);
+    }
+    if let Some(collector) = collector.as_ref() {
+        emit_collected_remarks(collector, filter);
     }
 }
 
@@ -125,13 +159,21 @@ pub fn product_amir(
     };
     arandu_base::time_pass!("optimize-amir");
     let mut amir = amir.clone();
-    arandu_semantics::optimize_amir_checked_with_level(
+    let filter = active_remark_filter();
+    let mut collector = filter
+        .any()
+        .then(arandu_middle::remarks::RemarkCollector::new);
+    arandu_mir::optimize_amir_checked_with_remarks(
         &mut amir,
         type_check.symbols.as_ref(),
         &type_check.type_info.type_interner,
         level,
+        collector.as_mut(),
     )
     .map_err(|diag| diagnostics_failure(std::iter::once(diag), filepath))?;
+    if let Some(collector) = collector.as_ref() {
+        emit_collected_remarks(collector, filter);
+    }
     Ok(Some(amir))
 }
 

@@ -153,6 +153,7 @@ dependencies = [
  "arandu_fmt",
  "arandu_lexer",
  "arandu_middle",
+ "arandu_mir",
  "arandu_parser",
  "arandu_query",
  "arandu_runtime",

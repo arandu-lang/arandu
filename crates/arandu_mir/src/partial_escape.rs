@@ -37,7 +37,7 @@ use crate::types::{ArType, Primitive, TypeId, TypeInterner};
 
 const MAX_STACK_PROMOTED_ALLOC_BYTES: u32 = 256;
 
-/// Summary counters produced by one [`run_partial_escape`] invocation.
+/// Summary counters produced by one `run_partial_escape` invocation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PartialEscapeStats {
     pub gen_eliminated: usize,

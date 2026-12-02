@@ -12,7 +12,7 @@ use arandu_mir::{optimize_amir_checked_with_remarks, OptLevel};
 use crate::shrinker::{shrink_source_with_budget, ShrinkResult};
 use crate::smith::oracle::lower_validated_source;
 
-/// Stress policy targeted by an [`OptFuzz`] run.
+/// Stress policy targeted by an `OptFuzz` run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptFuzzPolicy {
     InlinePolicy,

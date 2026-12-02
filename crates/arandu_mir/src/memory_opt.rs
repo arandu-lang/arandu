@@ -50,7 +50,7 @@ struct AvailableEntry {
     dead_store_candidate: Option<InstrId>,
 }
 
-/// Statistics produced by one [`memory_opt`] run.
+/// Statistics produced by one `memory_opt` run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MemoryOptStats {
     pub local_loads_forwarded: usize,

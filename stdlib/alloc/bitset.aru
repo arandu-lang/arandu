@@ -56,6 +56,11 @@ public func BitSet.new(): BitSet {
     }
 }
 
+@Cold
+func bitsetAbort(): void {
+    unsafe { intrinsics.abort() }
+}
+
 /// Creates an empty set with storage for at least `bits` bit positions.
 ///
 /// All words start cleared. `contains` is therefore false for every bit,
@@ -69,7 +74,7 @@ public func BitSet.withCapacity(bits: usize): BitSet {
         wordCount = wordCount + (1 as usize)
     }
     if wordCount > maxWords {
-        unsafe { intrinsics.abort() }
+        bitsetAbort()
     }
     let mut words = vec.Vec<u64>.withCapacity(wordCount)
     let mut i: usize = 0 as usize

@@ -12,6 +12,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         expected: &ArType,
     ) -> Result<TypedValue, Diagnostic> {
         let expected_text = self.module.llvm_ty(expected)?;
+        if value.ty == "void" && (expected_text == "void" || self.module.is_void(expected)) {
+            return Ok(TypedValue::new("void".to_owned(), String::new()));
+        }
         if value.ty == expected_text {
             return Ok(value);
         }
@@ -266,6 +269,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 return self.bind_temp(lhs, value);
             }
             self.slot_value = Some(value.value);
+            return Ok(());
+        }
+        if value.ty == "void" {
             return Ok(());
         }
         let rendered = value.render();

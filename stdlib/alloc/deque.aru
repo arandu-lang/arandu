@@ -77,10 +77,16 @@ func maxPowerOfTwoCapacity<T>(): usize {
     return cap
 }
 
-func capacityOverflow(): void {
+@Cold
+func dequeAbort(): void {
     unsafe {
         intrinsics.abort()
     }
+}
+
+@Cold
+func capacityOverflow(): void {
+    dequeAbort()
 }
 
 func roundUpPowerOfTwo<T>(n: usize): usize {
@@ -120,7 +126,7 @@ public func VecDeque.withCapacity<T>(capacity: usize): VecDeque<T> {
         let raw = ar_rt_alloc_aligned(cap * elemSize<T>(), dequeAllocAlign<T>())
         let nullp: ptr[u8] = nil
         if raw == nullp {
-            intrinsics.abort()
+            dequeAbort()
         }
         return VecDeque<T> {
             data: raw as ptr[T],
@@ -146,6 +152,7 @@ public func VecDeque.capacity<T>(self: ref VecDeque<T>): usize {
     return self.capacity
 }
 
+@Cold
 func VecDeque.grow<T>(self: mut ref VecDeque<T>): void {
     let maxCap = maxPowerOfTwoCapacity<T>()
     let newCap = if self.capacity == (0 as usize) {
@@ -275,9 +282,7 @@ public func VecDeque.getMut<T>(self: mut ref VecDeque<T>, index: usize): Option<
 /// Shared indexing (`d[idx]`), aborting if `idx` is out of bounds.
 public func VecDeque.index<T>(self: ref VecDeque<T>, idx: usize): ref T {
     if idx >= self.len {
-        unsafe {
-            intrinsics.abort()
-        }
+        dequeAbort()
     }
     let phys = (self.head + idx) & (self.capacity - (1 as usize))
     let ring = unsafe { intrinsics.sliceFromRaw<VecDeque<T>, T>(self, self.data, self.capacity) }
@@ -287,9 +292,7 @@ public func VecDeque.index<T>(self: ref VecDeque<T>, idx: usize): ref T {
 /// Mutable indexing (`d[idx] = val`, `mut ref d[idx]`), aborting if `idx` is out of bounds.
 public func VecDeque.indexMut<T>(self: mut ref VecDeque<T>, idx: usize): mut ref T {
     if idx >= self.len {
-        unsafe {
-            intrinsics.abort()
-        }
+        dequeAbort()
     }
     let phys = (self.head + idx) & (self.capacity - (1 as usize))
     let ring = unsafe { intrinsics.mutSliceFromRaw<VecDeque<T>, T>(self, self.data, self.capacity) }

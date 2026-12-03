@@ -256,6 +256,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         // Scalars / pointers load by value. Everything else uses Cranelift's
         // pointer-repr into the enum payload so a later coerce can copy the
         // full destination layout (e.g. thin AMIR projection → BumpArena).
+        if self.module.is_void(lhs_ty) {
+            return self.assign_coerced(
+                result,
+                TypedValue::new("void".to_owned(), String::new()),
+                lhs_ty,
+            );
+        }
         if self.module.is_pointer(lhs_ty) {
             let align = self.module.pointer_align();
             let loaded = self.new_value();

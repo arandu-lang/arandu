@@ -31,6 +31,7 @@ import std.core.slice as slice
 
 // Allocation capacity ceiling uses `mem.maxAllocBytes()` at call sites.
 
+@Cold
 func allocationFailure(): void {
     unsafe { intrinsics.abort() }
 }
@@ -116,6 +117,82 @@ public func SmallVec4.isHeap<T>(self: ref SmallVec4<T>): bool {
     return self.is_heap
 }
 
+@Cold
+func SmallVec4.spillToHeap<T>(self: mut ref SmallVec4<T>, val: T): void {
+    let new_cap: usize = 8 as usize
+    let elem_size = mem.sizeOf<Option<T>>()
+    if !allocationFits(new_cap, elem_size) {
+        allocationFailure()
+    }
+    unsafe {
+        let raw = ar_rt_alloc_aligned(new_cap * elem_size, smallVecAllocAlign<T>())
+        let nullp: ptr[u8] = nil
+        if raw == nullp {
+            allocationFailure()
+        }
+        let heap_ptr = raw as ptr[Option<T>]
+
+        let p0 = mem.ptrOffset<Option<T>>(heap_ptr, 0 as isize)
+        let source0 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[0])
+        let inline0 = mem.ptrRead<Option<T>>(source0)
+        mem.ptrWrite<Option<T>>(source0, Option.None)
+        mem.ptrWrite<Option<T>>(p0, inline0)
+        let p1 = mem.ptrOffset<Option<T>>(heap_ptr, 1 as isize)
+        let source1 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[1])
+        let inline1 = mem.ptrRead<Option<T>>(source1)
+        mem.ptrWrite<Option<T>>(source1, Option.None)
+        mem.ptrWrite<Option<T>>(p1, inline1)
+        let p2 = mem.ptrOffset<Option<T>>(heap_ptr, 2 as isize)
+        let source2 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[2])
+        let inline2 = mem.ptrRead<Option<T>>(source2)
+        mem.ptrWrite<Option<T>>(source2, Option.None)
+        mem.ptrWrite<Option<T>>(p2, inline2)
+        let p3 = mem.ptrOffset<Option<T>>(heap_ptr, 3 as isize)
+        let source3 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[3])
+        let inline3 = mem.ptrRead<Option<T>>(source3)
+        mem.ptrWrite<Option<T>>(source3, Option.None)
+        mem.ptrWrite<Option<T>>(p3, inline3)
+        let p4 = mem.ptrOffset<Option<T>>(heap_ptr, 4 as isize)
+        mem.ptrWrite<Option<T>>(p4, Option.Some(val))
+
+        self.data = heap_ptr
+    }
+    self.capacity = new_cap
+    self.len = 5 as usize
+    self.is_heap = true
+}
+
+@Cold
+func SmallVec4.growHeap<T>(self: mut ref SmallVec4<T>): void {
+    if self.capacity > (1073741823 as usize) {
+        allocationFailure()
+    }
+    let new_cap = self.capacity * (2 as usize)
+    let elem_size = mem.sizeOf<Option<T>>()
+    if !allocationFits(new_cap, elem_size) {
+        allocationFailure()
+    }
+    unsafe {
+        let align = smallVecAllocAlign<T>()
+        let raw = ar_rt_alloc_aligned(new_cap * elem_size, align)
+        let nullp: ptr[u8] = nil
+        if raw == nullp {
+            allocationFailure()
+        }
+        let new_ptr = raw as ptr[Option<T>]
+        let mut idx: usize = 0 as usize
+        while idx < self.len {
+            let src = mem.ptrOffset<Option<T>>(self.data, idx as isize)
+            let dst = mem.ptrOffset<Option<T>>(new_ptr, idx as isize)
+            mem.ptrWrite<Option<T>>(dst, mem.ptrRead<Option<T>>(src))
+            idx = idx + (1 as usize)
+        }
+        ar_rt_free_aligned(self.data as ptr[u8], self.capacity * elem_size, align)
+        self.data = new_ptr
+    }
+    self.capacity = new_cap
+}
+
 /// Appends an element to the small vector.
 ///
 /// If `len < 4`, writes into inline storage without heap allocation.
@@ -145,78 +222,12 @@ public func SmallVec4.push<T>(self: mut ref SmallVec4<T>, val: T): void {
             self.len = 4 as usize
             return
         }
-        let new_cap: usize = 8 as usize
-        let elem_size = mem.sizeOf<Option<T>>()
-        if !allocationFits(new_cap, elem_size) {
-            allocationFailure()
-        }
-        unsafe {
-            let raw = ar_rt_alloc_aligned(new_cap * elem_size, smallVecAllocAlign<T>())
-            let nullp: ptr[u8] = nil
-            if raw == nullp {
-                allocationFailure()
-            }
-            let heap_ptr = raw as ptr[Option<T>]
-
-            let p0 = mem.ptrOffset<Option<T>>(heap_ptr, 0 as isize)
-            let source0 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[0])
-            let inline0 = mem.ptrRead<Option<T>>(source0)
-            mem.ptrWrite<Option<T>>(source0, Option.None)
-            mem.ptrWrite<Option<T>>(p0, inline0)
-            let p1 = mem.ptrOffset<Option<T>>(heap_ptr, 1 as isize)
-            let source1 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[1])
-            let inline1 = mem.ptrRead<Option<T>>(source1)
-            mem.ptrWrite<Option<T>>(source1, Option.None)
-            mem.ptrWrite<Option<T>>(p1, inline1)
-            let p2 = mem.ptrOffset<Option<T>>(heap_ptr, 2 as isize)
-            let source2 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[2])
-            let inline2 = mem.ptrRead<Option<T>>(source2)
-            mem.ptrWrite<Option<T>>(source2, Option.None)
-            mem.ptrWrite<Option<T>>(p2, inline2)
-            let p3 = mem.ptrOffset<Option<T>>(heap_ptr, 3 as isize)
-            let source3 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[3])
-            let inline3 = mem.ptrRead<Option<T>>(source3)
-            mem.ptrWrite<Option<T>>(source3, Option.None)
-            mem.ptrWrite<Option<T>>(p3, inline3)
-            let p4 = mem.ptrOffset<Option<T>>(heap_ptr, 4 as isize)
-            mem.ptrWrite<Option<T>>(p4, Option.Some(val))
-
-            self.data = heap_ptr
-        }
-        self.capacity = new_cap
-        self.len = 5 as usize
-        self.is_heap = true
+        self.spillToHeap(val)
         return
     }
 
     if self.len >= self.capacity {
-        if self.capacity > (1073741823 as usize) {
-            allocationFailure()
-        }
-        let new_cap = self.capacity * (2 as usize)
-        let elem_size = mem.sizeOf<Option<T>>()
-        if !allocationFits(new_cap, elem_size) {
-            allocationFailure()
-        }
-        unsafe {
-            let align = smallVecAllocAlign<T>()
-            let raw = ar_rt_alloc_aligned(new_cap * elem_size, align)
-            let nullp: ptr[u8] = nil
-            if raw == nullp {
-                allocationFailure()
-            }
-            let new_ptr = raw as ptr[Option<T>]
-            let mut idx: usize = 0 as usize
-            while idx < self.len {
-                let src = mem.ptrOffset<Option<T>>(self.data, idx as isize)
-                let dst = mem.ptrOffset<Option<T>>(new_ptr, idx as isize)
-                mem.ptrWrite<Option<T>>(dst, mem.ptrRead<Option<T>>(src))
-                idx = idx + (1 as usize)
-            }
-            ar_rt_free_aligned(self.data as ptr[u8], self.capacity * elem_size, align)
-            self.data = new_ptr
-        }
-        self.capacity = new_cap
+        self.growHeap()
     }
 
     unsafe {

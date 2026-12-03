@@ -260,10 +260,17 @@ func Vec.tryReserveImpl<T>(v: mut ref Vec<T>, additional: usize): Result<void, a
 
 func Vec.reserveImpl<T>(v: mut ref Vec<T>, additional: usize): void {
     if !Vec.tryReserveImpl<T>(v, additional).isOk() {
-        unsafe {
-            intrinsics.abort()
-        }
+        vecAbort()
     }
+}
+
+@Cold
+func Vec.growOneImpl<T>(v: mut ref Vec<T>): void {
+    let maxCap: usize = mem.maxAllocBytes()
+    if v.len >= maxCap {
+        vecAbort()
+    }
+    Vec.ensureCapacityImpl<T>(v, v.len + 1)
 }
 
 func Vec.tryPushImpl<T>(v: mut ref Vec<T>, value: T): Result<void, alloc.AllocError> {
@@ -287,9 +294,15 @@ func Vec.tryPushImpl<T>(v: mut ref Vec<T>, value: T): Result<void, alloc.AllocEr
 }
 
 func Vec.pushImpl<T>(v: mut ref Vec<T>, value: T): void {
-    if !Vec.tryPushImpl<T>(v, value).isOk() {
-        vecAbort()
+    let curLen = v.len
+    if curLen == v.capacity {
+        Vec.growOneImpl<T>(v)
     }
+    unsafe {
+        let dest = mem.ptrOffset<T>(v.data, curLen as isize)
+        mem.ptrWrite<T>(dest, value)
+    }
+    v.len = curLen + 1
 }
 
 func Vec.popImpl<T>(v: mut ref Vec<T>): Option<T> {

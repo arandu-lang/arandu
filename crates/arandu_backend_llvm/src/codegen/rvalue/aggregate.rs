@@ -170,6 +170,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     _ => (base_ty.clone(), self.aggregate_address(base, &base_ty)?),
                 };
                 let (address, field_ty) = self.aggregate_field_address(&owner, &address, *field)?;
+                if self.module.is_void(lhs_ty) || self.module.is_void(&field_ty) {
+                    return self.assign_coerced(
+                        result,
+                        super::super::TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 // Result/Option/enum payload fields often lower as `.1` FieldAccess
                 // (not EnumPayload). Non-scalar payloads use pointer-repr so a
                 // later coerce can copy the full destination layout.
@@ -331,6 +338,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     "{address} = getelementptr inbounds i8, ptr {base_address}, {index_ll} {offset}"
                 ));
                 let element_text = self.module.llvm_ty(&element_ty)?;
+                if element_text == "void" || self.module.is_void(&element_ty) {
+                    return self.assign_coerced(
+                        result,
+                        super::super::TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 let align = self.module.align_of(&element_ty);
                 let raw = self.new_value();
                 self.writer.line(format!(

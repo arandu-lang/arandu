@@ -271,6 +271,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 };
                 let address = self.byte_gep(&pointer.value, 8);
                 let payload_text = self.module.llvm_ty(&payload_ty)?;
+                if payload_text == "void" || self.module.is_void(&payload_ty) {
+                    return self.assign_coerced(
+                        result,
+                        TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 let align = self.module.align_of(&payload_ty);
                 let loaded = self.new_value();
                 self.writer.line(format!(
@@ -290,6 +297,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     }
                 };
                 let pointee_text = self.module.llvm_ty(&pointee)?;
+                if pointee_text == "void" || self.module.is_void(&pointee) {
+                    return self.assign_coerced(
+                        result,
+                        TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 let align = self.module.align_of(&pointee);
                 self.writer.line(format!(
                     "{} = load {pointee_text}, ptr {}, align {align}",

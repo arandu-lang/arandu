@@ -496,13 +496,20 @@ impl LowerCtx<'_> {
                 _ => base_ty,
             };
             let is_vec = arandu_middle::types::is_vec_type(&container_ty, symbols);
+            let elem_ty = self.resolve_ty(expr_ty);
+            let is_plain_array = matches!(container_ty, ArType::Array(_, _))
+                && !matches!(
+                    elem_ty,
+                    ArType::Ref(_) | ArType::RefMut(_) | ArType::Slice(_) | ArType::MutSlice(_)
+                );
             // A `Vec` element is always read through its place, where its
-            // length is checked. An element reached through a reference or a
-            // field is read in place, without copying its container; a `Copy`
-            // element of a plain local array or slice stays an SSA read, so a
-            // view held there remains visible to the reborrow and liveness
-            // checks.
+            // length is checked. Elements reached through a reference or field,
+            // and non-view elements of plain local fixed-size arrays, are read
+            // in place without copying the entire container (`W010`); a `Copy`
+            // element of a plain local slice (or an array of borrows/slices)
+            // stays an SSA read so reborrow and liveness checks keep seeing it.
             if is_vec
+                || is_plain_array
                 || matches!(
                     container_ty,
                     ArType::Array(_, _) | ArType::Slice(_) | ArType::MutSlice(_)

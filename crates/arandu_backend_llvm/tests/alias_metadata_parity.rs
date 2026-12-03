@@ -41,7 +41,9 @@ fn compile_src(src: &str) -> (AmirProgram, TypeCheckResult) {
         "type check failed: {:?}",
         tc.diagnostics
     );
-    let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
+    let mut hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
+    arandu_semantics::passes::monomorphize::monomorphize_program(&mut tc, &mut hir)
+        .expect("monomorphize failed");
     let (amir, _) = lower_to_amir_with_interfaces(&mut tc, &hir, 8).expect("AMIR lowering failed");
     (amir, tc)
 }
@@ -277,6 +279,48 @@ func main(): int {
     verify_opt_o3(&ir);
     let expected = run_cranelift(&amir, &tc);
     assert_eq!(expected, 18);
+    if let Some(clang_exit) = run_clang_o3(&ir) {
+        assert_eq!(clang_exit, expected);
+    }
+}
+
+#[test]
+fn void_generic_params_and_loads_verify_and_match_cranelift() {
+    let src = r#"
+struct BoxedVoid<A, B> {
+    first: A,
+    second: B,
+}
+
+func helper<A, B>(a: A, b: B): B {
+    let local_box = BoxedVoid<A, B> { first: a, second: b }
+    let copy_first: A = local_box.first
+    let mut mut_a: A = copy_first
+    mut_a = a
+    let _again: A = mut_a
+    return local_box.second
+}
+
+func mkVoid(): void {}
+
+func main(): int {
+    return helper<void, int>(mkVoid(), 42)
+}
+"#;
+    let (amir, tc) = compile_src(src);
+    let ir = emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, None)
+        .expect("emit LLVM IR");
+    assert!(
+        !ir.contains("void %"),
+        "invalid void parameter in LLVM IR:\n{ir}"
+    );
+    assert!(
+        !ir.contains("load void"),
+        "invalid load void in LLVM IR:\n{ir}"
+    );
+    verify_opt_o3(&ir);
+    let expected = run_cranelift(&amir, &tc);
+    assert_eq!(expected, 42);
     if let Some(clang_exit) = run_clang_o3(&ir) {
         assert_eq!(clang_exit, expected);
     }

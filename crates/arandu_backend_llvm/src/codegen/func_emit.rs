@@ -82,7 +82,12 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             counts[temp.as_usize()] += 1;
         }
         for temp in assignments {
-            if counts[temp.as_usize()] > 1 {
+            let ty = module.interner.resolve(func.temps[temp.as_usize()].ty);
+            if module.is_void(&ty) {
+                if temp.as_usize() != 0 {
+                    this.define(temp, "assignment")?;
+                }
+            } else if counts[temp.as_usize()] > 1 {
                 this.temp_slots[temp.as_usize()] = Some(String::new());
             } else if temp.as_usize() != 0 {
                 this.define(temp, "assignment")?;
@@ -224,6 +229,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 }
                 aggregate_params.push((*temp, info, aggregate));
             } else {
+                if self.module.is_void(&ty) {
+                    continue;
+                }
                 let param_llvm_ty = self.module.llvm_ty(&ty)?;
                 let attribute = match &ty {
                     ArType::Ref(inner) | ArType::RefMut(inner) if param_llvm_ty == "ptr" => {

@@ -22,6 +22,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         for (index, param) in params.iter().enumerate() {
             let ty = self.module.interner.resolve(param.ty);
             let ty_text = self.module.llvm_ty(&ty)?;
+            if ty_text == "void" || self.module.is_void(&ty) {
+                self.bind_temp(param.id, TypedValue::new("void".to_owned(), String::new()))?;
+                continue;
+            }
             let mut entries = Vec::with_capacity(incoming.len());
             let mut seen = Vec::new();
             for (predecessor, args) in &incoming {

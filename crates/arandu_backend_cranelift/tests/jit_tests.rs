@@ -2879,3 +2879,36 @@ public func pick_never(cond: bool): int {
     };
     assert_eq!(observed, 77);
 }
+
+#[test]
+fn jit_cold_wrapper_calling_cold_in_entry_block_passes_verifier() {
+    let src = r#"
+@Cold
+func inner_cold(): int {
+    return 99
+}
+
+@Cold
+func outer_cold(): int {
+    return inner_cold()
+}
+
+public func main_cold(trigger: bool): int {
+    if trigger {
+        return outer_cold()
+    }
+    return 7
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend
+        .compile(&amir, &symbols, &type_info)
+        .expect("cold wrapper calling @Cold in entry block must pass Cranelift verifier");
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn(u8) -> i64 = module.get_fn("main_cold").unwrap();
+        f(0)
+    };
+    assert_eq!(observed, 7);
+}

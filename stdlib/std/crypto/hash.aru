@@ -141,12 +141,19 @@ public func Sha256.update(self: mut ref Sha256, data: []u8): bool {
     let dlen = slice.len<u8>(data)
     // SHA-256 admits messages shorter than 2^64 bits. Reject atomically.
     if (dlen as u64) > (2305843009213693951 as u64) - self.total_bytes { return false }
+    self.total_bytes = self.total_bytes + (dlen as u64)
     let mut di: usize = 0
     while di < dlen {
-        Sha256.bufSet(self, self.buf_len, data[di])
-        self.buf_len = self.buf_len + 1
-        self.total_bytes = self.total_bytes + 1
-        di = di + 1
+        let avail = (64 as usize) - self.buf_len
+        let rem = dlen - di
+        let take = if rem < avail { rem } else { avail }
+        let mut k: usize = 0
+        while k < take {
+            self.buf[self.buf_len + k] = data[di + k]
+            k = k + 1
+        }
+        self.buf_len = self.buf_len + take
+        di = di + take
         if self.buf_len == 64 {
             Sha256.compress(self)
             self.buf_len = 0
@@ -378,6 +385,7 @@ func Blake3.pushChunk(state: mut ref Blake3, value: [8]u32): void {
 public func Blake3.update(self: mut ref Blake3, bytes: []u8): bool {
     let length = slice.len<u8>(bytes)
     if (length as u64) > (18446744073709551615 as u64) - self.totalBytes { return false }
+    self.totalBytes = self.totalBytes + (length as u64)
     let mut index: usize = 0
     while index < length {
         // Keep the last block until another byte proves it is not the root's
@@ -398,10 +406,16 @@ public func Blake3.update(self: mut ref Blake3, bytes: []u8): bool {
             }
             self.buffered = 0
         }
-        self.block[self.buffered] = bytes[index]
-        self.buffered = self.buffered + 1
-        self.totalBytes = self.totalBytes + 1
-        index = index + 1
+        let avail = (64 as usize) - self.buffered
+        let rem = length - index
+        let take = if rem < avail { rem } else { avail }
+        let mut k: usize = 0
+        while k < take {
+            self.block[self.buffered + k] = bytes[index + k]
+            k = k + 1
+        }
+        self.buffered = self.buffered + take
+        index = index + take
     }
     return true
 }

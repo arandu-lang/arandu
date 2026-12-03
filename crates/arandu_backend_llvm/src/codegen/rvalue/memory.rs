@@ -17,6 +17,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             AmirRvalue::Load(place) => {
                 let (address, place_ty) = self.place(place)?;
                 let loaded_ty = self.module.llvm_ty(&place_ty)?;
+                if loaded_ty == "void" || self.module.is_void(&place_ty) {
+                    return self.assign_coerced(
+                        result,
+                        TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 let align = self.module.align_of(&place_ty);
                 let alias_suffix = self.mem_alias_suffix();
                 let raw = self.new_value();

@@ -31,6 +31,7 @@ const CTRL_EMPTY: u8 = 0x80 as u8
 const CTRL_DELETED: u8 = 0xFE as u8
 const GROUP_WIDTH: usize = 16 as usize
 
+@Cold
 func capacityFailure(): void {
     unsafe { intrinsics.abort() }
 }
@@ -294,6 +295,7 @@ func insertFreshEntry<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: K, val:
     capacityFailure()
 }
 
+@Cold
 func rebuildTable<K: hash.Hash, V>(self: mut ref HashMap<K, V>, targetCap: usize): void {
     let oldCap = self.buckets.len()
     let mut newBuckets = vec.Vec<Option<Entry<K, V>>>.withCapacity(targetCap)
@@ -320,6 +322,7 @@ func rebuildTable<K: hash.Hash, V>(self: mut ref HashMap<K, V>, targetCap: usize
 }
 
 /// Doubles the bucket array and reinserts all existing entries.
+@Cold
 func resize<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
     let oldCap = self.buckets.len()
     let mut newCap: usize = 8 as usize
@@ -333,6 +336,7 @@ func resize<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
 }
 
 /// Rehashes at the current capacity when deleted tombstones crowd empty slots.
+@Cold
 func rehashInPlace<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
     let cap = self.buckets.len()
     if cap == (0 as usize) {

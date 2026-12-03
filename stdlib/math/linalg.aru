@@ -27,6 +27,7 @@ module std.math.linalg
 
 import std.math.view as view
 import std.alloc.arena as arena
+import std.core.mem as mem
 
 /// Computes elementwise matrix addition: `out = a + b`.
 ///
@@ -42,6 +43,34 @@ public func addInto(
     let cCount = a.cols()
     if b.rows() != rCount || b.cols() != cCount || out.rows() != rCount || out.cols() != cCount {
         return false
+    }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let bBase = b.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && bBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            b.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av + bv)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
     }
 
     let mut r: uint = 0
@@ -75,6 +104,34 @@ public func subInto(
     if b.rows() != rCount || b.cols() != cCount || out.rows() != rCount || out.cols() != cCount {
         return false
     }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let bBase = b.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && bBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            b.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av - bv)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
+    }
 
     let mut r: uint = 0
     while r < rCount {
@@ -106,6 +163,31 @@ public func scaleInto(
     let cCount = a.cols()
     if out.rows() != rCount || out.cols() != cCount {
         return false
+    }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av * alpha)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
     }
 
     let mut r: uint = 0
@@ -140,6 +222,37 @@ public func mulAddInto(
         || c.rows() != rCount || c.cols() != cCount
         || out.rows() != rCount || out.cols() != cCount {
         return false
+    }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && c.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let bBase = b.ptrAt(0, 0)
+        let cBase = c.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && bBase != nullp && cBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            b.ptrAt(lastR, lastC) != nullp &&
+            c.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, idx as isize))
+                    let cv = mem.ptrRead<float>(mem.ptrOffset<float>(cBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av * bv + cv)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
     }
 
     let mut r: uint = 0
@@ -187,6 +300,65 @@ public func gemmInto(
 
     if b.rows() != kCount || out.rows() != m || out.cols() != n {
         return false
+    }
+    if m == (0 as uint) || n == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let outBase = out.ptrAt(0, 0)
+        if outBase != nullp && out.ptrAt(m - (1 as uint), n - (1 as uint)) != nullp {
+            let mUs = m as usize
+            let kUs = kCount as usize
+            let nUs = n as usize
+            if kCount == (0 as uint) {
+                let totalOut = mUs * nUs
+                let mut z: usize = 0 as usize
+                unsafe {
+                    while z < totalOut {
+                        mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, z as isize), 0.0)
+                        z = z + (1 as usize)
+                    }
+                }
+                return true
+            }
+            let aBase = a.ptrAt(0, 0)
+            let bBase = b.ptrAt(0, 0)
+            if aBase != nullp && bBase != nullp &&
+                a.ptrAt(m - (1 as uint), kCount - (1 as uint)) != nullp &&
+                b.ptrAt(kCount - (1 as uint), n - (1 as uint)) != nullp {
+                let totalOut = mUs * nUs
+                let mut z: usize = 0 as usize
+                unsafe {
+                    while z < totalOut {
+                        mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, z as isize), 0.0)
+                        z = z + (1 as usize)
+                    }
+                    let mut i: usize = 0 as usize
+                    while i < mUs {
+                        let aRow = mem.ptrOffset<float>(aBase, (i * kUs) as isize)
+                        let outRow = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
+                        let mut k: usize = 0 as usize
+                        while k < kUs {
+                            let aik = mem.ptrRead<float>(mem.ptrOffset<float>(aRow, k as isize))
+                            let bRow = mem.ptrOffset<float>(bBase, (k * nUs) as isize)
+                            let mut j: usize = 0 as usize
+                            while j < nUs {
+                                let outPtr = mem.ptrOffset<float>(outRow, j as isize)
+                                let bVal = mem.ptrRead<float>(mem.ptrOffset<float>(bRow, j as isize))
+                                let cur = mem.ptrRead<float>(outPtr)
+                                mem.ptrWrite<float>(outPtr, cur + aik * bVal)
+                                j = j + (1 as usize)
+                            }
+                            k = k + (1 as usize)
+                        }
+                        i = i + (1 as usize)
+                    }
+                }
+                return true
+            }
+        }
     }
 
     let mut i: uint = 0

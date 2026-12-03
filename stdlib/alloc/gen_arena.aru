@@ -39,6 +39,7 @@ import std.core.option as option
 
 import std.core.intrinsics as intrinsics
 
+@Cold
 func allocationFailure(): void {
     unsafe { intrinsics.abort() }
 }
@@ -125,6 +126,7 @@ public func GenArena.withCapacity<T>(cap: usize): GenArena<T> {
     return a
 }
 
+@Cold
 func growSlots<T>(a: mut ref GenArena<T>, minCap: usize): void {
     if a.slots_cap >= minCap {
         return
@@ -193,6 +195,7 @@ func growSlots<T>(a: mut ref GenArena<T>, minCap: usize): void {
     }
 }
 
+@Cold
 func growFree<T>(a: mut ref GenArena<T>, minCap: usize): void {
     if a.free_cap >= minCap {
         return

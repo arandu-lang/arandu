@@ -2976,3 +2976,43 @@ public func main_ptr_write_u8(): int {
     };
     assert_eq!(observed, 0);
 }
+
+#[test]
+fn jit_bulk_memory_intrinsics_write_bytes_and_copy_non_overlapping() {
+    let src = r#"
+extern "arandu-intrinsic" {
+    func copyNonOverlapping<T>(dst: ptr[T], src: ptr[T], count: usize): void
+    func writeBytes<T>(dst: ptr[T], val: u8, count: usize): void
+}
+
+public func main_bulk_mem(): int {
+    let mut bytes: [8]u8 = [1 as u8; 8]
+    unsafe {
+        let null_u8: ptr[u8] = nil
+        writeBytes<u8>(null_u8, 0xAA as u8, 0 as usize)
+        let bp = (mut ref bytes[0]) as ptr[u8]
+        writeBytes<u8>(bp, 0x5A as u8, 8 as usize)
+    }
+    if bytes[0] != (0x5A as u8) || bytes[7] != (0x5A as u8) { return 1 }
+
+    let src_words: [4]u64 = [10 as u64, 20 as u64, 30 as u64, 40 as u64]
+    let mut dst_words: [4]u64 = [0 as u64; 4]
+    unsafe {
+        let sp = (ref src_words[0]) as ptr[u64]
+        let dp = (mut ref dst_words[0]) as ptr[u64]
+        copyNonOverlapping<u64>(dp, sp, 4 as usize)
+    }
+    if dst_words[0] != (10 as u64) || dst_words[3] != (40 as u64) { return 2 }
+    return 0
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend.compile(&amir, &symbols, &type_info).unwrap();
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_bulk_mem").unwrap();
+        f()
+    };
+    assert_eq!(observed, 0);
+}

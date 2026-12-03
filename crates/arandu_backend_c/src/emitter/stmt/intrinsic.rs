@@ -125,6 +125,8 @@ impl<'a> CEmitter<'a> {
                 | arandu_middle::IntrinsicKind::AbortWithMessage
                 | arandu_middle::IntrinsicKind::PtrRead
                 | arandu_middle::IntrinsicKind::PtrWrite
+                | arandu_middle::IntrinsicKind::CopyNonOverlapping
+                | arandu_middle::IntrinsicKind::WriteBytes
                 | arandu_middle::IntrinsicKind::PtrOffset
                 | arandu_middle::IntrinsicKind::SizeOf
                 | arandu_middle::IntrinsicKind::AlignOf
@@ -473,6 +475,60 @@ impl<'a> CEmitter<'a> {
                     let _ = writeln!(&mut self.output, "    (void)({p}); (void)({v});");
                 } else {
                     let _ = writeln!(&mut self.output, "    *({}) = {};", p, v);
+                }
+                true
+            }
+            Some(arandu_middle::IntrinsicKind::CopyNonOverlapping) => {
+                if args.len() < 3 {
+                    return true;
+                }
+                let dst = self.format_operand(&args[0], func);
+                let src = self.format_operand(&args[1], func);
+                let count = self.format_operand(&args[2], func);
+                let elem_size = match self.operand_ty(func, &args[0]) {
+                    ArType::Ptr(inner) | ArType::Ref(inner) | ArType::RefMut(inner) => {
+                        let inner_ty = self.interner.resolve(inner);
+                        self.checked_layout(&inner_ty).size
+                    }
+                    _ => 1,
+                };
+                if elem_size == 0 {
+                    let _ = writeln!(
+                        &mut self.output,
+                        "    (void)({dst}); (void)({src}); (void)({count});"
+                    );
+                } else {
+                    let _ = writeln!(
+                        &mut self.output,
+                        "    if ((size_t)({count}) > 0) memcpy((void*)({dst}), (const void*)({src}), (size_t)({count}) * {elem_size}ULL);"
+                    );
+                }
+                true
+            }
+            Some(arandu_middle::IntrinsicKind::WriteBytes) => {
+                if args.len() < 3 {
+                    return true;
+                }
+                let dst = self.format_operand(&args[0], func);
+                let val = self.format_operand(&args[1], func);
+                let count = self.format_operand(&args[2], func);
+                let elem_size = match self.operand_ty(func, &args[0]) {
+                    ArType::Ptr(inner) | ArType::Ref(inner) | ArType::RefMut(inner) => {
+                        let inner_ty = self.interner.resolve(inner);
+                        self.checked_layout(&inner_ty).size
+                    }
+                    _ => 1,
+                };
+                if elem_size == 0 {
+                    let _ = writeln!(
+                        &mut self.output,
+                        "    (void)({dst}); (void)({val}); (void)({count});"
+                    );
+                } else {
+                    let _ = writeln!(
+                        &mut self.output,
+                        "    if ((size_t)({count}) > 0) memset((void*)({dst}), (int)(uint8_t)({val}), (size_t)({count}) * {elem_size}ULL);"
+                    );
                 }
                 true
             }

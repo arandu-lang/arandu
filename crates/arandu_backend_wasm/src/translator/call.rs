@@ -671,6 +671,50 @@ impl<'a> FuncTranslator<'a> {
                 }
                 true
             }
+            IntrinsicKind::CopyNonOverlapping => {
+                if args.len() >= 3 {
+                    let int_ty = self.interner.intern(ArType::Primitive(Primitive::Int));
+                    let base_ty = self.operand_arity_ty(&args[0]);
+                    let pointee_ty = self.strip_ref(base_ty).unwrap_or(int_ty);
+                    let elem_size = self.layout_of_id(pointee_ty).size as i32;
+                    if elem_size == 0 {
+                        return true;
+                    }
+                    self.emit_operand(&args[0], int_ty);
+                    self.emit_operand(&args[1], int_ty);
+                    self.emit_operand(&args[2], int_ty);
+                    if elem_size != 1 {
+                        self.code.push(Instruction::I32Const(elem_size));
+                        self.code.push(Instruction::I32Mul);
+                    }
+                    self.code.push(Instruction::MemoryCopy {
+                        src_mem: 0,
+                        dst_mem: 0,
+                    });
+                }
+                true
+            }
+            IntrinsicKind::WriteBytes => {
+                if args.len() >= 3 {
+                    let int_ty = self.interner.intern(ArType::Primitive(Primitive::Int));
+                    let u8_ty = self.interner.intern(ArType::Primitive(Primitive::U8));
+                    let base_ty = self.operand_arity_ty(&args[0]);
+                    let pointee_ty = self.strip_ref(base_ty).unwrap_or(u8_ty);
+                    let elem_size = self.layout_of_id(pointee_ty).size as i32;
+                    if elem_size == 0 {
+                        return true;
+                    }
+                    self.emit_operand(&args[0], int_ty);
+                    self.emit_operand(&args[1], u8_ty);
+                    self.emit_operand(&args[2], int_ty);
+                    if elem_size != 1 {
+                        self.code.push(Instruction::I32Const(elem_size));
+                        self.code.push(Instruction::I32Mul);
+                    }
+                    self.code.push(Instruction::MemoryFill(0));
+                }
+                true
+            }
             IntrinsicKind::PtrOffset => {
                 if args.len() >= 2 {
                     let int_ty = self.interner.intern(ArType::Primitive(Primitive::Int));

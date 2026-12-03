@@ -1445,3 +1445,62 @@ func main(): int {
     );
     verify(&ir);
 }
+
+#[test]
+fn bulk_memory_intrinsics_emit_memcpy_and_memset() {
+    let source = r#"
+module std.core.bulkMemTest
+
+extern "arandu-intrinsic" {
+    func copyNonOverlapping<T>(dst: ptr[T], src: ptr[T], count: usize): void
+    func writeBytes<T>(dst: ptr[T], val: u8, count: usize): void
+}
+
+func fill_and_copy(dst: ptr[u8], src: ptr[u8], n: usize): void {
+    unsafe {
+        writeBytes<u8>(dst, 0x80 as u8, n)
+        copyNonOverlapping<u8>(dst, src, n)
+    }
+}
+
+func main(): int {
+    return 0
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("call void @llvm.memset.p0."),
+        "expected llvm.memset intrinsic in IR:\n{ir}"
+    );
+    assert!(
+        ir.contains("call void @llvm.memcpy.p0."),
+        "expected llvm.memcpy intrinsic in IR:\n{ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn zero_filled_array_elides_redundant_element_stores() {
+    let source = r#"
+module std.core.zeroArrayTest
+
+func sum_zeroed(): u8 {
+    let buf: [64]u8 = [0 as u8; 64]
+    return buf[0]
+}
+
+func main(): int {
+    return sum_zeroed() as int
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("zeroinitializer"),
+        "expected zeroinitializer for [64]u8:\n{ir}"
+    );
+    assert!(
+        !ir.contains("store i8 0, ptr"),
+        "zero-filled [64]u8 must not emit per-byte store i8 0:\n{ir}"
+    );
+    verify(&ir);
+}

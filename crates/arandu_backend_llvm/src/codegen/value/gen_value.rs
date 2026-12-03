@@ -1,5 +1,5 @@
 use arandu_middle::Diagnostic;
-use arandu_middle::amir::{AmirOperand, AmirRvalue};
+use arandu_middle::amir::{AmirConstant, AmirOperand, AmirRvalue};
 use arandu_middle::types::{ArType, Primitive};
 
 use super::super::{FuncEmitter, TypedValue, ice};
@@ -234,14 +234,48 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             "store {aggregate} zeroinitializer, ptr {slot}, align {align}"
         ));
         for (offset, field_ty, operand) in fields {
-            let address = self.byte_gep(&slot, *offset);
+            if self.is_zero_constant_operand(operand) {
+                continue;
+            }
             let value = self.operand(operand, field_ty)?;
+            if Self::is_zero_llvm_literal(&value) {
+                continue;
+            }
+            let address = self.byte_gep(&slot, *offset);
             self.store_value(&address, &value, field_ty)?;
         }
         self.writer.line(format!(
             "{result} = load {aggregate}, ptr {slot}, align {align}"
         ));
         Ok(())
+    }
+
+    fn is_zero_llvm_literal(value: &TypedValue) -> bool {
+        matches!(
+            value.value.as_str(),
+            "0" | "false" | "null" | "zeroinitializer" | "0.0"
+        )
+    }
+
+    fn is_zero_constant_operand(&self, operand: &AmirOperand) -> bool {
+        use arandu_middle::literal_pool::{
+            AmirLiteralEntry, parse_float_literal, parse_int_literal,
+        };
+        let AmirOperand::Constant(constant) = operand else {
+            return false;
+        };
+        match constant {
+            AmirConstant::Bool(false) | AmirConstant::Nil => true,
+            AmirConstant::Bool(true) => false,
+            AmirConstant::Pool(id) => match self.module.program.literal_pool.get(*id) {
+                AmirLiteralEntry::Int(text) => parse_int_literal(text) == Some(0),
+                AmirLiteralEntry::Float(text) => {
+                    parse_float_literal(text).is_some_and(|val| val.to_bits() == 0)
+                }
+                AmirLiteralEntry::FloatBits(cf) => cf.bits() == 0,
+                _ => false,
+            },
+        }
     }
 
     pub(in crate::codegen) fn new_value(&mut self) -> String {

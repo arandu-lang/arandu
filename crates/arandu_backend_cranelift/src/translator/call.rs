@@ -818,6 +818,93 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 }
                 true
             }
+            Some(arandu_middle::IntrinsicKind::CopyNonOverlapping) => {
+                if args.len() < 3 {
+                    return true;
+                }
+                let elem_ty = self.ptr_pointee_ty(&args[0]);
+                let elem_size = self.checked_layout(&elem_ty).size;
+                if elem_size == 0 {
+                    return true;
+                }
+                let dst = self.translate_operand(&args[0], Some(self.ptr_type));
+                let src = self.translate_operand(&args[1], Some(self.ptr_type));
+                let count_raw = self.translate_operand(&args[2], Some(self.ptr_type));
+                let count = self.cast_int_width(count_raw, self.ptr_type);
+                let bytes = if elem_size == 1 {
+                    count
+                } else {
+                    let size_const = self.builder.ins().iconst(self.ptr_type, elem_size as i64);
+                    self.builder.ins().imul(count, size_const)
+                };
+                let Some(memcpy_id) = self.memcpy_func_id() else {
+                    return true;
+                };
+                let memcpy_ref = self
+                    .module
+                    .declare_func_in_func(memcpy_id, self.builder.func);
+                let zero = self.builder.ins().iconst(self.ptr_type, 0);
+                let nonzero = self.builder.ins().icmp(
+                    cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+                    bytes,
+                    zero,
+                );
+                let do_copy = self.builder.create_block();
+                let done = self.builder.create_block();
+                self.builder.ins().brif(nonzero, do_copy, &[], done, &[]);
+                self.builder.seal_block(do_copy);
+                self.builder.switch_to_block(do_copy);
+                self.builder.ins().call(memcpy_ref, &[dst, src, bytes]);
+                self.builder.ins().jump(done, &[]);
+                self.builder.seal_block(done);
+                self.builder.switch_to_block(done);
+                true
+            }
+            Some(arandu_middle::IntrinsicKind::WriteBytes) => {
+                if args.len() < 3 {
+                    return true;
+                }
+                let elem_ty = self.ptr_pointee_ty(&args[0]);
+                let elem_size = self.checked_layout(&elem_ty).size;
+                if elem_size == 0 {
+                    return true;
+                }
+                let dst = self.translate_operand(&args[0], Some(self.ptr_type));
+                let val_raw =
+                    self.translate_operand(&args[1], Some(cranelift_codegen::ir::types::I8));
+                let val_u8 = self.cast_int_width(val_raw, cranelift_codegen::ir::types::I8);
+                let val_i32 = self.cast_int_width(val_u8, cranelift_codegen::ir::types::I32);
+                let count_raw = self.translate_operand(&args[2], Some(self.ptr_type));
+                let count = self.cast_int_width(count_raw, self.ptr_type);
+                let bytes = if elem_size == 1 {
+                    count
+                } else {
+                    let size_const = self.builder.ins().iconst(self.ptr_type, elem_size as i64);
+                    self.builder.ins().imul(count, size_const)
+                };
+                let Some(memset_id) = self.memset_func_id() else {
+                    return true;
+                };
+                let memset_ref = self
+                    .module
+                    .declare_func_in_func(memset_id, self.builder.func);
+                let zero = self.builder.ins().iconst(self.ptr_type, 0);
+                let nonzero = self.builder.ins().icmp(
+                    cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+                    bytes,
+                    zero,
+                );
+                let do_fill = self.builder.create_block();
+                let done = self.builder.create_block();
+                self.builder.ins().brif(nonzero, do_fill, &[], done, &[]);
+                self.builder.seal_block(do_fill);
+                self.builder.switch_to_block(do_fill);
+                self.builder.ins().call(memset_ref, &[dst, val_i32, bytes]);
+                self.builder.ins().jump(done, &[]);
+                self.builder.seal_block(done);
+                self.builder.switch_to_block(done);
+                true
+            }
             Some(arandu_middle::IntrinsicKind::PtrOffset) => {
                 if args.len() < 2 {
                     return true;

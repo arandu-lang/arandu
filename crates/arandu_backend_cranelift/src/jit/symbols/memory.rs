@@ -115,6 +115,16 @@ pub(super) fn declare_libc_imports(
         .map_err(|err| codegen_ice(format!("failed to declare memmove: {err:?}")))?;
     insert_sym(func_ids, "memmove", memmove_id);
 
+    let mut memset_sig = Signature::new(default_call_conv);
+    memset_sig.params.push(AbiParam::new(ptr_type));
+    memset_sig.params.push(AbiParam::new(I32));
+    memset_sig.params.push(AbiParam::new(ptr_type));
+    memset_sig.returns.push(AbiParam::new(ptr_type));
+    let memset_id = module
+        .declare_function("memset", Linkage::Import, &memset_sig)
+        .map_err(|err| codegen_ice(format!("failed to declare memset: {err:?}")))?;
+    insert_sym(func_ids, "memset", memset_id);
+
     let mut memcmp_sig = Signature::new(default_call_conv);
     memcmp_sig.params.push(AbiParam::new(ptr_type));
     memcmp_sig.params.push(AbiParam::new(ptr_type));

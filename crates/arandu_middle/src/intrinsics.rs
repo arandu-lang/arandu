@@ -164,6 +164,10 @@ pub enum IntrinsicKind {
     SwapBytes,
     /// Write value to raw pointer (`ptrWrite` / `ptr_write`).
     PtrWrite,
+    /// Copy `count` non-overlapping elements from `src` to `dst` (`copyNonOverlapping`).
+    CopyNonOverlapping,
+    /// Fill `count * sizeOf<T>()` bytes at `dst` with a byte value (`writeBytes`).
+    WriteBytes,
     /// Erase an exclusive reference to a raw address (`addressOf`).
     AddressOf,
     /// Offset raw pointer by elements (`ptrOffset` / `ptr_offset`).
@@ -488,6 +492,8 @@ impl IntrinsicKind {
         match bare {
             "ptrRead" | "ptr_read" | "refRead" | "ref_read" => Some(Self::PtrRead),
             "ptrWrite" | "ptr_write" | "refWrite" | "ref_write" => Some(Self::PtrWrite),
+            "copyNonOverlapping" | "copy_non_overlapping" => Some(Self::CopyNonOverlapping),
+            "writeBytes" | "write_bytes" => Some(Self::WriteBytes),
             "addressOf" | "address_of" | "addressOfShared" | "address_of_shared" => {
                 Some(Self::AddressOf)
             }

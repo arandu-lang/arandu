@@ -174,11 +174,7 @@ func allocStorage<K: hash.Hash, V>(self: mut ref HashMap<K, V>, cap: usize): voi
             ar_rt_free_aligned(rawSlots, slotsBytes, align)
             capacityFailure()
         }
-        let mut c: usize = 0 as usize
-        while c < ctrlBytes {
-            mem.ptrWrite<u8>(mem.ptrOffset<u8>(rawCtrl, c as isize), CTRL_EMPTY)
-            c = c + (1 as usize)
-        }
+        mem.writeBytes<u8>(rawCtrl, CTRL_EMPTY, ctrlBytes)
         self.slots = rawSlots as ptr[Slot<K, V>]
         self.ctrl = rawCtrl
         self.cap = cap
@@ -277,15 +273,9 @@ func clear<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
             if isOccupied(tag) {
                 mem.dropInPlace<Slot<K, V>>(mem.ptrOffset<Slot<K, V>>(self.slots, i as isize))
             }
-            mem.ptrWrite<u8>(mem.ptrOffset<u8>(self.ctrl, i as isize), CTRL_EMPTY)
             i = i + (1 as usize)
         }
-        let ctrlLen = cap + GROUP_WIDTH
-        let mut c = cap
-        while c < ctrlLen {
-            mem.ptrWrite<u8>(mem.ptrOffset<u8>(self.ctrl, c as isize), CTRL_EMPTY)
-            c = c + (1 as usize)
-        }
+        mem.writeBytes<u8>(self.ctrl, CTRL_EMPTY, cap + GROUP_WIDTH)
     }
     self.len = 0 as usize
     self.tombstones = 0 as usize

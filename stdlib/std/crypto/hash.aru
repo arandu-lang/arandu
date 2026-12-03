@@ -255,64 +255,82 @@ struct BlakeOutput {
     flags: u32,
 }
 
-struct BlakeWork { words: [16]u32 }
-
-func blakeMix(work: mut ref BlakeWork, a: usize, b: usize, c: usize, d: usize, x: u32, y: u32): void {
-    work.words[a] = work.words[a] + work.words[b] + x
-    work.words[d] = rotr32(work.words[d] ^ work.words[a], 16)
-    work.words[c] = work.words[c] + work.words[d]
-    work.words[b] = rotr32(work.words[b] ^ work.words[c], 12)
-    work.words[a] = work.words[a] + work.words[b] + y
-    work.words[d] = rotr32(work.words[d] ^ work.words[a], 8)
-    work.words[c] = work.words[c] + work.words[d]
-    work.words[b] = rotr32(work.words[b] ^ work.words[c], 7)
-}
-
 func blakeCompress(output: ref BlakeOutput): [8]u32 {
-    let iv = B3_IV
-    let mut work = BlakeWork { words: [0; 16] }
-    let mut i: usize = 0
-    while i < 8 {
-        work.words[i] = output.cv[i]
-        i = i + 1
-    }
-    work.words[8] = iv[0]
-    work.words[9] = iv[1]
-    work.words[10] = iv[2]
-    work.words[11] = iv[3]
-    work.words[12] = output.counter as u32
-    work.words[13] = (output.counter >> 32) as u32
-    work.words[14] = output.blockLen
-    work.words[15] = output.flags
-    let mut message = output.words
-    let permutation = B3_PERMUTATION
+    let mut v0 = output.cv[0]
+    let mut v1 = output.cv[1]
+    let mut v2 = output.cv[2]
+    let mut v3 = output.cv[3]
+    let mut v4 = output.cv[4]
+    let mut v5 = output.cv[5]
+    let mut v6 = output.cv[6]
+    let mut v7 = output.cv[7]
+    let mut v8 = 0x6a09e667 as u32
+    let mut v9 = 0xbb67ae85 as u32
+    let mut v10 = 0x3c6ef372 as u32
+    let mut v11 = 0xa54ff53a as u32
+    let mut v12 = output.counter as u32
+    let mut v13 = (output.counter >> 32) as u32
+    let mut v14 = output.blockLen
+    let mut v15 = output.flags
+
+    let mut m0 = output.words[0]
+    let mut m1 = output.words[1]
+    let mut m2 = output.words[2]
+    let mut m3 = output.words[3]
+    let mut m4 = output.words[4]
+    let mut m5 = output.words[5]
+    let mut m6 = output.words[6]
+    let mut m7 = output.words[7]
+    let mut m8 = output.words[8]
+    let mut m9 = output.words[9]
+    let mut m10 = output.words[10]
+    let mut m11 = output.words[11]
+    let mut m12 = output.words[12]
+    let mut m13 = output.words[13]
+    let mut m14 = output.words[14]
+    let mut m15 = output.words[15]
+
     let mut round: usize = 0
     while round < 7 {
-        blakeMix(mut ref work, 0, 4, 8, 12, message[0], message[1])
-        blakeMix(mut ref work, 1, 5, 9, 13, message[2], message[3])
-        blakeMix(mut ref work, 2, 6, 10, 14, message[4], message[5])
-        blakeMix(mut ref work, 3, 7, 11, 15, message[6], message[7])
-        blakeMix(mut ref work, 0, 5, 10, 15, message[8], message[9])
-        blakeMix(mut ref work, 1, 6, 11, 12, message[10], message[11])
-        blakeMix(mut ref work, 2, 7, 8, 13, message[12], message[13])
-        blakeMix(mut ref work, 3, 4, 9, 14, message[14], message[15])
+        // Column mixes: (0,4,8,12), (1,5,9,13), (2,6,10,14), (3,7,11,15)
+        v0 = v0 + v4 + m0; v12 = rotr32(v12 ^ v0, 16); v8 = v8 + v12; v4 = rotr32(v4 ^ v8, 12)
+        v0 = v0 + v4 + m1; v12 = rotr32(v12 ^ v0, 8);  v8 = v8 + v12; v4 = rotr32(v4 ^ v8, 7)
+
+        v1 = v1 + v5 + m2; v13 = rotr32(v13 ^ v1, 16); v9 = v9 + v13; v5 = rotr32(v5 ^ v9, 12)
+        v1 = v1 + v5 + m3; v13 = rotr32(v13 ^ v1, 8);  v9 = v9 + v13; v5 = rotr32(v5 ^ v9, 7)
+
+        v2 = v2 + v6 + m4; v14 = rotr32(v14 ^ v2, 16); v10 = v10 + v14; v6 = rotr32(v6 ^ v10, 12)
+        v2 = v2 + v6 + m5; v14 = rotr32(v14 ^ v2, 8);  v10 = v10 + v14; v6 = rotr32(v6 ^ v10, 7)
+
+        v3 = v3 + v7 + m6; v15 = rotr32(v15 ^ v3, 16); v11 = v11 + v15; v7 = rotr32(v7 ^ v11, 12)
+        v3 = v3 + v7 + m7; v15 = rotr32(v15 ^ v3, 8);  v11 = v11 + v15; v7 = rotr32(v7 ^ v11, 7)
+
+        // Diagonal mixes: (0,5,10,15), (1,6,11,12), (2,7,8,13), (3,4,9,14)
+        v0 = v0 + v5 + m8;  v15 = rotr32(v15 ^ v0, 16); v10 = v10 + v15; v5 = rotr32(v5 ^ v10, 12)
+        v0 = v0 + v5 + m9;  v15 = rotr32(v15 ^ v0, 8);  v10 = v10 + v15; v5 = rotr32(v5 ^ v10, 7)
+
+        v1 = v1 + v6 + m10; v12 = rotr32(v12 ^ v1, 16); v11 = v11 + v12; v6 = rotr32(v6 ^ v11, 12)
+        v1 = v1 + v6 + m11; v12 = rotr32(v12 ^ v1, 8);  v11 = v11 + v12; v6 = rotr32(v6 ^ v11, 7)
+
+        v2 = v2 + v7 + m12; v13 = rotr32(v13 ^ v2, 16); v8 = v8 + v13; v7 = rotr32(v7 ^ v8, 12)
+        v2 = v2 + v7 + m13; v13 = rotr32(v13 ^ v2, 8);  v8 = v8 + v13; v7 = rotr32(v7 ^ v8, 7)
+
+        v3 = v3 + v4 + m14; v14 = rotr32(v14 ^ v3, 16); v9 = v9 + v14; v4 = rotr32(v4 ^ v9, 12)
+        v3 = v3 + v4 + m15; v14 = rotr32(v14 ^ v3, 8);  v9 = v9 + v14; v4 = rotr32(v4 ^ v9, 7)
+
         if round < 6 {
-            let previous = message
-            i = 0
-            while i < 16 {
-                message[i] = previous[permutation[i] as usize]
-                i = i + 1
-            }
+            let p0 = m0; let p1 = m1; let p2 = m2; let p3 = m3
+            let p4 = m4; let p5 = m5; let p6 = m6; let p7 = m7
+            let p8 = m8; let p9 = m9; let p10 = m10; let p11 = m11
+            let p12 = m12; let p13 = m13; let p14 = m14; let p15 = m15
+            m0 = p2;  m1 = p6;  m2 = p3;  m3 = p10
+            m4 = p7;  m5 = p0;  m6 = p4;  m7 = p13
+            m8 = p1;  m9 = p11; m10 = p12; m11 = p5
+            m12 = p9; m13 = p14; m14 = p15; m15 = p8
         }
         round = round + 1
     }
-    let mut result: [8]u32 = [0; 8]
-    i = 0
-    while i < 8 {
-        result[i] = work.words[i] ^ work.words[i + 8]
-        i = i + 1
-    }
-    return result
+    return [v0 ^ v8, v1 ^ v9, v2 ^ v10, v3 ^ v11, v4 ^ v12, v5 ^ v13, v6 ^ v14, v7 ^ v15]
 }
 
 func blakeParent(left: [8]u32, right: [8]u32): BlakeOutput {

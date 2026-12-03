@@ -148,13 +148,31 @@ pub fn classify_call(
                 touches_gen_arena: false,
             }
         }
-        IntrinsicKind::PtrWrite => {
+        IntrinsicKind::PtrWrite | IntrinsicKind::WriteBytes => {
             let mut arg_effects = smallvec::smallvec![ModRef::None; argc];
             if let Some(first) = arg_effects.first_mut() {
                 *first = ModRef::Mod;
             }
             MemoryEffects {
                 global: ModRef::Mod,
+                arg_effects,
+                may_trap: true,
+                may_diverge: false,
+                allocates: false,
+                frees: false,
+                touches_gen_arena: false,
+            }
+        }
+        IntrinsicKind::CopyNonOverlapping => {
+            let mut arg_effects = smallvec::smallvec![ModRef::None; argc];
+            if let Some(dst) = arg_effects.first_mut() {
+                *dst = ModRef::Mod;
+            }
+            if let Some(src) = arg_effects.get_mut(1) {
+                *src = ModRef::Ref;
+            }
+            MemoryEffects {
+                global: ModRef::ModRef,
                 arg_effects,
                 may_trap: true,
                 may_diverge: false,

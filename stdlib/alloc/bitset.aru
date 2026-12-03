@@ -120,8 +120,13 @@ public func BitSet.insert(self: mut ref BitSet, bit: usize): bool {
     }
     let wordIdx = bit / (64 as usize)
     let bitIdx = bit % (64 as usize)
-    while wordIdx >= self.words.len() {
-        self.words.push(0 as u64)
+    let mut curLen = self.words.len()
+    if wordIdx >= curLen {
+        self.words.reserve((wordIdx + (1 as usize)) - curLen)
+        while curLen <= wordIdx {
+            self.words.push(0 as u64)
+            curLen = curLen + (1 as usize)
+        }
     }
     match self.words.getCopy(wordIdx) {
         Some(w) => {
@@ -186,26 +191,23 @@ public func BitSet.clear(self: mut ref BitSet): void {
 /// `other`'s range remain set. Runs in O(other word count), plus any growth.
 public func BitSet.unionWith(self: mut ref BitSet, other: ref BitSet): void {
     let otherLen = other.words.len()
-    while self.words.len() < otherLen {
-        self.words.push(0 as u64)
-    }
-    let mut i: usize = 0 as usize
-    while i < otherLen {
-        let mut wSelf: u64 = 0 as u64
-        match self.words.getCopy(i) {
-            Some(value) => { wSelf = value }
-            None => {}
+    let mut curLen = self.words.len()
+    if curLen < otherLen {
+        self.words.reserve(otherLen - curLen)
+        while curLen < otherLen {
+            self.words.push(0 as u64)
+            curLen = curLen + (1 as usize)
         }
-        let mut wOther: u64 = 0 as u64
-        match other.words.getCopy(i) {
-            Some(value) => { wOther = value }
-            None => {}
-        }
-        self.words.set(i, wSelf | wOther)
-        i = i + (1 as usize)
     }
     if other.nbits > self.nbits {
         self.nbits = other.nbits
+    }
+    let mut dst = self.words.asMutSlice()
+    let src = other.words.asSlice()
+    let mut i: usize = 0 as usize
+    while i < otherLen {
+        dst[i] = dst[i] | src[i]
+        i = i + (1 as usize)
     }
 }
 

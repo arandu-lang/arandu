@@ -199,12 +199,29 @@ impl<'a> ModuleEmitter<'a> {
         self.require_declaration("memcmp", format!("declare i32 @memcmp(ptr, ptr, {len})"));
     }
 
+    pub(super) fn memset_intrinsic(&self) -> &'static str {
+        if self.layout.pointer_width() == 4 {
+            "llvm.memset.p0.i32"
+        } else {
+            "llvm.memset.p0.i64"
+        }
+    }
+
     pub(super) fn require_memcpy(&self) {
         let memcpy = self.memcpy_intrinsic();
         let len = ptr_int(self.layout.pointer_width());
         self.require_declaration(
             memcpy,
             format!("declare void @{memcpy}(ptr, ptr, {len}, i1)"),
+        );
+    }
+
+    pub(super) fn require_memset(&self) {
+        let memset = self.memset_intrinsic();
+        let len = ptr_int(self.layout.pointer_width());
+        self.require_declaration(
+            memset,
+            format!("declare void @{memset}(ptr, i8, {len}, i1)"),
         );
     }
 

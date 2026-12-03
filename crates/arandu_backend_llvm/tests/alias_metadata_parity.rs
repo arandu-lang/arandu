@@ -219,3 +219,65 @@ func main(): int {
         assert_eq!(clang_exit, expected);
     }
 }
+
+#[test]
+fn simd_float_compare_and_select_verify_and_match_cranelift() {
+    let src = r#"
+module std.core.simd
+
+public struct F32x4 {}
+public struct F64x2 {}
+public struct U8x16 {}
+
+extern "arandu-intrinsic" {
+    func simdF32x4Splat(value: f32): F32x4
+    func simdF32x4Insert0(vector: F32x4, value: f32): F32x4
+    func simdF32x4Lt(left: F32x4, right: F32x4): U8x16
+    func simdF32x4Select(mask: U8x16, yes: F32x4, no: F32x4): F32x4
+    func simdF32x4Extract0(vector: F32x4): f32
+    func simdF32x4Extract1(vector: F32x4): f32
+
+    func simdF64x2Splat(value: f64): F64x2
+    func simdF64x2Insert1(vector: F64x2, value: f64): F64x2
+    func simdF64x2Gt(left: F64x2, right: F64x2): U8x16
+    func simdF64x2Select(mask: U8x16, yes: F64x2, no: F64x2): F64x2
+    func simdF64x2Extract0(vector: F64x2): f64
+    func simdF64x2Extract1(vector: F64x2): f64
+}
+
+func main(): int {
+    let a = simdF32x4Insert0(simdF32x4Splat(5.0 as f32), 1.0 as f32)
+    let b = simdF32x4Splat(3.0 as f32)
+    let m32 = simdF32x4Lt(a, b)
+    let s32 = simdF32x4Select(m32, a, b)
+
+    let x = simdF64x2Insert1(simdF64x2Splat(10.0), 2.0)
+    let y = simdF64x2Splat(4.0)
+    let m64 = simdF64x2Gt(x, y)
+    let s64 = simdF64x2Select(m64, x, y)
+
+    let total = (simdF32x4Extract0(s32) as int)
+        + (simdF32x4Extract1(s32) as int)
+        + (simdF64x2Extract0(s64) as int)
+        + (simdF64x2Extract1(s64) as int)
+    return total
+}
+"#;
+    let (amir, tc) = compile_src(src);
+    let ir = emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, None)
+        .expect("emit LLVM IR");
+    assert!(
+        !ir.contains("zext <4 x i1> to <4 x float>"),
+        "invalid float zext:\n{ir}"
+    );
+    assert!(
+        !ir.contains("zext <2 x i1> to <2 x double>"),
+        "invalid double zext:\n{ir}"
+    );
+    verify_opt_o3(&ir);
+    let expected = run_cranelift(&amir, &tc);
+    assert_eq!(expected, 18);
+    if let Some(clang_exit) = run_clang_o3(&ir) {
+        assert_eq!(clang_exit, expected);
+    }
+}

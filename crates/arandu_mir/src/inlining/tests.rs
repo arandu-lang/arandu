@@ -1380,3 +1380,105 @@ fn wrappers_around_inline_intrinsics_inline_while_opaque_extern_calls_stay_out()
         .collect();
     assert_eq!(remaining_callees, vec![intrinsic_sym]);
 }
+
+#[test]
+fn wrapper_around_cold_slow_path_inlines_while_cold_target_stays_outlined() {
+    let int_ty = intern_int();
+    let pool = AmirLiteralPool::default();
+    let slow_sym = SymbolId::new(0, 50);
+    let wrapper_sym = SymbolId::new(0, 51);
+    let caller_sym = SymbolId::new(0, 52);
+
+    let mk_temps = || {
+        vec![
+            AmirTemp {
+                id: TempId(0),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+            AmirTemp {
+                id: TempId(1),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+        ]
+    };
+
+    let mut slow = make_func(
+        50,
+        vec![(
+            vec![AmirStmt::Assign {
+                lhs: TempId(0),
+                rhs: AmirRvalue::Use(AmirOperand::Copy(TempId(1))),
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    slow.symbol = slow_sym;
+
+    let mut wrapper = make_func(
+        51,
+        vec![(
+            vec![AmirStmt::Call {
+                lhs: Some(TempId(0)),
+                callee: AmirOperand::FunctionRef(slow_sym),
+                args: smallvec::smallvec![AmirOperand::Copy(TempId(1))],
+                return_borrow: None,
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    wrapper.symbol = wrapper_sym;
+
+    let mut caller = make_func(
+        52,
+        vec![(
+            vec![AmirStmt::Call {
+                lhs: Some(TempId(0)),
+                callee: AmirOperand::FunctionRef(wrapper_sym),
+                args: smallvec::smallvec![AmirOperand::Copy(TempId(1))],
+                return_borrow: None,
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    caller.symbol = caller_sym;
+
+    let mut program = AmirProgram {
+        funcs: vec![caller, wrapper, slow],
+        literal_pool: pool,
+        extern_funcs: FxHashMap::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+
+    let mut cold = FxHashSet::default();
+    cold.insert(slow_sym);
+    let inlined = inline_leaf_functions_with_cold(&mut program, &cold);
+    assert_eq!(inlined, 1, "fast-path wrapper should inline into caller");
+
+    let remaining_callees: Vec<SymbolId> = program.funcs[0]
+        .stmts
+        .payloads
+        .iter()
+        .filter_map(|stmt| match stmt {
+            AmirStmt::Call {
+                callee: AmirOperand::FunctionRef(sym),
+                ..
+            } => Some(*sym),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(remaining_callees, vec![slow_sym]);
+}

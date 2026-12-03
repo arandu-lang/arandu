@@ -72,13 +72,47 @@ func asBytes(s: ref String): []u8 {
     }
 }
 
-func pushStr(s: mut ref String, value: str): Result<void, alloc.AllocError> {
+@Cold
+func pushStrSlow(s: mut ref String, value: str): Result<void, alloc.AllocError> {
     unsafe {
         if ar_string_push_str(s, value) {
             return nil
         }
     }
     return Result.Err(alloc.AllocError.OutOfMemory)
+}
+
+func copyBytes(dst: ptr[u8], src: ptr[u8], len: usize): void {
+    let mut k: usize = 0
+    unsafe {
+        while k < len {
+            let b = mem.ptrRead<u8>(mem.ptrOffset<u8>(src, k as isize))
+            mem.ptrWrite<u8>(mem.ptrOffset<u8>(dst, k as isize), b)
+            k = k + (1 as usize)
+        }
+    }
+}
+
+func pushStr(s: mut ref String, value: str): Result<void, alloc.AllocError> {
+    let bytes = core_str.asBytes(ref value)
+    let valLen = bytes.len
+    if valLen == (0 as usize) {
+        return nil
+    }
+    let nullp: ptr[u8] = nil
+    if (valLen <= (128 as usize) &&
+        s.data != nullp &&
+        s.capacity >= s.len &&
+        valLen <= (s.capacity - s.len)) {
+        unsafe {
+            let src = intrinsics.sliceData<u8>(bytes)
+            let dst = mem.ptrOffset<u8>(s.data, s.len as isize)
+            copyBytes(dst, src, valLen)
+        }
+        s.len = s.len + valLen
+        return nil
+    }
+    return pushStrSlow(s, value)
 }
 
 /// Owned UTF-8 string buffer.

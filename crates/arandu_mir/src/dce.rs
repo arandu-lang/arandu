@@ -29,10 +29,11 @@ pub fn mark_sweep_dce_with_removable_calls(
     func: &mut AmirFunc,
     removable_callees: &rustc_hash::FxHashSet<crate::SymbolId>,
 ) -> Result<bool, Diagnostic> {
+    let pruned_params = prune_dead_block_params(func);
     let n_stmts = func.stmts.len();
     let n_temps = func.temps.len();
     if n_stmts == 0 || n_temps == 0 {
-        return Ok(false);
+        return Ok(pruned_params);
     }
 
     // --- def map: TempId → all defining instructions ----------------------
@@ -140,7 +141,7 @@ pub fn mark_sweep_dce_with_removable_calls(
     // --- Sweep phase: rebuild stmt table, moving live stmts (no clone) -----
     let any_removed = live.iter().any(|&l| !l);
     if !any_removed {
-        return Ok(false);
+        return Ok(pruned_params);
     }
 
     let old = std::mem::replace(&mut func.stmts, crate::amir::AmirStmtTable::new());
@@ -184,6 +185,224 @@ fn optimization_span(func: &AmirFunc) -> Span {
         .map(|temp| temp.span)
         .or_else(|| func.locals.first().map(|local| local.span))
         .unwrap_or_else(|| Span::new(func.symbol.file_id, 0, 0))
+}
+
+/// Removes unused SSA block parameters (and their matching incoming edge arguments).
+///
+/// Liveness is computed via a backward fixpoint: a `BlockParam` is live if any
+/// non-Nop statement or control terminator condition/discriminant reads it, or
+/// if it feeds a live `BlockParam` on an outgoing edge. Coroutine `Suspend` resume
+/// targets keep their parameters conservatively.
+pub(crate) fn prune_dead_block_params(func: &mut AmirFunc) -> bool {
+    if func.block_params.is_empty() || func.blocks.is_empty() {
+        return false;
+    }
+
+    let total_params = func.block_params.len();
+    let mut covered = 0usize;
+    let mut temp_to_flat: Vec<Option<usize>> = vec![None; func.temps.len()];
+    for block in &func.blocks {
+        let start = block.params.start as usize;
+        let len = block.params.len as usize;
+        if start.saturating_add(len) > total_params {
+            return false;
+        }
+        covered = covered.saturating_add(len);
+        for offset in 0..len {
+            let flat = start + offset;
+            let tidx = func.block_params[flat].id.as_usize();
+            if tidx >= func.temps.len() {
+                return false;
+            }
+            temp_to_flat[tidx] = Some(flat);
+        }
+    }
+    if covered != total_params {
+        return false;
+    }
+
+    // Verify all edges match target block param arities before pruning.
+    let edge_arity_ok = |target: BlockId, args: &[AmirOperand]| -> bool {
+        func.blocks
+            .get(target.as_usize())
+            .is_some_and(|b| b.params.len as usize == args.len())
+    };
+    for block in &func.blocks {
+        let valid = match &block.terminator {
+            AmirTerminator::Goto { target, args } => edge_arity_ok(*target, args),
+            AmirTerminator::Branch {
+                if_true,
+                true_args,
+                if_false,
+                false_args,
+                ..
+            } => edge_arity_ok(*if_true, true_args) && edge_arity_ok(*if_false, false_args),
+            AmirTerminator::SwitchInt {
+                targets, otherwise, ..
+            } => {
+                targets
+                    .iter()
+                    .all(|(_, target, args)| edge_arity_ok(*target, args))
+                    && edge_arity_ok(otherwise.0, &otherwise.1)
+            }
+            AmirTerminator::Suspend { resume, args, .. } => edge_arity_ok(*resume, args),
+            AmirTerminator::Return | AmirTerminator::Unreachable | AmirTerminator::Trap(_) => true,
+        };
+        if !valid {
+            return false;
+        }
+    }
+
+    let mut live_flat = vec![false; total_params];
+
+    for block in &func.blocks {
+        for stmt in func.block_stmts(block.id) {
+            if matches!(stmt, AmirStmt::Nop) {
+                continue;
+            }
+            for temp in collect_stmt_temps(stmt) {
+                if let Some(Some(flat)) = temp_to_flat.get(temp.as_usize()) {
+                    live_flat[*flat] = true;
+                }
+            }
+        }
+        match &block.terminator {
+            AmirTerminator::Branch { condition, .. } => {
+                for temp in collect_operand_temps(condition) {
+                    if let Some(Some(flat)) = temp_to_flat.get(temp.as_usize()) {
+                        live_flat[*flat] = true;
+                    }
+                }
+            }
+            AmirTerminator::SwitchInt { discriminant, .. } => {
+                for temp in collect_operand_temps(discriminant) {
+                    if let Some(Some(flat)) = temp_to_flat.get(temp.as_usize()) {
+                        live_flat[*flat] = true;
+                    }
+                }
+            }
+            AmirTerminator::Suspend { future, resume, .. } => {
+                for temp in collect_operand_temps(future) {
+                    if let Some(Some(flat)) = temp_to_flat.get(temp.as_usize()) {
+                        live_flat[*flat] = true;
+                    }
+                }
+                let r_range = func.blocks[resume.as_usize()].params;
+                for flat in r_range.as_range() {
+                    live_flat[flat] = true;
+                }
+            }
+            AmirTerminator::Goto { .. }
+            | AmirTerminator::Return
+            | AmirTerminator::Unreachable
+            | AmirTerminator::Trap(_) => {}
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for block in &func.blocks {
+            let mut propagate = |target: BlockId, args: &[AmirOperand]| {
+                let target_start = func.blocks[target.as_usize()].params.start as usize;
+                for (offset, arg) in args.iter().enumerate() {
+                    if !live_flat[target_start + offset] {
+                        continue;
+                    }
+                    if let AmirOperand::Copy(t) | AmirOperand::Move(t) = arg
+                        && let Some(Some(src_flat)) = temp_to_flat.get(t.as_usize())
+                        && !live_flat[*src_flat]
+                    {
+                        live_flat[*src_flat] = true;
+                        changed = true;
+                    }
+                }
+            };
+            match &block.terminator {
+                AmirTerminator::Goto { target, args } => propagate(*target, args),
+                AmirTerminator::Branch {
+                    if_true,
+                    true_args,
+                    if_false,
+                    false_args,
+                    ..
+                } => {
+                    propagate(*if_true, true_args);
+                    propagate(*if_false, false_args);
+                }
+                AmirTerminator::SwitchInt {
+                    targets, otherwise, ..
+                } => {
+                    for (_, target, args) in targets {
+                        propagate(*target, args);
+                    }
+                    propagate(otherwise.0, &otherwise.1);
+                }
+                AmirTerminator::Suspend { resume, args, .. } => propagate(*resume, args),
+                AmirTerminator::Return | AmirTerminator::Unreachable | AmirTerminator::Trap(_) => {}
+            }
+        }
+    }
+
+    if live_flat.iter().all(|&live| live) {
+        return false;
+    }
+
+    let mut kept_masks: Vec<Vec<bool>> = Vec::with_capacity(func.blocks.len());
+    let mut new_block_params = Vec::with_capacity(total_params);
+    let mut new_ranges = Vec::with_capacity(func.blocks.len());
+    for block in &func.blocks {
+        let start = new_block_params.len();
+        let mut mask = Vec::with_capacity(block.params.len as usize);
+        for flat in block.params.as_range() {
+            let keep = live_flat[flat];
+            mask.push(keep);
+            if keep {
+                new_block_params.push(func.block_params[flat].clone());
+            }
+        }
+        kept_masks.push(mask);
+        new_ranges.push(DenseRange::new(start, new_block_params.len() - start));
+    }
+
+    let filter_args = |target: BlockId, args: &mut Vec<AmirOperand>| {
+        let mask = &kept_masks[target.as_usize()];
+        let mut idx = 0usize;
+        args.retain(|_| {
+            let keep = mask[idx];
+            idx += 1;
+            keep
+        });
+    };
+
+    for (bi, block) in func.blocks.iter_mut().enumerate() {
+        block.params = new_ranges[bi];
+        match &mut block.terminator {
+            AmirTerminator::Goto { target, args } => filter_args(*target, args),
+            AmirTerminator::Branch {
+                if_true,
+                true_args,
+                if_false,
+                false_args,
+                ..
+            } => {
+                filter_args(*if_true, true_args);
+                filter_args(*if_false, false_args);
+            }
+            AmirTerminator::SwitchInt {
+                targets, otherwise, ..
+            } => {
+                for (_, target, args) in targets {
+                    filter_args(*target, args);
+                }
+                filter_args(otherwise.0, &mut otherwise.1);
+            }
+            AmirTerminator::Suspend { resume, args, .. } => filter_args(*resume, args),
+            AmirTerminator::Return | AmirTerminator::Unreachable | AmirTerminator::Trap(_) => {}
+        }
+    }
+    func.block_params = new_block_params;
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,5 +1250,184 @@ mod tests {
 
         let error = mark_sweep_dce(&mut f).unwrap_err();
         assert_eq!(error.code, DiagCode::ICEO001);
+    }
+
+    #[test]
+    fn prunes_dead_cyclic_aggregate_block_param_and_unlocks_scratch_safety() {
+        let interner = crate::types::TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let tuple_ty = interner.intern(ArType::Tuple(interner.push_type_args(&[int_ty, int_ty])));
+        let span = Span::new(0, 0, 0);
+        let mut symbols = crate::SymbolTable::new(0);
+        let scope = symbols.global_scope();
+        let sym = symbols
+            .define(scope, "probe", crate::SymbolKind::Func, span)
+            .expect("define probe");
+
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        let s0 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(1),
+            rhs: AmirRvalue::Tuple {
+                items: vec![
+                    AmirOperand::Copy(TempId::from_usize(0)),
+                    AmirOperand::Copy(TempId::from_usize(0)),
+                ],
+            },
+        });
+        let s0_c = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(2),
+            rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(true))),
+        });
+        crate::amir::program::extend_block_range(&mut r0, s0);
+        crate::amir::program::extend_block_range(&mut r0, s0_c);
+
+        // bb1(loop_i: int, dead_tup: (int, int)) -> reads loop_i, passes dead_tup back unchanged.
+        let mut r2 = DenseRange::empty();
+        let s2 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(5),
+            rhs: AmirRvalue::Use(AmirOperand::Copy(TempId::from_usize(3))),
+        });
+        crate::amir::program::extend_block_range(&mut r2, s2);
+
+        let mut r3 = DenseRange::empty();
+        let s3 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(0),
+            rhs: AmirRvalue::Use(AmirOperand::Copy(TempId::from_usize(3))),
+        });
+        crate::amir::program::extend_block_range(&mut r3, s3);
+
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r0,
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![
+                        AmirOperand::Copy(TempId::from_usize(0)),
+                        AmirOperand::Move(TempId::from_usize(1)),
+                    ],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::new(0, 2),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(3),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: r2,
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![
+                        AmirOperand::Move(TempId::from_usize(5)),
+                        AmirOperand::Move(TempId::from_usize(4)),
+                    ],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange::empty(),
+                statements: r3,
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = crate::cfg::compute_cfg_edges(&blocks);
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mut f = AmirFunc {
+            symbol: sym,
+            return_type: int_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: vec![
+                crate::amir::AmirLocal {
+                    id: LocalId::from_usize(0),
+                    ty: int_ty,
+                    is_memory: false,
+                    symbol: None,
+                    span,
+                    use_span: None,
+                },
+                crate::amir::AmirLocal {
+                    id: LocalId::from_usize(1),
+                    ty: int_ty,
+                    is_memory: false,
+                    symbol: None,
+                    span,
+                    use_span: None,
+                },
+                crate::amir::AmirLocal {
+                    id: LocalId::from_usize(2),
+                    ty: tuple_ty,
+                    is_memory: false,
+                    symbol: None,
+                    span,
+                    use_span: None,
+                },
+            ],
+            temps: vec![
+                mk_t(0, int_ty),
+                mk_t(1, tuple_ty),
+                mk_t(2, bool_ty),
+                mk_t(3, int_ty),
+                mk_t(4, tuple_ty),
+                mk_t(5, int_ty),
+            ],
+            blocks,
+            block_params: vec![
+                crate::amir::BlockParam {
+                    id: TempId::from_usize(3),
+                    local: LocalId::from_usize(1),
+                    ty: int_ty,
+                    from: None,
+                    moved: false,
+                },
+                crate::amir::BlockParam {
+                    id: TempId::from_usize(4),
+                    local: LocalId::from_usize(2),
+                    ty: tuple_ty,
+                    from: None,
+                    moved: false,
+                },
+            ],
+            stmts,
+            cfg,
+        };
+
+        assert!(!crate::aggregate_storage::function_scratch_safe(
+            &f,
+            &symbols,
+            &interner,
+            crate::aggregate_storage::ScratchResultAbi::CallerOwnedAggregates,
+            None,
+        ));
+        assert!(prune_dead_block_params(&mut f));
+        assert_eq!(f.block_params.len(), 1);
+        assert_eq!(f.block_params[0].id, TempId::from_usize(3));
+        assert!(crate::aggregate_storage::function_scratch_safe(
+            &f,
+            &symbols,
+            &interner,
+            crate::aggregate_storage::ScratchResultAbi::CallerOwnedAggregates,
+            None,
+        ));
+        let issues = crate::amir_validate::validate_amir_func(&f, &symbols, &interner);
+        assert!(issues.is_empty(), "{issues:?}");
     }
 }

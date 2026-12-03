@@ -211,9 +211,11 @@ pub fn inline_leaf_functions_with_budget_and_remarks(
                 else {
                     continue;
                 };
-                let all_nested_inlinable = nested_call_targets(func)
-                    .iter()
-                    .all(|sym| eligible.contains_key(sym) || inline_intrinsics.contains(sym));
+                let all_nested_inlinable = nested_call_targets(func).iter().all(|sym| {
+                    eligible.contains_key(sym)
+                        || inline_intrinsics.contains(sym)
+                        || cold_functions.contains(sym)
+                });
                 if all_nested_inlinable {
                     eligible.insert(func.symbol, (idx, cost));
                     changed = true;

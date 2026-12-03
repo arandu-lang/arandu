@@ -81,7 +81,7 @@ pub(crate) fn scalarize(
                 _ => continue,
             };
             if literal.values.iter().all(|operand| match operand {
-                AmirOperand::Copy(temp) => {
+                AmirOperand::Copy(temp) | AmirOperand::Move(temp) => {
                     definitions[temp.as_usize()] <= 1
                         && func.temps[temp.as_usize()].is_copy
                         && scalar(func.temps[temp.as_usize()].ty, interner)
@@ -93,35 +93,39 @@ pub(crate) fn scalarize(
             }
         }
     }
-    let mut plans = std::collections::BTreeMap::<usize, Plan>::new();
-    let mut rejected = vec![false; func.locals.len()];
-    for param in &func.block_params {
-        rejected[param.local.as_usize()] = true;
+
+    // Track single-def Copy aliases (`t = Use(Copy/Move(u))`) so post-inlining
+    // moves like `_29 = move _8; s6 = move _29` trace back to `_8 = Load(s0)`
+    // or literal constructors.
+    let mut use_source: Vec<Option<TempId>> = vec![None; func.temps.len()];
+    let mut is_block_param = vec![false; func.temps.len()];
+    for bp in &func.block_params {
+        is_block_param[bp.id.as_usize()] = true;
     }
     for stmt in func.stmts.payloads.iter() {
-        if let AmirStmt::Store { lhs, rhs } = stmt
-            && lhs.projections.is_empty()
+        if let AmirStmt::Assign {
+            lhs,
+            rhs: AmirRvalue::Use(AmirOperand::Copy(src) | AmirOperand::Move(src)),
+        } = stmt
+            && *lhs != TempId(0)
+            && definitions[lhs.as_usize()] == 1
+            && func.temps[lhs.as_usize()].is_copy
+            && !is_block_param[lhs.as_usize()]
         {
-            let source = match rhs {
-                AmirOperand::Copy(temp) => literals.get(temp),
-                _ => None,
-            };
-            if let Some(literal) = source {
-                if let Some(previous) = plans.get(&lhs.local.as_usize())
-                    && previous.names != literal.names
-                {
-                    rejected[lhs.local.as_usize()] = true;
-                }
-                plans.entry(lhs.local.as_usize()).or_insert_with(|| Plan {
-                    names: literal.names.clone(),
-                    types: vec![None; literal.names.len()],
-                    slots: vec![None; literal.names.len()],
-                });
-            } else {
-                rejected[lhs.local.as_usize()] = true;
-            }
+            use_source[lhs.as_usize()] = Some(*src);
         }
     }
+    let resolve_alias = |mut temp: TempId| -> TempId {
+        for _ in 0..use_source.len() {
+            if let Some(next) = use_source.get(temp.as_usize()).copied().flatten() {
+                temp = next;
+            } else {
+                break;
+            }
+        }
+        temp
+    };
+
     let snapshots: FxHashMap<_, _> = func
         .stmts
         .payloads
@@ -140,34 +144,138 @@ pub(crate) fn scalarize(
             _ => None,
         })
         .collect();
-    let mut required_fields: FxHashMap<TempId, BTreeSet<usize>> = FxHashMap::default();
+
+    let mut plans = BTreeMap::<usize, Plan>::new();
+    let mut rejected = vec![false; func.locals.len()];
+    let mut copy_edges: Vec<(usize, usize)> = Vec::new();
+    for param in &func.block_params {
+        rejected[param.local.as_usize()] = true;
+    }
     for stmt in func.stmts.payloads.iter() {
-        crate::amir::visit::for_each_stmt_operand(stmt, |operand| {
-            if let AmirOperand::Copy(temp) | AmirOperand::Move(temp) = operand
-                && let Some(local) = snapshots.get(temp)
+        if let AmirStmt::Store { lhs, rhs } = stmt
+            && lhs.projections.is_empty()
+        {
+            let resolved_temp = match rhs {
+                AmirOperand::Copy(temp) | AmirOperand::Move(temp) => Some(resolve_alias(*temp)),
+                _ => None,
+            };
+            if let Some(root) = resolved_temp
+                && let Some(literal) = literals.get(&root)
             {
-                if let AmirStmt::Assign {
-                    lhs,
-                    rhs:
-                        AmirRvalue::FieldAccess {
-                            base: AmirOperand::Copy(base),
-                            field,
-                        },
-                } = stmt
-                    && base == temp
-                    && scalar(func.temps[lhs.as_usize()].ty, interner)
-                    && let Some(plan) = plans.get_mut(&local.as_usize())
-                    && *field < plan.types.len()
+                if let Some(previous) = plans.get(&lhs.local.as_usize())
+                    && previous.names != literal.names
                 {
-                    let ty = func.temps[lhs.as_usize()].ty;
-                    if plan.types[*field].is_some_and(|previous| previous != ty) {
-                        rejected[local.as_usize()] = true;
+                    rejected[lhs.local.as_usize()] = true;
+                }
+                plans.entry(lhs.local.as_usize()).or_insert_with(|| Plan {
+                    names: literal.names.clone(),
+                    types: vec![None; literal.names.len()],
+                    slots: vec![None; literal.names.len()],
+                });
+            } else if let Some(root) = resolved_temp
+                && let Some(&src_local) = snapshots.get(&root)
+                && src_local != lhs.local
+            {
+                copy_edges.push((src_local.as_usize(), lhs.local.as_usize()));
+            } else {
+                rejected[lhs.local.as_usize()] = true;
+            }
+        }
+    }
+
+    // Propagate plans and rejections across local-to-local Copy edges to fixpoint.
+    let mut edge_changed = true;
+    while edge_changed {
+        edge_changed = false;
+        for &(src, dst) in &copy_edges {
+            if rejected[src] && !rejected[dst] {
+                rejected[dst] = true;
+                edge_changed = true;
+            }
+            if rejected[dst] && !rejected[src] {
+                rejected[src] = true;
+                edge_changed = true;
+            }
+            if let Some(src_names) = plans.get(&src).map(|p| p.names.clone()) {
+                if let Some(dst_plan) = plans.get(&dst) {
+                    if dst_plan.names != src_names {
+                        rejected[src] = true;
+                        rejected[dst] = true;
                     }
-                    plan.types[*field] = Some(ty);
-                    required_fields.entry(*temp).or_default().insert(*field);
-                } else {
+                } else if !rejected[src] && !rejected[dst] {
+                    plans.insert(
+                        dst,
+                        Plan {
+                            names: src_names,
+                            types: vec![None; plans[&src].names.len()],
+                            slots: vec![None; plans[&src].names.len()],
+                        },
+                    );
+                    edge_changed = true;
+                }
+            }
+        }
+    }
+
+    let mut required_fields: FxHashMap<TempId, BTreeSet<usize>> = FxHashMap::default();
+    let mut snapshot_copies: FxHashMap<TempId, usize> = FxHashMap::default();
+    let mut skipped_aliases: BTreeSet<TempId> = BTreeSet::default();
+    for stmt in func.stmts.payloads.iter() {
+        // Record aliases that point to a snapshot so we only keep them skipped if
+        // every use of the alias is absorbed by FieldAccess or a scalarized Store.
+        crate::amir::visit::for_each_stmt_operand(stmt, |operand| {
+            let (AmirOperand::Copy(temp) | AmirOperand::Move(temp)) = operand else {
+                return;
+            };
+            let root = resolve_alias(*temp);
+            let Some(&local) = snapshots.get(&root) else {
+                return;
+            };
+            let used_as_alias = *temp != root;
+            if let AmirStmt::Assign { lhs, .. } = stmt
+                && use_source[lhs.as_usize()].is_some()
+                && resolve_alias(*lhs) == root
+            {
+                if used_as_alias {
+                    skipped_aliases.insert(*temp);
+                }
+                return;
+            }
+            if let AmirStmt::Assign {
+                lhs,
+                rhs:
+                    AmirRvalue::FieldAccess {
+                        base: AmirOperand::Copy(base) | AmirOperand::Move(base),
+                        field,
+                    },
+            } = stmt
+                && base == temp
+                && scalar(func.temps[lhs.as_usize()].ty, interner)
+                && let Some(plan) = plans.get_mut(&local.as_usize())
+                && *field < plan.types.len()
+            {
+                let ty = func.temps[lhs.as_usize()].ty;
+                if plan.types[*field].is_some_and(|previous| previous != ty) {
                     rejected[local.as_usize()] = true;
                 }
+                plan.types[*field] = Some(ty);
+                required_fields.entry(root).or_default().insert(*field);
+                if used_as_alias {
+                    skipped_aliases.insert(*temp);
+                }
+            } else if let AmirStmt::Store { lhs, rhs } = stmt
+                && lhs.projections.is_empty()
+                && matches!(rhs, AmirOperand::Copy(r) | AmirOperand::Move(r) if r == temp)
+                && plans.contains_key(&lhs.local.as_usize())
+                && plans.contains_key(&local.as_usize())
+                && lhs.local != local
+            {
+                snapshot_copies.insert(root, local.as_usize());
+                if used_as_alias {
+                    skipped_aliases.insert(*temp);
+                }
+            } else {
+                rejected[local.as_usize()] = true;
             }
         });
         match stmt {
@@ -195,7 +303,14 @@ pub(crate) fn scalarize(
             AmirStmt::Store { lhs, rhs } if !lhs.projections.is_empty() => {
                 if let Some(plan) = plans.get(&lhs.local.as_usize())
                     && (index(lhs, &plan.names, symbols).is_none()
-                        || matches!(rhs, AmirOperand::Move(_)))
+                        || !match rhs {
+                            AmirOperand::Constant(_) => true,
+                            AmirOperand::Copy(t) | AmirOperand::Move(t) => {
+                                func.temps[t.as_usize()].is_copy
+                                    && scalar(func.temps[t.as_usize()].ty, interner)
+                            }
+                            _ => false,
+                        })
                 {
                     rejected[lhs.local.as_usize()] = true;
                 }
@@ -214,13 +329,73 @@ pub(crate) fn scalarize(
     }
     for block in &func.blocks {
         crate::amir::visit::for_each_terminator_operand(&block.terminator, |operand| {
-            if let AmirOperand::Copy(temp) | AmirOperand::Move(temp) = operand
-                && let Some(local) = snapshots.get(temp)
-            {
-                rejected[local.as_usize()] = true;
+            if let AmirOperand::Copy(temp) | AmirOperand::Move(temp) = operand {
+                let root = resolve_alias(*temp);
+                if let Some(local) = snapshots.get(&root) {
+                    rejected[local.as_usize()] = true;
+                }
             }
         });
     }
+
+    // Re-propagate rejections and field types across Copy edges so copied fields get
+    // matching scalar slots in both source and destination locals.
+    let mut prop = true;
+    while prop {
+        prop = false;
+        for &(src, dst) in &copy_edges {
+            if rejected[src] && !rejected[dst] {
+                rejected[dst] = true;
+                prop = true;
+            }
+            if rejected[dst] && !rejected[src] {
+                rejected[src] = true;
+                prop = true;
+            }
+            if rejected[src] || rejected[dst] {
+                continue;
+            }
+            let Some(src_types) = plans.get(&src).map(|p| p.types.clone()) else {
+                continue;
+            };
+            let Some(dst_types) = plans.get(&dst).map(|p| p.types.clone()) else {
+                continue;
+            };
+            for field in 0..src_types.len().min(dst_types.len()) {
+                match (src_types[field], dst_types[field]) {
+                    (Some(a), Some(b)) if a != b => {
+                        rejected[src] = true;
+                        rejected[dst] = true;
+                        prop = true;
+                    }
+                    (None, Some(ty)) => {
+                        if let Some(p) = plans.get_mut(&src) {
+                            p.types[field] = Some(ty);
+                            prop = true;
+                        }
+                    }
+                    (Some(ty), None) => {
+                        if let Some(p) = plans.get_mut(&dst) {
+                            p.types[field] = Some(ty);
+                            prop = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for (&root, &src_local) in &snapshot_copies {
+        if let Some(plan) = plans.get(&src_local) {
+            let entry = required_fields.entry(root).or_default();
+            for (field, ty) in plan.types.iter().enumerate() {
+                if ty.is_some() {
+                    entry.insert(field);
+                }
+            }
+        }
+    }
+
     plans.retain(|local, plan| !rejected[*local] && plan.types.iter().any(Option::is_some));
     if plans.is_empty() {
         return false;
@@ -266,21 +441,37 @@ pub(crate) fn scalarize(
         for id in block.statements.iter_ids::<crate::amir::InstrId>() {
             let stmt = &func.stmts.payloads[id];
             match stmt {
+                AmirStmt::Assign { lhs, .. } if skipped_aliases.contains(lhs) => {}
                 AmirStmt::Store { lhs, rhs } if plans.contains_key(&lhs.local.as_usize()) => {
                     let plan = &plans[&lhs.local.as_usize()];
                     if lhs.projections.is_empty() {
-                        if let AmirOperand::Copy(temp) = rhs
-                            && let Some(literal) = literals.get(temp)
-                        {
-                            for (field, slot) in plan.slots.iter().enumerate() {
-                                if let Some(local) = slot {
-                                    table.push(AmirStmt::Store {
-                                        lhs: AmirPlace {
-                                            local: *local,
-                                            projections: smallvec::SmallVec::new(),
-                                        },
-                                        rhs: literal.values[field],
-                                    });
+                        if let AmirOperand::Copy(temp) | AmirOperand::Move(temp) = rhs {
+                            let root = resolve_alias(*temp);
+                            if let Some(literal) = literals.get(&root) {
+                                for (field, slot) in plan.slots.iter().enumerate() {
+                                    if let Some(local) = slot {
+                                        table.push(AmirStmt::Store {
+                                            lhs: AmirPlace {
+                                                local: *local,
+                                                projections: smallvec::SmallVec::new(),
+                                            },
+                                            rhs: literal.values[field],
+                                        });
+                                    }
+                                }
+                            } else if let Some(src_fields) = captured.get(&root) {
+                                for (field, slot) in plan.slots.iter().enumerate() {
+                                    if let Some(local) = slot
+                                        && let Some(&src_temp) = src_fields.get(&field)
+                                    {
+                                        table.push(AmirStmt::Store {
+                                            lhs: AmirPlace {
+                                                local: *local,
+                                                projections: smallvec::SmallVec::new(),
+                                            },
+                                            rhs: AmirOperand::Copy(src_temp),
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -329,11 +520,12 @@ pub(crate) fn scalarize(
                     lhs,
                     rhs:
                         AmirRvalue::FieldAccess {
-                            base: AmirOperand::Copy(base),
+                            base: AmirOperand::Copy(base) | AmirOperand::Move(base),
                             field,
                         },
-                } if captured.contains_key(base) => {
-                    if let Some(temp) = captured[base].get(field) {
+                } if captured.contains_key(&resolve_alias(*base)) => {
+                    let root = resolve_alias(*base);
+                    if let Some(temp) = captured[&root].get(field) {
                         table.push(AmirStmt::Assign {
                             lhs: *lhs,
                             rhs: AmirRvalue::Use(AmirOperand::Copy(*temp)),
@@ -351,4 +543,144 @@ pub(crate) fn scalarize(
     }
     func.stmts = table;
     true
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::amir::{AmirBasicBlock, AmirConstant, AmirTemp, AmirTerminator, BlockId};
+    use crate::literal_pool::AmirLiteralPool;
+    use crate::{Span, SymbolKind};
+
+    #[test]
+    fn scalarizes_local_to_local_move_alias_chain() {
+        let interner = TypeInterner::new();
+        let f64_ty = interner.intern(ArType::Primitive(Primitive::Float));
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let vec3_ty = interner.intern(ArType::Tuple(
+            interner.push_type_args(&[f64_ty, f64_ty, f64_ty]),
+        ));
+        let span = Span::new(0, 0, 0);
+        let mut symbols = SymbolTable::new(0);
+        let scope = symbols.global_scope();
+        let sym = symbols
+            .define(scope, "probe", SymbolKind::Func, span)
+            .expect("define probe");
+        let mut pool = AmirLiteralPool::default();
+
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        // s0 = Tuple(1.0, 2.0, 3.0) via _1
+        let c1 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float("1.0")));
+        let c2 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float("2.0")));
+        let c3 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float("3.0")));
+        let s0 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(1),
+            rhs: AmirRvalue::Tuple {
+                items: vec![c1, c2, c3],
+            },
+        });
+        let s1 = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(1),
+                projections: smallvec::SmallVec::new(),
+            },
+            rhs: AmirOperand::Copy(TempId::from_usize(1)),
+        });
+        // _2 = Load(s1); _3 = Move(_2); s2 = Move(_3)
+        let s2 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(2),
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(1),
+                projections: smallvec::SmallVec::new(),
+            }),
+        });
+        let s3 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(3),
+            rhs: AmirRvalue::Use(AmirOperand::Move(TempId::from_usize(2))),
+        });
+        let s4 = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(2),
+                projections: smallvec::SmallVec::new(),
+            },
+            rhs: AmirOperand::Move(TempId::from_usize(3)),
+        });
+        // _4 = Load(s2); _5 = FieldAccess(Move(_4), 0)
+        let s5 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(4),
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(2),
+                projections: smallvec::SmallVec::new(),
+            }),
+        });
+        let s6 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(5),
+            rhs: AmirRvalue::FieldAccess {
+                base: AmirOperand::Move(TempId::from_usize(4)),
+                field: 0,
+            },
+        });
+        let s7 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(0),
+            rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(
+                pool.intern_int("0"),
+            ))),
+        });
+        for st in [s0, s1, s2, s3, s4, s5, s6, s7] {
+            crate::amir::program::extend_block_range(&mut r0, st);
+        }
+
+        let blocks = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: r0,
+            terminator: AmirTerminator::Return,
+        }];
+        let cfg = crate::cfg::compute_cfg_edges(&blocks);
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_l = |id, ty| AmirLocal {
+            id: LocalId::from_usize(id),
+            ty,
+            is_memory: false,
+            symbol: None,
+            span,
+            use_span: None,
+        };
+        let mut func = AmirFunc {
+            symbol: sym,
+            return_type: int_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: vec![mk_l(0, int_ty), mk_l(1, vec3_ty), mk_l(2, vec3_ty)],
+            temps: vec![
+                mk_t(0, int_ty),
+                mk_t(1, vec3_ty),
+                mk_t(2, vec3_ty),
+                mk_t(3, vec3_ty),
+                mk_t(4, vec3_ty),
+                mk_t(5, f64_ty),
+            ],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+
+        assert!(scalarize(&mut func, &symbols, &interner));
+        let issues = crate::amir_validate::validate_amir_func(&func, &symbols, &interner);
+        assert!(issues.is_empty(), "{issues:?}");
+        // Verify local 1 and local 2 copy chain turned into scalar field loads/stores (no Tuple literal left).
+        assert!(!func.stmts.payloads.iter().any(|st| matches!(
+            st,
+            AmirStmt::Store { lhs, .. } if lhs.local == LocalId::from_usize(2)
+        )));
+    }
 }

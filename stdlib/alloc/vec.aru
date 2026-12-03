@@ -179,10 +179,18 @@ public func Vec.withCapacity<T>(cap: usize): Vec<T> {
     return Vec.withCapacityImpl<T>(cap)
 }
 
+@Cold
+func vecAbort(): void {
+    unsafe {
+        intrinsics.abort()
+    }
+}
+
 /// Attempts to ensure absolute capacity ≥ `minCap`.
 ///
 /// Returns `nil` on success. Capacity overflow yields `InvalidLayout` and
 /// allocation failure yields `OutOfMemory`; both leave `v` unmodified.
+@Cold
 func Vec.tryEnsureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): Result<void, alloc.AllocError> {
     if v.capacity >= minCap {
         return nil
@@ -234,11 +242,10 @@ func Vec.tryEnsureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): Result<void
 }
 
 /// Ensure absolute capacity ≥ `minCap`. Aborts if reallocation fails.
+@Cold
 func Vec.ensureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): void {
     if !Vec.tryEnsureCapacityImpl<T>(v, minCap).isOk() {
-        unsafe {
-            intrinsics.abort()
-        }
+        vecAbort()
     }
 }
 
@@ -281,9 +288,7 @@ func Vec.tryPushImpl<T>(v: mut ref Vec<T>, value: T): Result<void, alloc.AllocEr
 
 func Vec.pushImpl<T>(v: mut ref Vec<T>, value: T): void {
     if !Vec.tryPushImpl<T>(v, value).isOk() {
-        unsafe {
-            intrinsics.abort()
-        }
+        vecAbort()
     }
 }
 

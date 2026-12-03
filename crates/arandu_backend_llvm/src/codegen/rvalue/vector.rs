@@ -132,17 +132,18 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             left.render(),
             right.value
         ));
+        let mask_lane_text = match lane_text.as_str() {
+            "float" => "i32",
+            "double" => "i64",
+            other => other,
+        };
         let extended = self.new_value();
         self.writer.line(format!(
-            "{extended} = zext <{lanes} x i1> {mask} to <{lanes} x {lane_text}>"
-        ));
-        let negated = self.new_value();
-        self.writer.line(format!(
-            "{negated} = sub <{lanes} x {lane_text}> zeroinitializer, {extended}"
+            "{extended} = sext <{lanes} x i1> {mask} to <{lanes} x {mask_lane_text}>"
         ));
         let result_ty = self.module.llvm_ty(lhs_ty)?;
         self.writer.line(format!(
-            "{result} = bitcast <{lanes} x {lane_text}> {negated} to {result_ty}"
+            "{result} = bitcast <{lanes} x {mask_lane_text}> {extended} to {result_ty}"
         ));
         Ok(())
     }

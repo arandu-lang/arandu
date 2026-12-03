@@ -79,6 +79,7 @@ pub fn optimize_amir_checked_with_remarks(
     }
     if level == OptLevel::O2 {
         for func in &mut program.funcs {
+            crate::dce::prune_dead_block_params(func);
             if crate::scalarize_locals::scalarize(func, symbols, interner) {
                 if let Some(collector) = remarks.as_deref_mut() {
                     collector.record_passed(

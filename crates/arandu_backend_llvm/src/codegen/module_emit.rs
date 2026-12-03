@@ -610,7 +610,18 @@ impl<'a> ModuleEmitter<'a> {
             .layout
             .layout_of_type(ty, self.interner, self.info)
             .map_err(|error| ice(format!("LLVM layout failed for {ty:?}: {error}")))?;
-        Ok(format!("[{} x i8]", layout.size.max(1)))
+        let size = layout.size.max(1);
+        let align = layout.align.max(1);
+        let max_word = self.layout.pointer_width().min(8);
+        if max_word >= 8 && align >= 8 && size.is_multiple_of(8) {
+            Ok(format!("[{} x i64]", size / 8))
+        } else if max_word >= 4 && align >= 4 && size.is_multiple_of(4) {
+            Ok(format!("[{} x i32]", size / 4))
+        } else if align >= 2 && size.is_multiple_of(2) {
+            Ok(format!("[{} x i16]", size / 2))
+        } else {
+            Ok(format!("[{size} x i8]"))
+        }
     }
 
     pub(super) fn alloca_type(&self, ty: &ArType) -> Result<(String, u64), Diagnostic> {

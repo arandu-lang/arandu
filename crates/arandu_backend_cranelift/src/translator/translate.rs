@@ -166,6 +166,18 @@ impl<'a, 'b, M: Module> FunctionTranslator<'a, 'b, M> {
                     );
                     self.local_stack_slots.insert(local.id, slot);
                 }
+            } else if local.is_memory && matches!(lty, ArType::Void) {
+                // Generic/address-taken `void` locals still need a 1-byte stack
+                // home so `&x` / `ref x` produces a valid non-null pointer.
+                let slot =
+                    self.builder
+                        .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData {
+                            kind: cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                            size: 1,
+                            align_shift: 0,
+                            key: None,
+                        });
+                self.local_stack_slots.insert(local.id, slot);
             }
         }
 

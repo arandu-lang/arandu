@@ -30,7 +30,7 @@ impl<'a> WasmModuleBuilder<'a> {
             if arandu_middle::IntrinsicKind::from_declared_name(&sym.name, sym.lang_item).is_some()
                 || matches!(
                     sym.name.as_str(),
-                    "ar_rt_alloc_aligned" | "ar_rt_free_aligned"
+                    "ar_rt_alloc_aligned" | "ar_rt_free_aligned" | "ar_rt_realloc_aligned"
                 )
             {
                 continue;

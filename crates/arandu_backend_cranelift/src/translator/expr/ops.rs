@@ -98,12 +98,15 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 }
                 _ => None,
             });
-            if let Some(pointee_ty) = pointee_ty.as_ref()
-                && self.is_inline_aggregate_ty(pointee_ty)
-            {
-                return self
-                    .materialize_ptr_read_copy(ptr, pointee_ty)
-                    .unwrap_or(ptr);
+            if let Some(pointee_ty) = pointee_ty.as_ref() {
+                if matches!(pointee_ty, ArType::Void) {
+                    return self.poison_i32();
+                }
+                if self.is_inline_aggregate_ty(pointee_ty) {
+                    return self
+                        .materialize_ptr_read_copy(ptr, pointee_ty)
+                        .unwrap_or(ptr);
+                }
             }
             let load_ty = expected_ty.unwrap_or(self.ptr_type);
             return self.builder.ins().load(

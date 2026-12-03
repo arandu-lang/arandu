@@ -251,8 +251,18 @@ fn run_llvm_ir(
         let runtime = crate::linker::runtime_library()?;
         let binary_path = ir_path.with_extension("bin");
         let mut command = Command::new("clang");
+        command.args([
+            "-O3",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wno-override-module",
+        ]);
         command.arg(ir_path).arg(&runtime);
         command.args(crate::linker::host_runtime_link_args());
+        #[cfg(target_os = "linux")]
+        command.arg("-Wl,--gc-sections");
+        #[cfg(target_os = "macos")]
+        command.arg("-Wl,-dead_strip");
         let compile = command
             .arg("-o")
             .arg(&binary_path)

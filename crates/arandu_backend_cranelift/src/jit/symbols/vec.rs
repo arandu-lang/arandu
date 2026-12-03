@@ -125,6 +125,23 @@ pub(super) fn declare_vec_imports(
             .map_err(|err| codegen_ice(format!("failed to declare ar_rt_free_aligned: {err:?}")))?;
         insert_sym(func_ids, "ar_rt_free_aligned", id);
 
+        let mut aligned_realloc_sig = Signature::new(default_call_conv);
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.returns.push(AbiParam::new(ptr_type));
+        let id = module
+            .declare_function(
+                "ar_rt_realloc_aligned",
+                Linkage::Import,
+                &aligned_realloc_sig,
+            )
+            .map_err(|err| {
+                codegen_ice(format!("failed to declare ar_rt_realloc_aligned: {err:?}"))
+            })?;
+        insert_sym(func_ids, "ar_rt_realloc_aligned", id);
+
         let mut realloc_sig = Signature::new(default_call_conv);
         realloc_sig.params.push(AbiParam::new(ptr_type));
         realloc_sig.params.push(AbiParam::new(ptr_type));

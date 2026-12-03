@@ -765,9 +765,18 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 if args.len() < 2 {
                     return true;
                 }
+                let ptr_ar_ty = self.get_operand_ar_type(&args[0]);
+                let target_ty = match &ptr_ar_ty {
+                    ArType::Ptr(inner) | ArType::Ref(inner) | ArType::RefMut(inner) => {
+                        self.resolve_ty(*inner)
+                    }
+                    _ => self.get_operand_ar_type(&args[1]),
+                };
+                if matches!(target_ty, ArType::Void | ArType::Never) {
+                    return true;
+                }
                 let ptr_val = self.translate_operand(&args[0], Some(self.ptr_type));
-                let val_ty = self.get_operand_ar_type(&args[1]);
-                if matches!(val_ty, ArType::Primitive(Primitive::Str)) {
+                if matches!(target_ty, ArType::Primitive(Primitive::Str)) {
                     let (elem_ptr, elem_len) = self.translate_str_operand(&args[1]);
                     let flags = cranelift_codegen::ir::MemFlagsData::new();
                     self.builder.ins().store(flags, elem_ptr, ptr_val, 0);
@@ -779,21 +788,34 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                     );
                     return true;
                 }
-                let val_to_store = self.translate_operand(&args[1], None);
+                let expected_clif = match crate::types::clif_type(&target_ty, self.ptr_type) {
+                    crate::types::ClifType::Concrete(ty) => Some(ty),
+                    crate::types::ClifType::Void => None,
+                };
+                let val_to_store = self.translate_operand(&args[1], expected_clif);
                 // Match `PtrRead`: writing a named struct by value copies the
                 // object bytes from the value's blob into `*p` instead of
                 // storing the 8-byte object pointer.
-                if self.is_inline_aggregate_ty(&val_ty) {
-                    let layout = self.checked_layout(&val_ty);
+                if self.is_inline_aggregate_ty(&target_ty) {
+                    let layout = self.checked_layout(&target_ty);
                     self.copy_aggregate_bytes(ptr_val, val_to_store, layout.size);
                     return true;
                 }
-                self.builder.ins().store(
-                    cranelift_codegen::ir::MemFlagsData::new(),
-                    val_to_store,
-                    ptr_val,
-                    0,
-                );
+                if let Some(clif_ty) = expected_clif {
+                    let val_to_store = if clif_ty.is_int()
+                        && self.builder.func.dfg.value_type(val_to_store).is_int()
+                    {
+                        self.cast_int_width(val_to_store, clif_ty)
+                    } else {
+                        val_to_store
+                    };
+                    self.builder.ins().store(
+                        cranelift_codegen::ir::MemFlagsData::new(),
+                        val_to_store,
+                        ptr_val,
+                        0,
+                    );
+                }
                 true
             }
             Some(arandu_middle::IntrinsicKind::PtrOffset) => {

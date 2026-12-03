@@ -1828,6 +1828,7 @@ const env={
   ar_vec_buf_free: (ptr,size)=>{instance.exports.cabi_realloc(ptr,size,8,0)},
   ar_rt_alloc_aligned: (size,align)=>instance.exports.cabi_realloc(0,0,align||8,size),
   ar_rt_free_aligned: (ptr,size,align)=>{instance.exports.cabi_realloc(ptr,size,align||8,0)},
+  ar_rt_realloc_aligned: (ptr,oldSize,newSize,align)=>instance.exports.cabi_realloc(ptr,oldSize,align||8,newSize),
   ar_string_push_str: (raw,valuePtr,valueLen)=>{
     const memory=instance.exports.memory;
     const owner=Number(raw), source=Number(valuePtr), count=Number(valueLen);

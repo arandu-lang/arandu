@@ -587,10 +587,28 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 Ok(())
             }
             IntrinsicKind::PtrWrite => {
-                let ty = self.module.operand_type(&args[1], self.func);
+                let ptr_ar_ty = self.module.operand_type(&args[0], self.func);
+                let pointee_ty = match &ptr_ar_ty {
+                    ArType::Ptr(inner) | ArType::Ref(inner) | ArType::RefMut(inner) => {
+                        Some(self.module.interner.resolve(*inner))
+                    }
+                    _ => None,
+                };
+                let ty =
+                    pointee_ty.unwrap_or_else(|| self.module.operand_type(&args[1], self.func));
+                if self.module.is_void(&ty)
+                    || self
+                        .module
+                        .layout
+                        .layout_of_type(&ty, self.module.interner, self.module.info)
+                        .is_ok_and(|layout| layout.size == 0)
+                {
+                    return Ok(());
+                }
                 let pointer_ty = self.module.void_ptr_ty();
                 let pointer = self.operand(&args[0], &pointer_ty)?;
                 let value = self.operand(&args[1], &ty)?;
+                let value = self.coerce(value, &ty)?;
                 let align = self.module.align_of(&ty);
                 self.writer.line(format!(
                     "store {}, ptr {}, align {align}",

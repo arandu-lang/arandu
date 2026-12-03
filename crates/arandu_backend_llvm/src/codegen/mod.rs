@@ -193,10 +193,19 @@ pub(super) fn value_ar_type(llvm: &str) -> ArType {
     }
 }
 
-/// Parse `N` from an opaque LLVM aggregate type `[N x i8]`.
+/// Parse total byte size from an opaque LLVM aggregate type (`[N x i8|i16|i32|i64]`).
 pub(super) fn parse_byte_aggregate_size(llvm: &str) -> Option<u64> {
-    let rest = llvm.strip_prefix('[')?.strip_suffix(" x i8]")?;
-    rest.parse().ok()
+    let inner = llvm.strip_prefix('[')?.strip_suffix(']')?;
+    let (count_str, elem_ty) = inner.split_once(" x ")?;
+    let count: u64 = count_str.parse().ok()?;
+    let elem_bytes = match elem_ty {
+        "i8" => 1,
+        "i16" => 2,
+        "i32" => 4,
+        "i64" => 8,
+        _ => return None,
+    };
+    count.checked_mul(elem_bytes)
 }
 
 pub(super) fn ensure_float_decimal(value: &str) -> String {

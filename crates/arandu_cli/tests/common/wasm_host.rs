@@ -215,6 +215,25 @@ fn linker(engine: &Engine) -> Linker<Host> {
     linker
         .func_wrap(
             "env",
+            "ar_rt_realloc_aligned",
+            |mut caller: Caller<'_, Host>,
+             pointer: i32,
+             old_size: i32,
+             new_size: i32,
+             align: i32| {
+                realloc(
+                    &mut caller,
+                    pointer,
+                    old_size,
+                    if align == 0 { 8 } else { align },
+                    new_size,
+                )
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "env",
             "ar_string_push_str",
             |mut caller: Caller<'_, Host>, owner: i32, source: i32, count: i32| {
                 push_str(&mut caller, owner, source, count)

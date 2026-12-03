@@ -312,6 +312,10 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         if self.error.is_some() {
             return;
         }
+        let place_ty = self.place_ar_ty(lhs);
+        if matches!(place_ty, ArType::Void) {
+            return;
+        }
         if lhs.projections.is_empty() {
             if let Some(&var) = self.local_map.get(&lhs.local) {
                 self.builder.def_var(var, val);

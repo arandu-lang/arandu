@@ -2912,3 +2912,67 @@ public func main_cold(trigger: bool): int {
     };
     assert_eq!(observed, 7);
 }
+
+#[test]
+fn jit_void_generic_ref_and_deref() {
+    let src = r#"
+func mkVoid(): void {
+    return
+}
+
+func helper<A, B>(a: A, b: B): B {
+    let mut mut_a: A = a
+    let r: ref A = ref mut_a
+    let _loaded: A = *r
+    return b
+}
+
+public func main_void_ref(): int {
+    return helper<void, int>(mkVoid(), 42)
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend
+        .compile(&amir, &symbols, &type_info)
+        .expect("&void local stack slot and deref must compile cleanly in Cranelift");
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_void_ref").unwrap();
+        f()
+    };
+    assert_eq!(observed, 42);
+}
+
+#[test]
+fn jit_ptr_write_u8_const_does_not_clobber_adjacent_bytes() {
+    let src = r#"
+const TAG: u8 = 0x80 as u8
+
+extern "arandu-intrinsic" {
+    func ptrWrite<T>(p: ptr[T], val: T): void
+}
+
+public func main_ptr_write_u8(): int {
+    let mut buf: [4]u8 = [0x11 as u8, 0x22 as u8, 0x33 as u8, 0x44 as u8]
+    unsafe {
+        let p = (mut ref buf[0]) as ptr[u8]
+        ptrWrite<u8>(p, TAG)
+    }
+    if buf[0] != (0x80 as u8) { return 1 }
+    if buf[1] != (0x22 as u8) { return 2 }
+    if buf[2] != (0x33 as u8) { return 3 }
+    if buf[3] != (0x44 as u8) { return 4 }
+    return 0
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend.compile(&amir, &symbols, &type_info).unwrap();
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_ptr_write_u8").unwrap();
+        f()
+    };
+    assert_eq!(observed, 0);
+}

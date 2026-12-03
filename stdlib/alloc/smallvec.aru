@@ -49,6 +49,8 @@ extern "C" {
     func ar_rt_alloc_aligned(size: usize, align: usize): ptr[u8]
     /// Matching deallocator for `ar_rt_alloc_aligned`.
     func ar_rt_free_aligned(p: ptr[u8], size: usize, align: usize): void
+    /// Resizing allocator for buffers allocated by `ar_rt_alloc_aligned`.
+    func ar_rt_realloc_aligned(p: ptr[u8], oldSize: usize, newSize: usize, align: usize): ptr[u8]
 }
 
 func smallVecAllocAlign<T>(): usize {
@@ -174,21 +176,14 @@ func SmallVec4.growHeap<T>(self: mut ref SmallVec4<T>): void {
     }
     unsafe {
         let align = smallVecAllocAlign<T>()
-        let raw = ar_rt_alloc_aligned(new_cap * elem_size, align)
+        let old_bytes = self.capacity * elem_size
+        let new_bytes = new_cap * elem_size
+        let raw = ar_rt_realloc_aligned(self.data as ptr[u8], old_bytes, new_bytes, align)
         let nullp: ptr[u8] = nil
         if raw == nullp {
             allocationFailure()
         }
-        let new_ptr = raw as ptr[Option<T>]
-        let mut idx: usize = 0 as usize
-        while idx < self.len {
-            let src = mem.ptrOffset<Option<T>>(self.data, idx as isize)
-            let dst = mem.ptrOffset<Option<T>>(new_ptr, idx as isize)
-            mem.ptrWrite<Option<T>>(dst, mem.ptrRead<Option<T>>(src))
-            idx = idx + (1 as usize)
-        }
-        ar_rt_free_aligned(self.data as ptr[u8], self.capacity * elem_size, align)
-        self.data = new_ptr
+        self.data = raw as ptr[Option<T>]
     }
     self.capacity = new_cap
 }

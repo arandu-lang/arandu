@@ -2,26 +2,26 @@
 //!
 //! ## Overview
 //!
-//! `HashMap<K, V>` stores key-value entries in a flat bucket array indexed by an open-addressing control table (`ctrl`) probed 16 bytes at a time via SIMD (`std.core.simd.U8x16`). Hashes are derived through `std.core.hash`.
+//! `HashMap<K, V>` stores key-value entries in a flat slot buffer indexed by an open-addressing control table (`ctrl`) probed 16 bytes at a time via SIMD (`std.core.simd.U8x16`). Hashes are derived through `std.core.hash`.
 //!
 //! ## Complexity
-//! Lookup, insertion, and removal compare 16 metadata control tags (`h2`) per group in O(1) expected time. Resizing visits existing entries and allocates a larger bucket and control array.
+//! Lookup, insertion, and removal compare 16 metadata control tags (`h2`) per group in O(1) expected time. Resizing visits existing entries and allocates a larger slot and control buffer.
 //!
 //! ## Safety
-//! Keys must produce equal hashes whenever `Hash.eq` considers them equal. Bucket transfers use `Vec.takeSome` and `Vec.set` so owned values are not shallow-copied.
+//! Keys must produce equal hashes whenever `Hash.eq` considers them equal. Storage transfers move slots directly via pointer reads/writes driven by `ctrl` metadata so occupied values are destroyed once and empty/deleted slots are never double-dropped.
 //! Mutating a key in storage can make it unreachable by lookup.
 //!
 //! ## Allocations
-//! `new` starts without buckets; insertion or `withCapacity` obtains storage.
+//! `new` starts without heap storage; insertion or `withCapacity` obtains aligned slot and control buffers.
 //!
 //! ## Platform
 //! `native` · `wasm32`
 
 module std.alloc.hash_map
 
-import std.alloc.vec as vec
 import std.core.hash as hash
 import std.core.marker as marker
+import std.core.mem as mem
 import std.core.intrinsics as intrinsics
 import std.core.option as option
 import std.core.simd as simd
@@ -30,6 +30,13 @@ const MAX_BUCKETS = 1073741824 as usize
 const CTRL_EMPTY: u8 = 0x80 as u8
 const CTRL_DELETED: u8 = 0xFE as u8
 const GROUP_WIDTH: usize = 16 as usize
+
+extern "C" {
+    /// Allocator for aligned bucket and control buffers.
+    func ar_rt_alloc_aligned(size: usize, align: usize): ptr[u8]
+    /// Matching deallocator for `ar_rt_alloc_aligned`.
+    func ar_rt_free_aligned(p: ptr[u8], size: usize, align: usize): void
+}
 
 @Cold
 func capacityFailure(): void {
@@ -46,17 +53,27 @@ public struct Entry<K, V> {
     value: V
 }
 
+struct Slot<K, V> {
+    key: K
+    value: V
+}
+
 /// Fast flat hash table using SwissTable 16-slot SIMD control-byte probing.
 ///
 /// # Design
-/// - 1-byte metadata (`ctrl`) per bucket plus a 16-byte mirror tail for wrapless unaligned SIMD group loads.
+/// - 1-byte metadata (`ctrl`) per slot plus a 16-byte mirror tail for wrapless unaligned SIMD group loads.
 /// - Top 7 bits of the 64-bit hash serve as `h2` (`0x00..=0x7F`); empty (`0x80`) and deleted (`0xFE`) carry bit 7 (`0x80`).
+/// - Slot storage omits per-bucket `Option` tags and cached hashes; occupancy comes strictly from `ctrl`.
 /// - Load factor threshold is 75% with power-of-two growth starting at 8 buckets; tombstone accumulation cleans in place.
+@UnsafeSend
+@UnsafeSync
 public struct HashMap<K: hash.Hash, V> {
-    /// Owned bucket array (`Option<Entry<K, V>>`).
-    buckets: vec.Vec<Option<Entry<K, V>>>
-    /// Control bytes (`cap + 16` when `cap >= 8`, empty otherwise).
-    ctrl: vec.Vec<u8>
+    /// Owned slot buffer (`cap` elements, occupied iff `ctrl[i]` has bit 7 clear).
+    slots: ptr[Slot<K, V>]
+    /// Control bytes (`cap + 16` when `cap >= 8`, nil otherwise).
+    ctrl: ptr[u8]
+    /// Number of allocated slots (`0` or a power of two `>= 8`).
+    cap: usize
     /// Number of active entries.
     len: usize
     /// Number of deleted tombstone slots in `ctrl`.
@@ -79,40 +96,103 @@ func h2(h: u64): u8 {
     return ((h >> (57 as u64)) as u8) & (0x7F as u8)
 }
 
-func loadCtrlGroup(ctrl: ref vec.Vec<u8>, pos: usize): simd.U8x16 {
-    let ctrlSlice = ctrl.asSlice()
+func isOccupied(tag: u8): bool {
+    return (tag & (0x80 as u8)) == (0 as u8)
+}
+
+func slotAlign<K, V>(): usize {
+    let a = mem.alignOf<Slot<K, V>>()
+    if a < (16 as usize) {
+        return 16 as usize
+    }
+    return a
+}
+
+func slotAllocBytes<K, V>(cap: usize): usize {
+    let total = mem.sizeOf<Slot<K, V>>() * cap
+    if total == (0 as usize) {
+        return 1 as usize
+    }
+    return total
+}
+
+func loadCtrlGroup<K: hash.Hash, V>(self: ref HashMap<K, V>, pos: usize): simd.U8x16 {
     return unsafe {
-        simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(ctrlSlice, pos, GROUP_WIDTH))
+        let ptrPos = mem.ptrOffset<u8>(self.ctrl, pos as isize)
+        let view = intrinsics.sliceFromRaw<HashMap<K, V>, u8>(self, ptrPos, GROUP_WIDTH)
+        simd.simdU8x16LoadUnaligned(view)
     }
 }
 
-func setCtrl(ctrl: mut ref vec.Vec<u8>, cap: usize, idx: usize, tag: u8): void {
-    ctrl.set(idx, tag);
-    if cap == (8 as usize) {
-        ctrl.set(idx + (8 as usize), tag);
-    } else if idx < GROUP_WIDTH {
-        ctrl.set(cap + idx, tag);
+func setCtrl(ctrl: ptr[u8], cap: usize, idx: usize, tag: u8): void {
+    unsafe {
+        mem.ptrWrite<u8>(mem.ptrOffset<u8>(ctrl, idx as isize), tag)
+        if cap == (8 as usize) {
+            mem.ptrWrite<u8>(mem.ptrOffset<u8>(ctrl, (idx + (8 as usize)) as isize), tag)
+        } else if idx < GROUP_WIDTH {
+            mem.ptrWrite<u8>(mem.ptrOffset<u8>(ctrl, (cap + idx) as isize), tag)
+        }
     }
 }
 
-func initStorage<K, V>(cap: usize, outBuckets: mut ref vec.Vec<Option<Entry<K, V>>>, outCtrl: mut ref vec.Vec<u8>): void {
-    let mut i: usize = 0 as usize
-    while i < cap {
-        outBuckets.push(Option.None)
-        i = i + (1 as usize)
+func slotRef<K: hash.Hash, V>(self: ref HashMap<K, V>, idx: usize): ref Slot<K, V> {
+    let view = unsafe {
+        let p = mem.ptrOffset<Slot<K, V>>(self.slots, idx as isize)
+        intrinsics.sliceFromRaw<HashMap<K, V>, Slot<K, V>>(self, p, 1 as usize)
     }
-    let ctrlLen = cap + GROUP_WIDTH
-    let mut c: usize = 0 as usize
-    while c < ctrlLen {
-        outCtrl.push(CTRL_EMPTY)
-        c = c + (1 as usize)
+    return ref view[0 as usize]
+}
+
+func slotMut<K: hash.Hash, V>(self: mut ref HashMap<K, V>, idx: usize): mut ref Slot<K, V> {
+    let mut view = unsafe {
+        let p = mem.ptrOffset<Slot<K, V>>(self.slots, idx as isize)
+        intrinsics.mutSliceFromRaw<HashMap<K, V>, Slot<K, V>>(self, p, 1 as usize)
+    }
+    return mut ref view[0 as usize]
+}
+
+func allocStorage<K: hash.Hash, V>(self: mut ref HashMap<K, V>, cap: usize): void {
+    let maxBytes = mem.maxAllocBytes()
+    let elemSize = mem.sizeOf<Slot<K, V>>()
+    if elemSize > (0 as usize) && cap > maxBytes / elemSize {
+        capacityFailure()
+    }
+    if cap > maxBytes - GROUP_WIDTH {
+        capacityFailure()
+    }
+    let slotsBytes = slotAllocBytes<K, V>(cap)
+    let align = slotAlign<K, V>()
+    let ctrlBytes = cap + GROUP_WIDTH
+    unsafe {
+        let nullp: ptr[u8] = nil
+        let rawSlots = ar_rt_alloc_aligned(slotsBytes, align)
+        if rawSlots == nullp {
+            capacityFailure()
+        }
+        let rawCtrl = ar_rt_alloc_aligned(ctrlBytes, 16 as usize)
+        if rawCtrl == nullp {
+            ar_rt_free_aligned(rawSlots, slotsBytes, align)
+            capacityFailure()
+        }
+        let mut c: usize = 0 as usize
+        while c < ctrlBytes {
+            mem.ptrWrite<u8>(mem.ptrOffset<u8>(rawCtrl, c as isize), CTRL_EMPTY)
+            c = c + (1 as usize)
+        }
+        self.slots = rawSlots as ptr[Slot<K, V>]
+        self.ctrl = rawCtrl
+        self.cap = cap
+        self.len = 0 as usize
+        self.tombstones = 0 as usize
+        self.mask = cap - (1 as usize)
     }
 }
 
 func new<K: hash.Hash, V>(): HashMap<K, V> {
     return HashMap<K, V> {
-        buckets: vec.Vec<Option<Entry<K, V>>>.new(),
-        ctrl: vec.Vec<u8>.new(),
+        slots: nil,
+        ctrl: nil,
+        cap: 0 as usize,
         len: 0 as usize,
         tombstones: 0 as usize,
         mask: 0 as usize,
@@ -138,16 +218,9 @@ func withCapacity<K: hash.Hash, V>(minCap: usize): HashMap<K, V> {
         }
         cap = cap * (2 as usize)
     }
-    let mut buckets = vec.Vec<Option<Entry<K, V>>>.withCapacity(cap)
-    let mut ctrl = vec.Vec<u8>.withCapacity(cap + GROUP_WIDTH)
-    initStorage<K, V>(cap, mut ref buckets, mut ref ctrl)
-    return HashMap<K, V> {
-        buckets: buckets,
-        ctrl: ctrl,
-        len: 0 as usize,
-        tombstones: 0 as usize,
-        mask: cap - (1 as usize),
-    }
+    let mut map = new<K, V>()
+    allocStorage<K, V>(mut ref map, cap)
+    return map
 }
 
 /// Creates an empty map with at least `minCap` buckets allocated.
@@ -181,7 +254,7 @@ public func HashMap.isEmpty<K: hash.Hash, V>(self: ref HashMap<K, V>): bool {
 }
 
 func capacity<K: hash.Hash, V>(self: ref HashMap<K, V>): usize {
-    return self.buckets.len()
+    return self.cap
 }
 
 /// Returns the current number of buckets, including empty buckets.
@@ -189,21 +262,30 @@ func capacity<K: hash.Hash, V>(self: ref HashMap<K, V>): usize {
 /// The map can store fewer entries than this before its 75% growth threshold
 /// triggers a resize. A map from `HashMap.new()` reports zero until first insertion.
 public func HashMap.capacity<K: hash.Hash, V>(self: ref HashMap<K, V>): usize {
-    return capacity(self)
+    return self.cap
 }
 
 func clear<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
-    let cap = self.buckets.len()
-    let mut i: usize = 0 as usize
-    while i < cap {
-        self.buckets.set(i, Option.None);
-        i = i + (1 as usize)
+    let cap = self.cap
+    if cap == (0 as usize) {
+        return
     }
-    let ctrlLen = self.ctrl.len()
-    let mut c: usize = 0 as usize
-    while c < ctrlLen {
-        self.ctrl.set(c, CTRL_EMPTY);
-        c = c + (1 as usize)
+    let mut i: usize = 0 as usize
+    unsafe {
+        while i < cap {
+            let tag = mem.ptrRead<u8>(mem.ptrOffset<u8>(self.ctrl, i as isize))
+            if isOccupied(tag) {
+                mem.dropInPlace<Slot<K, V>>(mem.ptrOffset<Slot<K, V>>(self.slots, i as isize))
+            }
+            mem.ptrWrite<u8>(mem.ptrOffset<u8>(self.ctrl, i as isize), CTRL_EMPTY)
+            i = i + (1 as usize)
+        }
+        let ctrlLen = cap + GROUP_WIDTH
+        let mut c = cap
+        while c < ctrlLen {
+            mem.ptrWrite<u8>(mem.ptrOffset<u8>(self.ctrl, c as isize), CTRL_EMPTY)
+            c = c + (1 as usize)
+        }
     }
     self.len = 0 as usize
     self.tombstones = 0 as usize
@@ -217,20 +299,34 @@ public func HashMap.clear<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
     clear(self)
 }
 
-/// Releases the entries owned by the map; backing buffers are dropped
-/// automatically by field-drop elaboration.
+func destroyHashMap<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
+    if self.cap > (0 as usize) {
+        clear(self)
+        let slotsBytes = slotAllocBytes<K, V>(self.cap)
+        let align = slotAlign<K, V>()
+        let ctrlBytes = self.cap + GROUP_WIDTH
+        unsafe {
+            ar_rt_free_aligned(self.slots as ptr[u8], slotsBytes, align)
+            ar_rt_free_aligned(self.ctrl, ctrlBytes, 16 as usize)
+        }
+        self.slots = nil
+        self.ctrl = nil
+        self.cap = 0 as usize
+        self.mask = 0 as usize
+    }
+}
+
+/// Releases the entries owned by the map and its aligned backing buffers.
 @Destructor
 func HashMap.destroy<K: hash.Hash, V>(self: own HashMap<K, V>): void {
-    clear(self)
+    destroyHashMap(self)
 }
 
 func findIndex<K: hash.Hash, V>(self: ref HashMap<K, V>, key: ref K, h: u64): Option<usize> {
-    let cap = self.buckets.len()
+    let cap = self.cap
     if cap == (0 as usize) {
         return Option.None
     }
-    let ctrlSlice = self.ctrl.asSlice()
-    let bucketSlice = self.buckets.asSlice()
     let groupMask: u32 = if cap == (8 as usize) { 0xFF as u32 } else { 0xFFFF as u32 }
     let tag = h2(h)
     let h2Vec = simd.U8x16.splat(tag)
@@ -239,20 +335,14 @@ func findIndex<K: hash.Hash, V>(self: ref HashMap<K, V>, key: ref K, h: u64): Op
     let mut stride: usize = 0 as usize
     let mut steps: usize = 0 as usize
     while steps < cap {
-        let group = unsafe {
-            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(ctrlSlice, pos, GROUP_WIDTH))
-        }
+        let group = loadCtrlGroup(self, pos)
         let mut matchMask = group.eq(h2Vec).bitmask() & groupMask
         while matchMask != (0 as u32) {
             let bit = intrinsics.bitTrailingZeros32(matchMask) as usize
             let idx = (pos + bit) & self.mask
-            match bucketSlice[idx].asRef() {
-                Some(entry) => {
-                    if entry.hash == h && entry.key.eq(key) {
-                        return Option.Some(idx)
-                    }
-                }
-                None => {}
+            let slot = slotRef(self, idx)
+            if slot.key.eq(key) {
+                return Option.Some(idx)
             }
             matchMask = matchMask & (matchMask - (1 as u32))
         }
@@ -267,24 +357,26 @@ func findIndex<K: hash.Hash, V>(self: ref HashMap<K, V>, key: ref K, h: u64): Op
 }
 
 func insertFreshEntry<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: K, val: V, h: u64): void {
-    let cap = self.buckets.len()
+    let cap = self.cap
     let groupMask: u32 = if cap == (8 as usize) { 0xFF as u32 } else { 0xFFFF as u32 }
     let emptyVec = simd.U8x16.splat(CTRL_EMPTY)
     let mut pos = (h as usize) & self.mask
     let mut stride: usize = 0 as usize
     let mut steps: usize = 0 as usize
     while steps < cap {
-        let group = loadCtrlGroup(ref self.ctrl, pos)
+        let group = loadCtrlGroup(self, pos)
         let emptyMask = group.eq(emptyVec).bitmask() & groupMask
         if emptyMask != (0 as u32) {
             let bit = intrinsics.bitTrailingZeros32(emptyMask) as usize
             let idx = (pos + bit) & self.mask
-            setCtrl(mut ref self.ctrl, cap, idx, h2(h))
-            self.buckets.set(idx, Option.Some(Entry<K, V> {
-                hash: h,
-                key: key,
-                value: val,
-            }));
+            setCtrl(self.ctrl, cap, idx, h2(h))
+            unsafe {
+                let dst = mem.ptrOffset<Slot<K, V>>(self.slots, idx as isize)
+                mem.ptrWrite<Slot<K, V>>(dst, Slot<K, V> {
+                    key: key,
+                    value: val,
+                })
+            }
             self.len = self.len + (1 as usize)
             return
         }
@@ -297,34 +389,38 @@ func insertFreshEntry<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: K, val:
 
 @Cold
 func rebuildTable<K: hash.Hash, V>(self: mut ref HashMap<K, V>, targetCap: usize): void {
-    let oldCap = self.buckets.len()
-    let mut newBuckets = vec.Vec<Option<Entry<K, V>>>.withCapacity(targetCap)
-    let mut newCtrl = vec.Vec<u8>.withCapacity(targetCap + GROUP_WIDTH)
-    initStorage<K, V>(targetCap, mut ref newBuckets, mut ref newCtrl)
+    let oldCap = self.cap
+    let oldSlots = self.slots
+    let oldCtrl = self.ctrl
 
-    let mut oldBuckets = self.buckets
-    self.buckets = newBuckets
-    self.ctrl = newCtrl
-    self.mask = targetCap - (1 as usize)
-    self.len = 0 as usize
-    self.tombstones = 0 as usize
+    allocStorage<K, V>(self, targetCap)
 
     let mut j: usize = 0 as usize
     while j < oldCap {
-        match oldBuckets.takeSome(j) {
-            Some(entry) => {
-                insertFreshEntry(self, entry.key, entry.value, entry.hash)
-            }
-            _ => {}
+        let tag = unsafe { mem.ptrRead<u8>(mem.ptrOffset<u8>(oldCtrl, j as isize)) }
+        if isOccupied(tag) {
+            let moved = unsafe { mem.ptrRead<Slot<K, V>>(mem.ptrOffset<Slot<K, V>>(oldSlots, j as isize)) }
+            let h = hashKey(ref moved.key)
+            insertFreshEntry(self, moved.key, moved.value, h)
         }
         j = j + (1 as usize)
+    }
+
+    if oldCap > (0 as usize) {
+        let oldSlotsBytes = slotAllocBytes<K, V>(oldCap)
+        let align = slotAlign<K, V>()
+        let oldCtrlBytes = oldCap + GROUP_WIDTH
+        unsafe {
+            ar_rt_free_aligned(oldSlots as ptr[u8], oldSlotsBytes, align)
+            ar_rt_free_aligned(oldCtrl, oldCtrlBytes, 16 as usize)
+        }
     }
 }
 
 /// Doubles the bucket array and reinserts all existing entries.
 @Cold
 func resize<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
-    let oldCap = self.buckets.len()
+    let oldCap = self.cap
     let mut newCap: usize = 8 as usize
     if oldCap > (0 as usize) {
         if oldCap >= MAX_BUCKETS {
@@ -338,7 +434,7 @@ func resize<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
 /// Rehashes at the current capacity when deleted tombstones crowd empty slots.
 @Cold
 func rehashInPlace<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
-    let cap = self.buckets.len()
+    let cap = self.cap
     if cap == (0 as usize) {
         resize(self)
         return
@@ -348,13 +444,13 @@ func rehashInPlace<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
 
 /// Inserts a pair using the supplied precomputed hash and SwissTable SIMD probing.
 func insertEntry<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: K, val: V, h: u64): Option<V> {
-    let cap = self.buckets.len()
+    let cap = self.cap
     if cap == (0 as usize) || self.len >= cap - cap / (4 as usize) {
         resize(self)
     } else if self.tombstones > (0 as usize) && self.len + self.tombstones >= cap - cap / (8 as usize) {
         rehashInPlace(self)
     }
-    let currentCap = self.buckets.len()
+    let currentCap = self.cap
     let groupMask: u32 = if currentCap == (8 as usize) { 0xFF as u32 } else { 0xFFFF as u32 }
     let tag = h2(h)
     let h2Vec = simd.U8x16.splat(tag)
@@ -366,37 +462,16 @@ func insertEntry<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: K, val: V, h
     let mut firstAvailIdx: usize = 0 as usize
 
     while steps < currentCap {
-        let group = loadCtrlGroup(ref self.ctrl, pos)
+        let group = loadCtrlGroup(self, pos)
         let mut matchMask = group.eq(h2Vec).bitmask() & groupMask
         while matchMask != (0 as u32) {
             let bit = intrinsics.bitTrailingZeros32(matchMask) as usize
             let idx = (pos + bit) & self.mask
-            let mut same_key = false
-            match self.buckets.get(idx) {
-                Some(slot) => {
-                    match slot.asRef() {
-                        Some(entry) => {
-                            same_key = entry.hash == h && entry.key.eq(ref key)
-                        }
-                        None => {}
-                    }
-                }
-                None => {}
-            }
-            if same_key {
-                let old = self.buckets.takeSome(idx)
-                match old {
-                    Some(previous) => {
-                        let old_value = previous.value
-                        self.buckets.set(idx, Option.Some(Entry<K, V> {
-                            hash: h,
-                            key: key,
-                            value: val,
-                        }));
-                        return Option.Some(old_value)
-                    }
-                    _ => { capacityFailure() }
-                }
+            let existing = slotRef(self, idx)
+            if existing.key.eq(ref key) {
+                let mutSlot = slotMut(self, idx)
+                let old_value = mem.replace<V>(mut ref mutSlot.value, val)
+                return Option.Some(old_value)
             }
             matchMask = matchMask & (matchMask - (1 as u32))
         }
@@ -419,15 +494,18 @@ func insertEntry<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: K, val: V, h
 
     if hasFirstAvail {
         let target = firstAvailIdx
-        if self.ctrl.asSlice()[target] == CTRL_DELETED {
+        let prevTag = unsafe { mem.ptrRead<u8>(mem.ptrOffset<u8>(self.ctrl, target as isize)) }
+        if prevTag == CTRL_DELETED {
             self.tombstones = self.tombstones - (1 as usize)
         }
-        setCtrl(mut ref self.ctrl, currentCap, target, tag)
-        self.buckets.set(target, Option.Some(Entry<K, V> {
-            hash: h,
-            key: key,
-            value: val,
-        }));
+        setCtrl(self.ctrl, currentCap, target, tag)
+        unsafe {
+            let dst = mem.ptrOffset<Slot<K, V>>(self.slots, target as isize)
+            mem.ptrWrite<Slot<K, V>>(dst, Slot<K, V> {
+                key: key,
+                value: val,
+            })
+        }
         self.len = self.len + (1 as usize)
         return Option.None
     }
@@ -470,11 +548,8 @@ public func HashMap.contains<K: hash.Hash, V>(self: ref HashMap<K, V>, key: ref 
 func get<K: hash.Hash + marker.Copy, V: marker.Copy>(self: ref HashMap<K, V>, key: ref K): Option<V> {
     match findIndex(self, key, hashKey<K>(key)) {
         Some(idx) => {
-            let bucketSlice = self.buckets.asSlice()
-            match bucketSlice[idx].asRef() {
-                Some(entry) => { return Option.Some(entry.value) }
-                None => { return Option.None }
-            }
+            let slot = slotRef(self, idx)
+            return Option.Some(slot.value)
         }
         None => { return Option.None }
     }
@@ -503,13 +578,8 @@ public func HashMap.getOrDefault<K: hash.Hash + marker.Copy, V: marker.Copy>(sel
 func getRef<K: hash.Hash, V>(self: ref HashMap<K, V>, key: ref K): Option<ref V> {
     match findIndex(self, key, hashKey<K>(key)) {
         Some(idx) => {
-            match self.buckets.get(idx) {
-                Some(slot) => match slot.asRef() {
-                    Some(entry) => { return Option.Some(ref entry.value) }
-                    None => { return Option.None }
-                }
-                None => { return Option.None }
-            }
+            let slot = slotRef(self, idx)
+            return Option.Some(ref slot.value)
         }
         None => { return Option.None }
     }
@@ -527,13 +597,8 @@ public func HashMap.getRef<K: hash.Hash, V>(self: ref HashMap<K, V>, key: ref K)
 func getMut<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: ref K): Option<mut ref V> {
     match findIndex(self, key, hashKey<K>(key)) {
         Some(idx) => {
-            match self.buckets.getMut(idx) {
-                Some(slot) => match slot.asMut() {
-                    Some(entry) => { return Option.Some(mut ref entry.value) }
-                    None => { return Option.None }
-                }
-                None => { return Option.None }
-            }
+            let slot = slotMut(self, idx)
+            return Option.Some(mut ref slot.value)
         }
         None => { return Option.None }
     }
@@ -545,24 +610,24 @@ public func HashMap.getMut<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: re
 }
 
 func eraseMetaAt<K: hash.Hash, V>(self: mut ref HashMap<K, V>, idx: usize): void {
-    let cap = self.buckets.len()
+    let cap = self.cap
     let emptyVec = simd.U8x16.splat(CTRL_EMPTY)
     let rightPos = (idx + (1 as usize)) & self.mask
-    let rightGroup = loadCtrlGroup(ref self.ctrl, rightPos)
+    let rightGroup = loadCtrlGroup(self, rightPos)
     if cap == (8 as usize) {
         if (rightGroup.eq(emptyVec).bitmask() & (0x7F as u32)) != (0 as u32) {
-            setCtrl(mut ref self.ctrl, cap, idx, CTRL_EMPTY)
+            setCtrl(self.ctrl, cap, idx, CTRL_EMPTY)
         } else {
-            setCtrl(mut ref self.ctrl, cap, idx, CTRL_DELETED)
+            setCtrl(self.ctrl, cap, idx, CTRL_DELETED)
             self.tombstones = self.tombstones + (1 as usize)
         }
         return
     }
     let leftPos = (idx + cap - (15 as usize)) & self.mask
-    let leftGroup = loadCtrlGroup(ref self.ctrl, leftPos)
+    let leftGroup = loadCtrlGroup(self, leftPos)
     let leftMask = leftGroup.eq(emptyVec).bitmask() & (0x7FFF as u32)
     if leftMask == (0 as u32) {
-        setCtrl(mut ref self.ctrl, cap, idx, CTRL_DELETED)
+        setCtrl(self.ctrl, cap, idx, CTRL_DELETED)
         self.tombstones = self.tombstones + (1 as usize)
         return
     }
@@ -574,9 +639,9 @@ func eraseMetaAt<K: hash.Hash, V>(self: mut ref HashMap<K, V>, idx: usize): void
         intrinsics.bitTrailingZeros32(rightMask)
     }
     if leftEmpty + rightEmpty < (15 as u32) {
-        setCtrl(mut ref self.ctrl, cap, idx, CTRL_EMPTY)
+        setCtrl(self.ctrl, cap, idx, CTRL_EMPTY)
     } else {
-        setCtrl(mut ref self.ctrl, cap, idx, CTRL_DELETED)
+        setCtrl(self.ctrl, cap, idx, CTRL_DELETED)
         self.tombstones = self.tombstones + (1 as usize)
     }
 }
@@ -585,15 +650,10 @@ func remove<K: hash.Hash, V>(self: mut ref HashMap<K, V>, key: ref K): Option<V>
     let h = hashKey<K>(key)
     match findIndex(self, key, h) {
         Some(idx) => {
-            let removed = self.buckets.takeSome(idx)
-            let mut removed_value: Option<V> = Option.None
-            match removed {
-                Some(entry) => { removed_value = Option.Some(entry.value) }
-                None => { capacityFailure() }
-            }
+            let removed = unsafe { mem.ptrRead<Slot<K, V>>(mem.ptrOffset<Slot<K, V>>(self.slots, idx as isize)) }
             eraseMetaAt(self, idx)
             self.len = self.len - (1 as usize)
-            return removed_value
+            return Option.Some(removed.value)
         }
         None => { return Option.None }
     }

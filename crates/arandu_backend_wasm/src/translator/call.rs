@@ -58,6 +58,95 @@ impl<'a> FuncTranslator<'a> {
                     }
                     return;
                 }
+                if sym_def.name == "ar_rt_realloc_aligned" {
+                    if let (Some(ptr_arg), Some(old_arg), Some(new_arg), Some(align_arg)) =
+                        (args.first(), args.get(1), args.get(2), args.get(3))
+                    {
+                        let usize_ty = self.interner.intern(ArType::Primitive(Primitive::USize));
+                        self.emit_operand(ptr_arg, usize_ty);
+                        self.code.push(Instruction::LocalSet(self.scratch));
+                        self.emit_operand(old_arg, usize_ty);
+                        self.code.push(Instruction::LocalSet(self.scratch_b));
+                        self.emit_operand(new_arg, usize_ty);
+                        self.code.push(Instruction::LocalSet(self.scratch_c));
+                        self.emit_operand(align_arg, usize_ty);
+                        self.code.push(Instruction::LocalSet(self.scratch_d));
+
+                        // Reject zero, non-power-of-two, or > CELL_ALIGNMENT requests.
+                        self.code.push(Instruction::LocalGet(self.scratch_d));
+                        self.code.push(Instruction::I32Eqz);
+                        self.code.push(Instruction::LocalGet(self.scratch_d));
+                        self.code
+                            .push(Instruction::I32Const(crate::memory::CELL_ALIGNMENT));
+                        self.code.push(Instruction::I32GtU);
+                        self.code.push(Instruction::I32Or);
+                        self.code.push(Instruction::LocalGet(self.scratch_d));
+                        self.code.push(Instruction::LocalGet(self.scratch_d));
+                        self.code.push(Instruction::I32Const(1));
+                        self.code.push(Instruction::I32Sub);
+                        self.code.push(Instruction::I32And);
+                        self.code.push(Instruction::I32Or);
+                        self.code.push(Instruction::If(BlockType::Result(
+                            wasm_encoder::ValType::I32,
+                        )));
+                        self.code.push(Instruction::I32Const(0));
+                        self.code.push(Instruction::Else);
+                        self.code.push(Instruction::LocalGet(self.scratch_c));
+                        self.code.push(Instruction::I32Eqz);
+                        self.code.push(Instruction::If(BlockType::Result(
+                            wasm_encoder::ValType::I32,
+                        )));
+                        self.code.push(Instruction::LocalGet(self.scratch));
+                        self.code.push(Instruction::Call(self.free_func_idx));
+                        self.code.push(Instruction::I32Const(0));
+                        self.code.push(Instruction::Else);
+                        // Reuse scratch_d to hold new_ptr after alignment check.
+                        self.code.push(Instruction::LocalGet(self.scratch_c));
+                        self.code.push(Instruction::Call(self.alloc_func_idx));
+                        self.code.push(Instruction::LocalSet(self.scratch_d));
+                        self.code.push(Instruction::LocalGet(self.scratch_d));
+                        self.code.push(Instruction::If(BlockType::Empty));
+                        self.code.push(Instruction::LocalGet(self.scratch));
+                        self.code.push(Instruction::I32Const(0));
+                        self.code.push(Instruction::I32Ne);
+                        self.code.push(Instruction::LocalGet(self.scratch_b));
+                        self.code.push(Instruction::I32Const(0));
+                        self.code.push(Instruction::I32GtU);
+                        self.code.push(Instruction::I32And);
+                        self.code.push(Instruction::If(BlockType::Empty));
+                        self.code.push(Instruction::LocalGet(self.scratch_d));
+                        self.code.push(Instruction::LocalGet(self.scratch));
+                        // copy_len = min(old_size, new_size)
+                        self.code.push(Instruction::LocalGet(self.scratch_b));
+                        self.code.push(Instruction::LocalGet(self.scratch_c));
+                        self.code.push(Instruction::I32LtU);
+                        self.code.push(Instruction::If(BlockType::Result(
+                            wasm_encoder::ValType::I32,
+                        )));
+                        self.code.push(Instruction::LocalGet(self.scratch_b));
+                        self.code.push(Instruction::Else);
+                        self.code.push(Instruction::LocalGet(self.scratch_c));
+                        self.code.push(Instruction::End);
+                        self.code.push(Instruction::MemoryCopy {
+                            src_mem: 0,
+                            dst_mem: 0,
+                        });
+                        self.code.push(Instruction::LocalGet(self.scratch));
+                        self.code.push(Instruction::Call(self.free_func_idx));
+                        self.code.push(Instruction::End);
+                        self.code.push(Instruction::End);
+                        self.code.push(Instruction::LocalGet(self.scratch_d));
+                        self.code.push(Instruction::End);
+                        self.code.push(Instruction::End);
+                        if let Some(temp) = lhs {
+                            let local = self.temp_local.get(&temp).copied().unwrap_or(0);
+                            self.code.push(Instruction::LocalSet(local));
+                        } else {
+                            self.code.push(Instruction::Drop);
+                        }
+                    }
+                    return;
+                }
                 if let Some(kind) =
                     IntrinsicKind::from_declared_name(&sym_def.name, sym_def.lang_item)
                     && self.emit_intrinsic_call(
@@ -553,7 +642,15 @@ impl<'a> FuncTranslator<'a> {
             IntrinsicKind::PtrWrite => {
                 if args.len() >= 2 {
                     let int_ty = self.interner.intern(ArType::Primitive(Primitive::Int));
-                    let val_ty = self.operand_arity_ty(&args[1]);
+                    let base_ty = self.operand_arity_ty(&args[0]);
+                    let val_ty = self
+                        .strip_ref(base_ty)
+                        .unwrap_or_else(|| self.operand_arity_ty(&args[1]));
+                    if matches!(self.interner.resolve(val_ty), ArType::Void | ArType::Never)
+                        || self.layout_of_id(val_ty).size == 0
+                    {
+                        return true;
+                    }
                     self.emit_operand(&args[0], int_ty);
                     if self.is_owned_aggregate(val_ty) {
                         let size = self.layout_of_id(val_ty).size as i32;

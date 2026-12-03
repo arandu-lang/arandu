@@ -198,7 +198,13 @@ pub(super) fn emit_llvm_artifact(
     }
 
     let mut compile = std::process::Command::new("clang");
-    compile.args(["-c", "-O3"]);
+    compile.args([
+        "-c",
+        "-O3",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-Wno-override-module",
+    ]);
     compile.arg(&temp_ll).arg("-o").arg(&temp_obj);
     let compile_status = compile.status().map_err(|error| {
         let _ = fs::remove_file(&temp_ll);
@@ -251,6 +257,10 @@ pub(super) fn emit_llvm_artifact(
                 let runtime = linker::runtime_library()?;
                 command.arg(runtime);
                 command.args(linker::host_runtime_link_args());
+                #[cfg(target_os = "linux")]
+                command.arg("-Wl,--gc-sections");
+                #[cfg(target_os = "macos")]
+                command.arg("-Wl,-dead_strip");
                 command.arg("-o").arg(output);
                 let status = command.status().map_err(|error| {
                     CliFailure::operational(

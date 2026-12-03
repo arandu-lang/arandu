@@ -235,6 +235,39 @@ pub unsafe extern "C" fn ar_rt_free_aligned(pointer: *mut u8, size: usize, align
     }
 }
 
+/// Resize a buffer returned by [`ar_rt_alloc_aligned`], preserving `min(old_size, new_size)` bytes.
+/// Returns null on invalid layouts or allocation failure without freeing `pointer` (unless `new_size == 0`).
+///
+/// # Safety
+/// When non-null, `pointer` must come from [`ar_rt_alloc_aligned`] / `ar_rt_realloc_aligned`
+/// with `old_size` and `align`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ar_rt_realloc_aligned(
+    pointer: *mut u8,
+    old_size: usize,
+    new_size: usize,
+    align: usize,
+) -> *mut u8 {
+    if align == 0 || !align.is_power_of_two() {
+        return std::ptr::null_mut();
+    }
+    if new_size == 0 {
+        unsafe { ar_rt_free_aligned(pointer, old_size, align) };
+        return std::ptr::null_mut();
+    }
+    if pointer.is_null() || old_size == 0 {
+        return unsafe { ar_rt_alloc_aligned(new_size, align) };
+    }
+    let Ok(old_layout) = std::alloc::Layout::from_size_align(old_size, align) else {
+        return std::ptr::null_mut();
+    };
+    if std::alloc::Layout::from_size_align(new_size, align).is_err() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `pointer`, `old_layout`, and `new_size` satisfy `std::alloc::realloc` preconditions.
+    unsafe { std::alloc::realloc(pointer, old_layout, new_size) }
+}
+
 // Compiler-created blobs include native vectors even on targets whose C malloc
 // promises only pointer alignment. Keep the raw allocation pair self-describing
 // so every result is 16-aligned without depending on a host ABI assumption.
@@ -316,21 +349,18 @@ pub unsafe extern "C" fn ar_vec_realloc(p: *mut u8, old_size: usize, new_size: u
         unsafe { ar_vec_buf_free(p, old_size) };
         return std::ptr::null_mut();
     }
-    let new_ptr = unsafe { ar_vec_malloc(new_size) };
-    if new_ptr.is_null() {
+    if p.is_null() || old_size == 0 {
+        return unsafe { ar_vec_malloc(new_size) };
+    }
+    let Ok(old_layout) = std::alloc::Layout::from_size_align(old_size, VEC_BUFFER_ALIGN) else {
+        return std::ptr::null_mut();
+    };
+    if std::alloc::Layout::from_size_align(new_size, VEC_BUFFER_ALIGN).is_err() {
         return std::ptr::null_mut();
     }
-    if !p.is_null() && old_size > 0 {
-        let n = std::cmp::min(old_size, new_size);
-        unsafe {
-            std::ptr::copy_nonoverlapping(p, new_ptr, n);
-            ar_vec_buf_free(p, old_size);
-        }
-    } else if p.is_null() && old_size > 0 {
-        // Caller capacity out of sync with data (mut writeback partial) — treat
-        // as fresh alloc without free/copy of a null base.
-    }
-    new_ptr
+    // SAFETY: `p` came from `ar_vec_malloc(old_size)` with `VEC_BUFFER_ALIGN`,
+    // and `new_size` forms a valid nonzero layout with the same alignment.
+    unsafe { std::alloc::realloc(p, old_layout, new_size) }
 }
 
 #[repr(C)]
@@ -522,6 +552,36 @@ mod tests {
             assert!(ar_rt_alloc_aligned(0, 8).is_null());
             assert!(ar_rt_alloc_aligned(8, 0).is_null());
             assert!(ar_rt_alloc_aligned(8, 3).is_null());
+        }
+    }
+
+    #[test]
+    fn aligned_realloc_grows_shrinks_and_rejects_oom_atomically() {
+        unsafe {
+            let p = ar_rt_realloc_aligned(std::ptr::null_mut(), 0, 32, 32);
+            assert!(!p.is_null());
+            assert_eq!((p as usize) % 32, 0);
+            for i in 0..32_u8 {
+                p.add(i as usize).write(i.wrapping_add(1));
+            }
+            // Invalid OOM request must return null and leave `p` valid & intact.
+            assert!(ar_rt_realloc_aligned(p, 32, usize::MAX, 32).is_null());
+            assert_eq!(std::slice::from_raw_parts(p, 4), &[1, 2, 3, 4]);
+
+            let grown = ar_rt_realloc_aligned(p, 32, 128, 32);
+            assert!(!grown.is_null());
+            assert_eq!((grown as usize) % 32, 0);
+            for i in 0..32_u8 {
+                assert_eq!(grown.add(i as usize).read(), i.wrapping_add(1));
+            }
+
+            let shrunk = ar_rt_realloc_aligned(grown, 128, 16, 32);
+            assert!(!shrunk.is_null());
+            assert_eq!((shrunk as usize) % 32, 0);
+            for i in 0..16_u8 {
+                assert_eq!(shrunk.add(i as usize).read(), i.wrapping_add(1));
+            }
+            ar_rt_free_aligned(shrunk, 16, 32);
         }
     }
     #[test]

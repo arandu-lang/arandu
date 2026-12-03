@@ -161,7 +161,10 @@ impl RuntimeFeatures {
             || name == "ar_string_push_str"
             || matches!(
                 name,
-                "ar_rt_copy_value" | "ar_rt_alloc_aligned" | "ar_rt_free_aligned"
+                "ar_rt_copy_value"
+                    | "ar_rt_alloc_aligned"
+                    | "ar_rt_free_aligned"
+                    | "ar_rt_realloc_aligned"
             );
         self.string_eq |= name == "ar_str_eq";
         self.path |=

@@ -51,6 +51,8 @@ extern "C" {
     func ar_rt_alloc_aligned(size: usize, align: usize): ptr[u8]
     /// Matching deallocator for `ar_rt_alloc_aligned`.
     func ar_rt_free_aligned(p: ptr[u8], size: usize, align: usize): void
+    /// Resizing allocator for buffers allocated by `ar_rt_alloc_aligned`.
+    func ar_rt_realloc_aligned(p: ptr[u8], oldSize: usize, newSize: usize, align: usize): ptr[u8]
 }
 
 func vecAllocAlign<T>(): usize {
@@ -220,16 +222,18 @@ func Vec.tryEnsureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): Result<void
     let align = vecAllocAlign<T>()
     unsafe {
         let nullp: ptr[u8] = nil
+        if v.capacity > 0 && elem > 0 {
+            let p = ar_rt_realloc_aligned(v.data as ptr[u8], oldBytes, newBytes, align)
+            if p == nullp {
+                return Result.Err(alloc.AllocError.OutOfMemory)
+            }
+            v.data = p as ptr[T]
+            v.capacity = newCap
+            return nil
+        }
         let p = ar_rt_alloc_aligned(allocSize, align)
         if p == nullp {
             return Result.Err(alloc.AllocError.OutOfMemory)
-        }
-        let mut index: usize = 0
-        while index < v.len {
-            let oldElem = mem.ptrOffset<T>(v.data, index as isize)
-            let newElem = mem.ptrOffset<T>(p as ptr[T], index as isize)
-            mem.ptrWrite<T>(newElem, mem.ptrRead<T>(oldElem))
-            index = index + 1
         }
         if v.capacity > 0 {
             let oldAllocSize = if oldBytes == 0 { 1 } else { oldBytes }

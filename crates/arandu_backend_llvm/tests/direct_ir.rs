@@ -471,8 +471,8 @@ func main(): int {
 }
 "#,
     );
-    assert!(ir.contains("sum_point([8 x i8]"));
-    assert!(ir.contains("define internal [8 x i8]"));
+    assert!(ir.contains("sum_point([2 x i32]"));
+    assert!(ir.contains("define internal [2 x i32]"));
     assert!(ir.contains("getelementptr inbounds i8"));
     verify(&ir);
     if let Some(code) = run(&ir) {
@@ -843,7 +843,7 @@ func shift(frame: Frame): Frame {
         "an 8-byte C struct crosses as one i64 lane:\n{ir}"
     );
     assert!(
-        ir.contains("alloca [8 x i8]"),
+        ir.contains("alloca [2 x i32]"),
         "the body must materialize the aggregate representation:\n{ir}"
     );
     assert!(
@@ -851,7 +851,7 @@ func shift(frame: Frame): Frame {
         "lanes are rebuilt through byte offsets:\n{ir}"
     );
     assert!(
-        !ir.contains("define [8 x i8] @shift"),
+        !ir.contains("define [2 x i32] @shift"),
         "the ABI lane type, not the memory representation, must appear in the signature:\n{ir}"
     );
     verify(&ir);
@@ -1409,6 +1409,39 @@ func main(): int {
     assert!(
         ir.contains("!\"branch_weights\", i32 1, i32 1048576"),
         "expected cold weights in IR:\n{ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn ptr_write_u8_const_uses_pointee_width() {
+    let source = r#"
+module std.core.ptrWriteConstTest
+
+const TAG: u8 = 0x80 as u8
+
+extern "arandu-intrinsic" {
+    func ptrWrite<T>(p: ptr[T], val: T): void
+}
+
+func fill(p: ptr[u8]): void {
+    unsafe {
+        ptrWrite<u8>(p, TAG)
+    }
+}
+
+func main(): int {
+    return 0
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("store i8 -128, ptr") || ir.contains("store i8 128, ptr"),
+        "expected store i8 for ptrWrite<u8> with const TAG:\n{ir}"
+    );
+    assert!(
+        !ir.contains("store i32 128, ptr"),
+        "ptrWrite<u8> must not widen const u8 into store i32:\n{ir}"
     );
     verify(&ir);
 }

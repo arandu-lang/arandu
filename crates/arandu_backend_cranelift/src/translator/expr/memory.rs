@@ -70,6 +70,11 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         expected_ar_type: Option<&ArType>,
     ) -> Value {
         if place.projections.is_empty() {
+            if matches!(expected_ar_type, Some(ArType::Void))
+                || (expected_ty.is_none() && matches!(self.place_ar_ty(place), ArType::Void))
+            {
+                return self.poison_i32();
+            }
             // Address-taken scalar: load from stack home (F2.0).
             if let Some(&slot) = self.local_stack_slots.get(&place.local) {
                 let addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);

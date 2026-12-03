@@ -325,3 +325,48 @@ func main(): int {
         assert_eq!(clang_exit, expected);
     }
 }
+
+#[test]
+fn eight_byte_aligned_aggregates_use_word_sized_llvm_chunks() {
+    let src = r#"
+struct Triple64 {
+    a: u64,
+    b: u64,
+    c: u64,
+}
+
+func fold_opt(opt: Option<i64>, t: Triple64): i64 {
+    let base = (t.a + t.b + t.c) as i64
+    return match opt {
+        Some(v) => base + v,
+        None => base,
+    }
+}
+
+func main(): int {
+    let t = Triple64 { a: 10, b: 15, c: 5 }
+    return fold_opt(Some(12), t) as int
+}
+"#;
+    let (amir, tc) = compile_src(src);
+    let ir = emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, None)
+        .expect("emit LLVM IR");
+    assert!(
+        ir.contains("[3 x i64]"),
+        "24-byte 8-byte-aligned Triple64 must use [3 x i64]:\n{ir}"
+    );
+    assert!(
+        ir.contains("[2 x i64]"),
+        "16-byte 8-byte-aligned Option<i64> must use [2 x i64]:\n{ir}"
+    );
+    assert!(
+        !ir.contains("[24 x i8]") && !ir.contains("[16 x i8]"),
+        "word-aligned aggregates must not emit [N x i8] chunks:\n{ir}"
+    );
+    verify_opt_o3(&ir);
+    let expected = run_cranelift(&amir, &tc);
+    assert_eq!(expected, 42);
+    if let Some(clang_exit) = run_clang_o3(&ir) {
+        assert_eq!(clang_exit, expected);
+    }
+}

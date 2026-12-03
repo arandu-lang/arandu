@@ -88,7 +88,7 @@ pub(super) fn block_is_cyclic_merge(
     false
 }
 
-pub(super) fn block_param_safe(
+pub(crate) fn block_param_safe(
     ty: TypeId,
     interner: &TypeInterner,
     in_cycle: bool,

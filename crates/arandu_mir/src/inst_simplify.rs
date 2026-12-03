@@ -181,8 +181,8 @@ fn simplify_binary(
     // Equality/Inequality reflexivity only applies when operands are proven integer or bool
     // (never float NaN == NaN).
     if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) {
-        let operand_safe = operand_is_int_or_bool(left, func, interner)
-            && operand_is_int_or_bool(right, func, interner);
+        let operand_safe = operand_is_int_or_bool(left, func, pool, interner)
+            && operand_is_int_or_bool(right, func, pool, interner);
         if operand_safe && left == right {
             return Some(AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(
                 op == BinaryOp::Equal,
@@ -376,7 +376,12 @@ fn is_float_type(ty: TypeId, interner: &TypeInterner) -> bool {
     )
 }
 
-fn operand_is_int_or_bool(op: &AmirOperand, func: &AmirFunc, interner: &TypeInterner) -> bool {
+fn operand_is_int_or_bool(
+    op: &AmirOperand,
+    func: &AmirFunc,
+    pool: &AmirLiteralPool,
+    interner: &TypeInterner,
+) -> bool {
     match op {
         AmirOperand::Copy(t) | AmirOperand::Move(t) => {
             func.temps
@@ -388,7 +393,12 @@ fn operand_is_int_or_bool(op: &AmirOperand, func: &AmirFunc, interner: &TypeInte
                 })
         }
         AmirOperand::Constant(AmirConstant::Bool(_)) => true,
-        AmirOperand::Constant(AmirConstant::Pool(_)) => true,
+        AmirOperand::Constant(AmirConstant::Pool(id)) => {
+            matches!(
+                pool.entries.get(id.0 as usize),
+                Some(AmirLiteralEntry::Int(_))
+            )
+        }
         _ => false,
     }
 }
@@ -644,6 +654,56 @@ mod tests {
                 mk_temp(5, bool_ty),
             ],
             f64_ty,
+        );
+
+        let doms = Dominators::new(&func);
+        assert_eq!(
+            inst_simplify(&mut func, &mut pool, Some(&interner), &doms),
+            0
+        );
+    }
+
+    #[test]
+    fn inst_simplify_does_not_fold_pooled_float_nan_equality() {
+        let interner = TypeInterner::new();
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let mut pool = AmirLiteralPool::default();
+        let float_ty = arandu_middle::ctfe::FloatType::new(
+            Primitive::Float,
+            crate::layout::DataLayout::ptr_width(8),
+        )
+        .expect("float type");
+        let nan_bits = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float_bits(
+            arandu_middle::ctfe::ConstFloat::new(float_ty, f64::NAN.to_bits()).expect("nan float"),
+        )));
+        let nan_lex = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float("NaN")));
+
+        let mut func = single_block_func(
+            vec![
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(2),
+                    rhs: AmirRvalue::Binary {
+                        op: BinaryOp::Equal,
+                        left: nan_bits,
+                        right: nan_bits,
+                    },
+                },
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(3),
+                    rhs: AmirRvalue::Binary {
+                        op: BinaryOp::NotEqual,
+                        left: nan_lex,
+                        right: nan_lex,
+                    },
+                },
+            ],
+            vec![
+                mk_temp(0, bool_ty),
+                mk_temp(1, bool_ty),
+                mk_temp(2, bool_ty),
+                mk_temp(3, bool_ty),
+            ],
+            bool_ty,
         );
 
         let doms = Dominators::new(&func);

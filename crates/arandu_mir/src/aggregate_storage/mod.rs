@@ -5,6 +5,7 @@ mod cycles;
 mod scratch;
 mod string_origin;
 
+pub(crate) use cycles::block_param_safe;
 pub use cycles::cyclic_aggregate_local_store;
 pub use scratch::{
     ScratchResultAbi, function_scratch_safe, scratch_carrier_safe, scratch_type_safe,

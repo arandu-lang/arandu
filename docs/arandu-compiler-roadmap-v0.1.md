@@ -41,7 +41,7 @@ revisável; propostas dependem de aceitação e evidência antes de virar escopo
 | A6/A7/A11 | `done` no recorte atual | lexer/categorização e caminhos SIMD existentes, tokens/internamento; nenhuma promessa geral de parsing branchless ou ganho em todo alvo |
 | A8 / execução concorrente | `partial` | workers LSP limitados, cancelamento/prioridade e paralelismo existente; scheduler universal de compilação lock-free/NUMA/affinity não é garantia atual |
 | BC, C_FB, Wasm, LLVM | `done` nos recortes atuais | JIT/AOT Cranelift, emissor C (`--c-style=flat|pretty` com Beyond Relooper, RFC 0018), core-Wasm e backend textual LLVM IR opt-in com metadados `noalias`/`memory` (RFC 0031) implementado na `0.4.0-dev`; empacotamento LLVM multiplataforma, eBPF e SPIR-V não estão implementados |
-| O0/O1/O2 | `done` / `done` / `done` (`0.4.0-dev`) | O1: SCCP, BCE, DCE, SimplifyCFG; O2 implementado na `0.4.0-dev` com `OPT.1–7` (`AnalysisManager`, `LoopForest`, `PlaceAliasAnalysis`/`MemoryEffects`, VRA, `inst_simplify` + DomTree GVN, `MemorySSA` + load forwarding/DSE restrito a escalares, LICM de memória/GenGet, PEA, self-TCO de agregados, tree-shaking e inliner calibrado); promoção a `gold` publicado aguarda `S0 / Gate` e runners multiplataforma |
+| O0/O1/O2 | `done` / `done` / `done` (`0.4.0-dev`) | O1: SCCP, BCE, DCE, SimplifyCFG; O2 implementado na `0.4.0-dev` com `OPT.1–7` (`AnalysisManager`, `LoopForest`, `PlaceAliasAnalysis`/`MemoryEffects`, VRA, `inst_simplify` + DomTree GVN, `MemorySSA` + load forwarding/DSE restrito a escalares, LICM de memória/GenGet, PEA, self-TCO com retornos/locais agregados quando parâmetros são seguros em ciclo, tree-shaking e inliner calibrado); promoção a `gold` publicado aguarda `S0 / Gate` e runners multiplataforma |
 | Memória: F2, G2, BC.1a, BV.1–3, AUD.0–5 | `done` nos recortes publicados | borrows, contratos de retorno, carriers/views, drops de strings e fallback GenRef; não equivale a provar todos os retornos/agregados/FFI |
 | GenRef R0 | `Frozen-R0` | host/thread-confined, contratos e medição preservados; concorrência de handles/FFI/persistência não entram implicitamente |
 | A4 / layout | `done` no recorte | LayoutEngine por alvo, classificação ABI e nichos admitidos; `@Repr("C")` tem política própria, raw ptr/GenRef não recebem nicho por suposição; SOO/tagging/reordenação universais não são garantias |
@@ -417,8 +417,8 @@ VRA/BCE, `inst_simplify` + DomTree GVN, `MemorySSA` + load forwarding/DSE
 (restrito a escalares de registrador para preservar visões de slot de agregados
 no Cranelift), LICM de memória e `GenGet`, PEA (`GenInsert` escalarizado,
 materialização preguiçosa e promoção de pequenos `Alloc`/`ArenaAlloc`),
-self-TCO de agregados/enums, tree-shaking em `product_amir` e inliner
-calibrado (`INLINE_LEAF_BUDGET_O2 = 48` + desconto por argumento constante).
+self-TCO com retornos/locais agregados e parâmetros seguros em ciclo
+(`block_param_safe`), tree-shaking em `product_amir` e inliner calibrado (`INLINE_LEAF_BUDGET_O2 = 48` + desconto por argumento constante).
 Alcance compartilhado de funções/drop/runtime existe (RFC 0027); promoção geral
 de heap além de pequenos allocs limitados e recursão mútua continuam fora do
 escopo atual.
@@ -437,7 +437,7 @@ aguarda gate de PR e runners multiplataforma).
 | OPT.4 / dataflow | `done` (`0.4.0-dev`) | engine forward genérica em `arandu_mir::dataflow` e Value Range Analysis (VRA) aplicada à eliminação de bounds checks por domínio e join de arestas (`Goto`/`Branch`/`SwitchInt`/`Suspend`) |
 | OPT.5 / canonicalização/GVN | `done` (`0.4.0-dev`) | `inst_simplify` puro e tipado (preserva overflow/traps e recusa simplificação não IEEE-754 de `NaN`/`-0.0`) + DomTree-preorder GVN com `ScopedExprTable` |
 | OPT.6 / otimizações de memória | `done` (`0.4.0-dev`) | camada local (forwarding + DSE intra-bloco) + camada global via `MemorySSA` virtual com validator próprio e walker limitado; restrito a cargas de tipos escalares (`is_scalar_value_type`) para preservar snapshots de agregados no Cranelift |
-| OPT.7 / TCO/alcance/escape | `done` (`0.4.0-dev`) | PEA flow-sensitivo para `GenInsert` + materialização tardia em ramos frios + promoção de pequenos `Alloc`/`ArenaAlloc` em O2; self-TCO de agregados/enums/options com guards de borrow/drop/suspend; `prune_unreachable_program` no `product_amir` (`O2`/`Os`); inliner O2 com desconto de argumento constante; recursão mútua e escape interprocedural irrestrito continuam fora do escopo |
+| OPT.7 / TCO/alcance/escape | `done` (`0.4.0-dev`) | PEA flow-sensitivo para `GenInsert` + materialização tardia em ramos frios + promoção de pequenos `Alloc`/`ArenaAlloc` em O2; self-TCO para retornos/locais agregados/enums/options preservando `block_param_safe` nos parâmetros em ciclo e guards de borrow/drop/suspend; `prune_unreachable_program` no `product_amir` (`O2`/`Os`); inliner O2 com desconto de argumento constante; parâmetros agregados em ciclo, recursão mútua e escape interprocedural irrestrito continuam fora do escopo |
 
 ### Gates obrigatórios de correção e desempenho
 

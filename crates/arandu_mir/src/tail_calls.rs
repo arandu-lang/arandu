@@ -94,6 +94,17 @@ pub(crate) fn eliminate_self_tail_calls_with_reason(
         );
     }
 
+    let params_cyclic_safe = func.params.iter().all(|param| {
+        func.temps.get(param.as_usize()).is_some_and(|temp| {
+            crate::aggregate_storage::block_param_safe(temp.ty, interner, true, 0)
+        })
+    });
+    if !params_cyclic_safe {
+        return TailCallOutcome::Missed(
+            "non-scalar or view parameter would create cyclic block param unsafe for scratch promotion",
+        );
+    }
+
     let mut has_borrow = false;
     let mut stores_borrow_carrier = false;
     for block in &func.blocks {
@@ -303,13 +314,131 @@ mod tests {
     }
 
     #[test]
-    fn self_tco_transforms_struct_aggregate_params_and_passes_validation() {
+    fn self_tco_transforms_aggregate_return_and_locals_and_passes_validation() {
         let interner = TypeInterner::new();
         let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
         let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
         let tuple_ty = interner.intern(ArType::Tuple(interner.push_type_args(&[int_ty, int_ty])));
         let span = Span::new(0, 0, 0);
         let (symbols, sym) = symbol_table_for_func();
+
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        let s0 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(2),
+            rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(false))),
+        });
+        crate::amir::program::extend_block_range(&mut r0, s0);
+
+        let mut r1 = DenseRange::empty();
+        let s1 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(0),
+            rhs: AmirRvalue::Tuple {
+                items: vec![
+                    AmirOperand::Copy(TempId::from_usize(1)),
+                    AmirOperand::Copy(TempId::from_usize(1)),
+                ],
+            },
+        });
+        crate::amir::program::extend_block_range(&mut r1, s1);
+
+        let mut r2 = DenseRange::empty();
+        let s2 = stmts.push(AmirStmt::Call {
+            lhs: Some(TempId::from_usize(3)),
+            callee: AmirOperand::FunctionRef(sym),
+            args: smallvec![AmirOperand::Copy(TempId::from_usize(1))],
+            return_borrow: None,
+        });
+        let s3 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(0),
+            rhs: AmirRvalue::Use(AmirOperand::Move(TempId::from_usize(3))),
+        });
+        crate::amir::program::extend_block_range(&mut r2, s2);
+        crate::amir::program::extend_block_range(&mut r2, s3);
+
+        let mk_t = |id, ty, is_copy| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy,
+            is_nullable: false,
+            span,
+        };
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r0,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: r1,
+                terminator: AmirTerminator::Return,
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: r2,
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: sym,
+            return_type: tuple_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(1)],
+            locals: vec![AmirLocal {
+                id: LocalId::from_usize(0),
+                ty: tuple_ty,
+                is_memory: false,
+                symbol: None,
+                span,
+                use_span: None,
+            }],
+            temps: vec![
+                mk_t(0, tuple_ty, true),
+                mk_t(1, int_ty, true),
+                mk_t(2, bool_ty, true),
+                mk_t(3, tuple_ty, false),
+            ],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+
+        let outcome = eliminate_self_tail_calls_with_reason(&mut func, &interner);
+        assert_eq!(outcome, TailCallOutcome::Transformed(1));
+        assert!(matches!(
+            func.blocks[0].terminator,
+            AmirTerminator::Goto {
+                args: ref a,
+                ..
+            } if matches!(a.as_slice(), [AmirOperand::Copy(t)] if *t == TempId::from_usize(1))
+        ));
+        let issues = validate_amir_func(&func, &symbols, &interner);
+        assert!(
+            issues.is_empty(),
+            "unexpected validation issues: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn self_tco_skips_aggregate_param_to_preserve_scratch_safety() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let tuple_ty = interner.intern(ArType::Tuple(interner.push_type_args(&[int_ty, int_ty])));
+        let span = Span::new(0, 0, 0);
+        let (_, sym) = symbol_table_for_func();
 
         let mut stmts = AmirStmtTable::new();
         let mut r0 = DenseRange::empty();
@@ -399,20 +528,10 @@ mod tests {
             cfg,
         };
 
-        let outcome = eliminate_self_tail_calls_with_reason(&mut func, &interner);
-        assert_eq!(outcome, TailCallOutcome::Transformed(1));
         assert!(matches!(
-            func.blocks[0].terminator,
-            AmirTerminator::Goto {
-                args: ref a,
-                ..
-            } if matches!(a.as_slice(), [AmirOperand::Move(t)] if *t == TempId::from_usize(1))
+            eliminate_self_tail_calls_with_reason(&mut func, &interner),
+            TailCallOutcome::Missed(_)
         ));
-        let issues = validate_amir_func(&func, &symbols, &interner);
-        assert!(
-            issues.is_empty(),
-            "unexpected validation issues: {issues:?}"
-        );
     }
 
     #[test]

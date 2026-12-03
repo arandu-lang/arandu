@@ -6,13 +6,14 @@
 
 struct Acc { n: int, sum: int }
 
-func sum_pair(acc: Acc): int {
-    if acc.n <= 0 {
-        return acc.sum
+func sum_pair(n: int, sum: int): Acc {
+    if n <= 0 {
+        return Acc { n: 0, sum: sum }
     }
-    return sum_pair(Acc { n: acc.n - 1, sum: acc.sum + acc.n })
+    return sum_pair(n - 1, sum + n)
 }
 
 func main(): int {
-    return sum_pair(Acc { n: 10, sum: 0 })
+    let acc: Acc = sum_pair(10, 0)
+    return acc.sum
 }

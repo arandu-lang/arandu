@@ -105,16 +105,20 @@ func Vec.newImpl<T>(): Vec<T> {
 
 /// Creates a new `Vec<Element>` filled with `count` copies of `value`.
 public func Vec.filled<Element: marker.Copy>(value: Element, count: usize): Vec<Element> {
-    if count == 0 {
+    if count == (0 as usize) {
         return Vec.new<Element>()
     }
     let mut v = Vec.withCapacity<Element>(count)
+    if mem.sizeOf<Element>() == (0 as usize) {
+        v.len = count
+        return v
+    }
     let data = v.data
-    let mut i: usize = 0
+    let mut i: usize = 0 as usize
     unsafe {
         while i < count {
             mem.ptrWrite<Element>(mem.ptrOffset<Element>(data, i as isize), value)
-            i += 1
+            i = i + (1 as usize)
         }
     }
     v.len = count
@@ -124,17 +128,16 @@ public func Vec.filled<Element: marker.Copy>(value: Element, count: usize): Vec<
 /// Appends all elements from `items` to the end of this vector.
 public func Vec.extend<Element: marker.Copy>(self: mut ref Vec<Element>, items: []Element): void {
     let n = items.len
-    if n == 0 {
+    if n == (0 as usize) {
         return
     }
     self.reserve(n)
     let base = self.len
-    let data = self.data
-    let mut i: usize = 0
-    unsafe {
-        while i < n {
-            mem.ptrWrite<Element>(mem.ptrOffset<Element>(data, (base + i) as isize), items[i])
-            i += 1
+    if mem.sizeOf<Element>() > (0 as usize) {
+        unsafe {
+            let dst = mem.ptrOffset<Element>(self.data, base as isize)
+            let src = intrinsics.sliceData<Element>(items)
+            mem.copyNonOverlapping<Element>(dst, src, n)
         }
     }
     self.len = base + n
@@ -142,8 +145,18 @@ public func Vec.extend<Element: marker.Copy>(self: mut ref Vec<Element>, items: 
 
 /// Creates a new `Vec<Element>` populated with copies of the elements in `items`.
 public func Vec.from<Element: marker.Copy>(items: []Element): Vec<Element> {
-    let mut v = Vec.withCapacity<Element>(items.len)
-    v.extend(items)
+    let n = items.len
+    if n == (0 as usize) {
+        return Vec.new<Element>()
+    }
+    let mut v = Vec.withCapacity<Element>(n)
+    if mem.sizeOf<Element>() > (0 as usize) {
+        unsafe {
+            let src = intrinsics.sliceData<Element>(items)
+            mem.copyNonOverlapping<Element>(v.data, src, n)
+        }
+    }
+    v.len = n
     return v
 }
 
@@ -556,70 +569,65 @@ public func Vec.clear<T>(self: mut ref Vec<T>): void {
 
 /// Calls `f` on each element in order.
 public func Vec.forEach<T>(self: ref Vec<T>, f: (ref T) -> void): void {
-    let mut i: usize = 0
-    let len = self.len()
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            f(item)
-        }
-        i += 1
+        f(ref view[i])
+        i = i + (1 as usize)
     }
 }
 
 /// Accumulates values by calling `f` on each element and the running accumulator.
 public func Vec.fold<T, R>(self: ref Vec<T>, initial: R, f: (R, ref T) -> R): R {
     let mut acc = initial
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            acc = f(acc, item)
-        }
-        i += 1
+        acc = f(acc, ref view[i])
+        i = i + (1 as usize)
     }
     return acc
 }
 
 /// Returns `true` if any element satisfies `f`.
 public func Vec.anyMatch<T>(self: ref Vec<T>, f: (ref T) -> bool): bool {
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if f(item) {
-                return true
-            }
+        if f(ref view[i]) {
+            return true
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return false
 }
 
 /// Returns `true` if all elements satisfy `f`.
 public func Vec.allMatch<T>(self: ref Vec<T>, f: (ref T) -> bool): bool {
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if !f(item) {
-                return false
-            }
+        if !f(ref view[i]) {
+            return false
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return true
 }
 
 /// Transforms elements by applying `f` to each element, collecting the results in a new `Vec<R>`.
 public func Vec.map<T, R>(self: ref Vec<T>, f: (ref T) -> R): Vec<R> {
-    let len = self.len()
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
     let mut out = Vec.withCapacity<R>(len)
-    let mut i: usize = 0
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            out.push(f(item))
-        }
-        i += 1
+        out.push(f(ref view[i]))
+        i = i + (1 as usize)
     }
     return out
 }
@@ -627,30 +635,54 @@ public func Vec.map<T, R>(self: ref Vec<T>, f: (ref T) -> R): Vec<R> {
 /// Returns a new `Vec<T>` containing copies of all elements that satisfy `f`.
 public func Vec.filter<T>(self: ref Vec<T>, f: (ref T) -> bool): Vec<T> where T: marker.Copy {
     let mut out = Vec.new<T>()
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if f(item) {
-                out.push(*item)
-            }
+        let item = ref view[i]
+        if f(item) {
+            out.push(*item)
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return out
 }
 
+/// Retains only the elements specified by the predicate `f` in-place.
+public func Vec.retain<T>(self: mut ref Vec<T>, f: (ref T) -> bool): void {
+    let total = self.len
+    let mut writeIdx: usize = 0 as usize
+    let mut readIdx: usize = 0 as usize
+    unsafe {
+        while readIdx < total {
+            let pRead = mem.ptrOffset<T>(self.data, readIdx as isize)
+            let keep = f(ref *pRead)
+            if keep {
+                if writeIdx != readIdx {
+                    let pWrite = mem.ptrOffset<T>(self.data, writeIdx as isize)
+                    mem.ptrWrite<T>(pWrite, mem.ptrRead<T>(pRead))
+                }
+                writeIdx = writeIdx + (1 as usize)
+            } else {
+                mem.dropInPlace<T>(pRead)
+            }
+            readIdx = readIdx + (1 as usize)
+        }
+    }
+    self.len = writeIdx
+}
+
 /// Returns the first element matching `f`, or `None` if none matches.
 public func Vec.find<T>(self: ref Vec<T>, f: (ref T) -> bool): Option<ref T> {
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if f(item) {
-                return Option.Some(item)
-            }
+        let item = ref view[i]
+        if f(item) {
+            return Option.Some(item)
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return Option.None
 }

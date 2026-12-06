@@ -67,6 +67,21 @@ func appendBytes(res: mut ref string.String, bytes: []u8, start: usize, end: usi
     }
 }
 
+/// Returns a zero-copy borrowed `str` view with leading whitespace removed.
+public func trimStartView(s: str): str {
+    return core_str.trimStart(s)
+}
+
+/// Returns a zero-copy borrowed `str` view with trailing whitespace removed.
+public func trimEndView(s: str): str {
+    return core_str.trimEnd(s)
+}
+
+/// Returns a zero-copy borrowed `str` view with leading and trailing whitespace removed.
+public func trimView(s: str): str {
+    return core_str.trim(s)
+}
+
 /// Returns a newly allocated `String` with leading whitespace removed.
 public func trimStart(s: str): string.String {
     let slen = core_str.len(s)

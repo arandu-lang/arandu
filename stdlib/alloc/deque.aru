@@ -153,6 +153,52 @@ public func VecDeque.capacity<T>(self: ref VecDeque<T>): usize {
 }
 
 @Cold
+func VecDeque.growTo<T>(self: mut ref VecDeque<T>, newCap: usize): void {
+    unsafe {
+        let align = dequeAllocAlign<T>()
+        let eSize = elemSize<T>()
+        let raw = ar_rt_alloc_aligned(newCap * eSize, align)
+        let nullp: ptr[u8] = nil
+        if raw == nullp {
+            dequeAbort()
+        }
+        let newData = raw as ptr[T]
+
+        // Copy contiguous prefix [head..cap) and optional wrapped suffix [0..tail) via bulk memcpy.
+        if self.len > (0 as usize) && eSize > (0 as usize) {
+            let firstRun = self.capacity - self.head
+            if self.len <= firstRun {
+                mem.copyNonOverlapping<T>(
+                    newData,
+                    mem.ptrOffset<T>(self.data, self.head as isize),
+                    self.len
+                )
+            } else {
+                mem.copyNonOverlapping<T>(
+                    newData,
+                    mem.ptrOffset<T>(self.data, self.head as isize),
+                    firstRun
+                )
+                let secondRun = self.len - firstRun
+                mem.copyNonOverlapping<T>(
+                    mem.ptrOffset<T>(newData, firstRun as isize),
+                    self.data,
+                    secondRun
+                )
+            }
+        }
+
+        if self.capacity > (0 as usize) {
+            ar_rt_free_aligned(self.data as ptr[u8], self.capacity * eSize, align)
+        }
+
+        self.data = newData
+        self.head = 0 as usize
+        self.capacity = newCap
+    }
+}
+
+@Cold
 func VecDeque.grow<T>(self: mut ref VecDeque<T>): void {
     let maxCap = maxPowerOfTwoCapacity<T>()
     let newCap = if self.capacity == (0 as usize) {
@@ -166,36 +212,26 @@ func VecDeque.grow<T>(self: mut ref VecDeque<T>): void {
         }
         self.capacity * (2 as usize)
     }
+    self.growTo(newCap)
+}
 
-    unsafe {
-        let align = dequeAllocAlign<T>()
-        let raw = ar_rt_alloc_aligned(newCap * elemSize<T>(), align)
-        let nullp: ptr[u8] = nil
-        if raw == nullp {
-            intrinsics.abort()
-        }
-        let newData = raw as ptr[T]
-
-        // Copy elements in order from old buffer to new buffer
-        if self.len > (0 as usize) {
-            let mut i = 0 as usize
-            let mask = self.capacity - (1 as usize)
-            while i < self.len {
-                let phys = (self.head + i) & mask
-                let src = mem.ptrOffset<T>(self.data, phys as isize)
-                let dst = mem.ptrOffset<T>(newData, i as isize)
-                mem.ptrWrite<T>(dst, mem.ptrRead<T>(src))
-                i = i + (1 as usize)
-            }
-        }
-
-        if self.capacity > (0 as usize) {
-            ar_rt_free_aligned(self.data as ptr[u8], self.capacity * elemSize<T>(), align)
-        }
-
-        self.data = newData
-        self.head = 0 as usize
-        self.capacity = newCap
+/// Reserves capacity for at least `additional` more elements to be inserted.
+public func VecDeque.reserve<T>(self: mut ref VecDeque<T>, additional: usize): void {
+    if additional == (0 as usize) {
+        return
+    }
+    let avail = self.capacity - self.len
+    if additional <= avail {
+        return
+    }
+    let maxCap = maxPowerOfTwoCapacity<T>()
+    if additional > maxCap - self.len {
+        capacityOverflow()
+    }
+    let needed = self.len + additional
+    let targetCap = roundUpPowerOfTwo<T>(needed)
+    if targetCap > self.capacity {
+        self.growTo(targetCap)
     }
 }
 

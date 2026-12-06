@@ -111,9 +111,18 @@ func slotAlign<K, V>(): usize {
 func slotAllocBytes<K, V>(cap: usize): usize {
     let total = mem.sizeOf<Slot<K, V>>() * cap
     if total == (0 as usize) {
-        return 1 as usize
+        return 16 as usize
     }
     return total
+}
+
+func paddedSlotsBytes<K, V>(cap: usize): usize {
+    let raw = slotAllocBytes<K, V>(cap)
+    return (raw + (15 as usize)) & (~(15 as usize))
+}
+
+func totalStorageBytes<K, V>(cap: usize): usize {
+    return paddedSlotsBytes<K, V>(cap) + cap + GROUP_WIDTH
 }
 
 func loadCtrlGroup<K: hash.Hash, V>(self: ref HashMap<K, V>, pos: usize): simd.U8x16 {
@@ -157,25 +166,29 @@ func allocStorage<K: hash.Hash, V>(self: mut ref HashMap<K, V>, cap: usize): voi
     if elemSize > (0 as usize) && cap > maxBytes / elemSize {
         capacityFailure()
     }
-    if cap > maxBytes - GROUP_WIDTH {
+    if cap > maxBytes - GROUP_WIDTH - (15 as usize) {
         capacityFailure()
     }
-    let slotsBytes = slotAllocBytes<K, V>(cap)
-    let align = slotAlign<K, V>()
+    let rawSlotsBytes = slotAllocBytes<K, V>(cap)
+    if rawSlotsBytes > maxBytes - (15 as usize) {
+        capacityFailure()
+    }
+    let pSlotsBytes = (rawSlotsBytes + (15 as usize)) & (~(15 as usize))
     let ctrlBytes = cap + GROUP_WIDTH
+    if pSlotsBytes > maxBytes - ctrlBytes {
+        capacityFailure()
+    }
+    let align = slotAlign<K, V>()
+    let totalBytes = pSlotsBytes + ctrlBytes
     unsafe {
         let nullp: ptr[u8] = nil
-        let rawSlots = ar_rt_alloc_aligned(slotsBytes, align)
-        if rawSlots == nullp {
+        let rawBase = ar_rt_alloc_aligned(totalBytes, align)
+        if rawBase == nullp {
             capacityFailure()
         }
-        let rawCtrl = ar_rt_alloc_aligned(ctrlBytes, 16 as usize)
-        if rawCtrl == nullp {
-            ar_rt_free_aligned(rawSlots, slotsBytes, align)
-            capacityFailure()
-        }
+        let rawCtrl = mem.ptrOffset<u8>(rawBase, pSlotsBytes as isize)
         mem.writeBytes<u8>(rawCtrl, CTRL_EMPTY, ctrlBytes)
-        self.slots = rawSlots as ptr[Slot<K, V>]
+        self.slots = rawBase as ptr[Slot<K, V>]
         self.ctrl = rawCtrl
         self.cap = cap
         self.len = 0 as usize
@@ -292,12 +305,10 @@ public func HashMap.clear<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
 func destroyHashMap<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
     if self.cap > (0 as usize) {
         clear(self)
-        let slotsBytes = slotAllocBytes<K, V>(self.cap)
+        let totalBytes = totalStorageBytes<K, V>(self.cap)
         let align = slotAlign<K, V>()
-        let ctrlBytes = self.cap + GROUP_WIDTH
         unsafe {
-            ar_rt_free_aligned(self.slots as ptr[u8], slotsBytes, align)
-            ar_rt_free_aligned(self.ctrl, ctrlBytes, 16 as usize)
+            ar_rt_free_aligned(self.slots as ptr[u8], totalBytes, align)
         }
         self.slots = nil
         self.ctrl = nil
@@ -397,12 +408,10 @@ func rebuildTable<K: hash.Hash, V>(self: mut ref HashMap<K, V>, targetCap: usize
     }
 
     if oldCap > (0 as usize) {
-        let oldSlotsBytes = slotAllocBytes<K, V>(oldCap)
+        let oldTotalBytes = totalStorageBytes<K, V>(oldCap)
         let align = slotAlign<K, V>()
-        let oldCtrlBytes = oldCap + GROUP_WIDTH
         unsafe {
-            ar_rt_free_aligned(oldSlots as ptr[u8], oldSlotsBytes, align)
-            ar_rt_free_aligned(oldCtrl, oldCtrlBytes, 16 as usize)
+            ar_rt_free_aligned(oldSlots as ptr[u8], oldTotalBytes, align)
         }
     }
 }

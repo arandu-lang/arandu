@@ -38,8 +38,37 @@
 module std.core.str
 
 import std.core.intrinsics as intrinsics
+import std.core.mem as mem
 import std.core.simd as simd
 import std.core.slice as slice
+
+struct StrViewDescriptor {
+    data: ptr[u8]
+    len: usize
+}
+
+func isAsciiWhitespaceByte(b: u8): bool {
+    return b == (32 as u8) || b == (9 as u8) || b == (10 as u8) || b == (13 as u8) || b == (11 as u8) || b == (12 as u8)
+}
+
+func sliceBytesFromBytes(bytes: []u8, start: usize, end: usize): str {
+    let spanLen = end - start
+    if spanLen == (0 as usize) {
+        return ""
+    }
+    unsafe {
+        let base = intrinsics.sliceData<u8>(bytes)
+        let subPtr = mem.ptrOffset<u8>(base, start as isize)
+        let desc = StrViewDescriptor { data: subPtr, len: spanLen }
+        let mut out: str = ""
+        mem.copyNonOverlapping<u8>(
+            intrinsics.addressOf<str>(mut ref out) as ptr[u8],
+            intrinsics.addressOfShared<StrViewDescriptor>(ref desc) as ptr[u8],
+            mem.sizeOf<str>()
+        )
+        return out
+    }
+}
 
 /// Returns a shared view of the UTF-8 bytes without allocating or copying.
 /// The view borrows the input storage and cannot outlive it. Lengths and
@@ -96,6 +125,16 @@ public func charCount(s: str): usize {
     let total = slice.len<u8>(bytes)
     let mut i: usize = 0
     let mut count: usize = 0
+    let maskC0 = simd.U8x16.splat(0xC0 as u8)
+    let contTag = simd.U8x16.splat(0x80 as u8)
+    while total - i >= (16 as usize) {
+        let chunk = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(bytes, i, 16 as usize))
+        }
+        let leadMask = chunk.bitAnd(maskC0).ne(contTag).bitmask()
+        count = count + (intrinsics.bitCountOnes32(leadMask) as usize)
+        i = i + (16 as usize)
+    }
     while i < total {
         if (bytes[i] & (0xC0 as u8)) != (0x80 as u8) {
             count = count + 1
@@ -126,6 +165,18 @@ public func startsWith(s: str, prefix: str): bool {
         return false
     }
     let mut i: usize = 0
+    while expected_len - i >= (16 as usize) {
+        let va = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(source, i, 16 as usize))
+        }
+        let vb = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(expected, i, 16 as usize))
+        }
+        if !va.eq(vb).allTrue() {
+            return false
+        }
+        i = i + (16 as usize)
+    }
     while i < expected_len {
         if source[i] != expected[i] {
             return false
@@ -157,6 +208,18 @@ public func endsWith(s: str, suffix: str): bool {
     }
     let offset = source_len - expected_len
     let mut i: usize = 0
+    while expected_len - i >= (16 as usize) {
+        let va = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(source, offset + i, 16 as usize))
+        }
+        let vb = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(expected, i, 16 as usize))
+        }
+        if !va.eq(vb).allTrue() {
+            return false
+        }
+        i = i + (16 as usize)
+    }
     while i < expected_len {
         if source[offset + i] != expected[i] {
             return false
@@ -212,19 +275,141 @@ public func find(s: str, needle: str): Option<usize> {
     if expected_len > source_len {
         return Option.None
     }
+    let first = expected[0]
     let last = source_len - expected_len
+    let firstVec = simd.U8x16.splat(first)
     let mut start: usize = 0
-    while start <= last {
-        let mut i: usize = 0
-        while i < expected_len && source[start + i] == expected[i] {
-            i = i + 1
+    while start <= last && last - start >= (15 as usize) {
+        let chunk = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(source, start, 16 as usize))
         }
-        if i == expected_len {
-            return Option.Some(start)
+        let mut mask = chunk.eq(firstVec).bitmask()
+        while mask != (0 as u32) {
+            let lane = intrinsics.bitTrailingZeros32(mask) as usize
+            let cand = start + lane
+            if cand <= last {
+                if expected_len == (1 as usize) {
+                    return Option.Some(cand)
+                }
+                let mut i: usize = 1
+                while i < expected_len && source[cand + i] == expected[i] {
+                    i = i + 1
+                }
+                if i == expected_len {
+                    return Option.Some(cand)
+                }
+            }
+            mask = mask & (mask - (1 as u32))
+        }
+        start = start + (16 as usize)
+    }
+    while start <= last {
+        if source[start] == first {
+            if expected_len == (1 as usize) {
+                return Option.Some(start)
+            }
+            let mut i: usize = 1
+            while i < expected_len && source[start + i] == expected[i] {
+                i = i + 1
+            }
+            if i == expected_len {
+                return Option.Some(start)
+            }
         }
         start = start + 1
     }
     return Option.None
+}
+
+/// Zero-copy sub-view over byte range `[start..end)` if valid UTF-8 boundaries.
+public func sliceBytes(s: str, start: usize, end: usize): Option<str> {
+    let bytes = intrinsics.strBytes(s)
+    let total = slice.len<u8>(bytes)
+    if start > end || end > total {
+        return Option.None
+    }
+    if start < total && (bytes[start] & (0xC0 as u8)) == (0x80 as u8) {
+        return Option.None
+    }
+    if end < total && (bytes[end] & (0xC0 as u8)) == (0x80 as u8) {
+        return Option.None
+    }
+    return Option.Some(sliceBytesFromBytes(bytes, start, end))
+}
+
+/// Zero-copy view of `s` without leading ASCII whitespace.
+public func trimStart(s: str): str {
+    let bytes = intrinsics.strBytes(s)
+    let total = slice.len<u8>(bytes)
+    let mut start: usize = 0
+    while start < total && isAsciiWhitespaceByte(bytes[start]) {
+        start = start + (1 as usize)
+    }
+    return sliceBytesFromBytes(bytes, start, total)
+}
+
+/// Zero-copy view of `s` without trailing ASCII whitespace.
+public func trimEnd(s: str): str {
+    let bytes = intrinsics.strBytes(s)
+    let total = slice.len<u8>(bytes)
+    let mut end = total
+    while end > (0 as usize) && isAsciiWhitespaceByte(bytes[end - (1 as usize)]) {
+        end = end - (1 as usize)
+    }
+    return sliceBytesFromBytes(bytes, 0 as usize, end)
+}
+
+/// Zero-copy view of `s` without leading or trailing ASCII whitespace.
+public func trim(s: str): str {
+    let bytes = intrinsics.strBytes(s)
+    let total = slice.len<u8>(bytes)
+    let mut start: usize = 0
+    while start < total && isAsciiWhitespaceByte(bytes[start]) {
+        start = start + (1 as usize)
+    }
+    let mut end = total
+    while end > start && isAsciiWhitespaceByte(bytes[end - (1 as usize)]) {
+        end = end - (1 as usize)
+    }
+    return sliceBytesFromBytes(bytes, start, end)
+}
+
+/// Zero-copy view of `s` with `prefix` removed, or `Option.None`.
+public func stripPrefix(s: str, prefix: str): Option<str> {
+    if !startsWith(s, prefix) {
+        return Option.None
+    }
+    let bytes = intrinsics.strBytes(s)
+    let total = slice.len<u8>(bytes)
+    return Option.Some(sliceBytesFromBytes(bytes, len(prefix), total))
+}
+
+/// Zero-copy view of `s` with `suffix` removed, or `Option.None`.
+public func stripSuffix(s: str, suffix: str): Option<str> {
+    if !endsWith(s, suffix) {
+        return Option.None
+    }
+    let bytes = intrinsics.strBytes(s)
+    let total = slice.len<u8>(bytes)
+    return Option.Some(sliceBytesFromBytes(bytes, 0 as usize, total - len(suffix)))
+}
+
+/// Splits `s` on the first occurrence of `delim` without allocating.
+public func splitOnce(s: str, delim: str): Option<(str, str)> {
+    match find(s, delim) {
+        Option.Some(idx) => {
+            let bytes = intrinsics.strBytes(s)
+            let total = slice.len<u8>(bytes)
+            let delimLen = len(delim)
+            return Option.Some((
+                sliceBytesFromBytes(bytes, 0 as usize, idx),
+                sliceBytesFromBytes(bytes, idx + delimLen, total)
+            ))
+        }
+        Option.None => {
+            return Option.None
+        }
+    }
 }
 
 // ── Inherent methods on `str` ───────────────────────────────────────────────
@@ -267,6 +452,36 @@ public func str.contains(self: str, needle: str): bool {
 /// Returns the first byte index of `needle` in `self`, or `Option.None` if not found.
 public func str.find(self: str, needle: str): Option<usize> {
     return find(self, needle)
+}
+
+/// Zero-copy sub-view over byte range `[start..end)` if valid UTF-8 boundaries.
+public func str.sliceBytes(self: str, start: usize, end: usize): Option<str> {
+    return sliceBytes(self, start, end)
+}
+
+/// Zero-copy view without leading ASCII whitespace.
+public func str.trimStart(self: str): str {
+    return trimStart(self)
+}
+
+/// Zero-copy view without trailing ASCII whitespace.
+public func str.trimEnd(self: str): str {
+    return trimEnd(self)
+}
+
+/// Zero-copy view without leading or trailing ASCII whitespace.
+public func str.trim(self: str): str {
+    return trim(self)
+}
+
+/// Zero-copy view with `prefix` stripped, or `Option.None`.
+public func str.stripPrefix(self: str, prefix: str): Option<str> {
+    return stripPrefix(self, prefix)
+}
+
+/// Zero-copy view with `suffix` stripped, or `Option.None`.
+public func str.stripSuffix(self: str, suffix: str): Option<str> {
+    return stripSuffix(self, suffix)
 }
 
 /// Returns `true` if `s` contains only ASCII bytes (values in `0..=127`).
@@ -403,6 +618,23 @@ public func compare(a: str, b: str): int {
     let lb = slice.len<u8>(bb)
     let minLen = if la < lb { la } else { lb }
     let mut i: usize = 0
+    while minLen - i >= (16 as usize) {
+        let va = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(ba, i, 16 as usize))
+        }
+        let vb = unsafe {
+            simd.simdU8x16LoadUnaligned(intrinsics.sliceSubslice<u8>(bb, i, 16 as usize))
+        }
+        let diff = va.ne(vb).bitmask()
+        if diff != (0 as u32) {
+            let lane = intrinsics.bitTrailingZeros32(diff) as usize
+            if ba[i + lane] < bb[i + lane] {
+                return -1
+            }
+            return 1
+        }
+        i = i + (16 as usize)
+    }
     while i < minLen {
         if ba[i] < bb[i] {
             return -1

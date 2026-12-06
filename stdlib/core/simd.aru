@@ -189,6 +189,11 @@ extern "arandu-intrinsic" {
     func simdI64x2Insert1(vector: I64x2, value: i64): I64x2
 }
 
+@Cold
+func simdBoundsAbort(): void {
+    unsafe { intrinsics.abort() }
+}
+
 /// Constructs lanes in ascending index order.
 public func F32x4.new(v0: f32, v1: f32, v2: f32, v3: f32): F32x4 {
     let mut value = F32x4.splat(v0)
@@ -255,8 +260,8 @@ public func F32x4.extractLane(self: F32x4, index: int): f32 {
         if index == 1 { return simdF32x4Extract1(self) }
         if index == 2 { return simdF32x4Extract2(self) }
         if index == 3 { return simdF32x4Extract3(self) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return 0 as f32
 }
 /// Replaces a lane. Traps for negative or out-of-range indices.
@@ -266,8 +271,8 @@ public func F32x4.replaceLane(self: F32x4, index: int, value: f32): F32x4 {
         if index == 1 { return simdF32x4Insert1(self, value) }
         if index == 2 { return simdF32x4Insert2(self, value) }
         if index == 3 { return simdF32x4Insert3(self, value) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return self
 }
 /// Reads the first 4 lanes; a short slice returns None without reading data.
@@ -280,10 +285,12 @@ public func F32x4.loadUnaligned(source: []f32): Option<F32x4> {
 /// A short destination returns false without writes.
 public func F32x4.storeUnaligned(self: F32x4, destination: mut []f32): bool {
     if intrinsics.mutSliceLen<f32>(destination) < (4 as usize) { return false }
-    destination[0] = self.extractLane(0)
-    destination[1] = self.extractLane(1)
-    destination[2] = self.extractLane(2)
-    destination[3] = self.extractLane(3)
+    unsafe {
+        destination[0] = simdF32x4Extract0(self)
+        destination[1] = simdF32x4Extract1(self)
+        destination[2] = simdF32x4Extract2(self)
+        destination[3] = simdF32x4Extract3(self)
+    }
     return true
 }
 
@@ -349,8 +356,8 @@ public func F64x2.extractLane(self: F64x2, index: int): f64 {
     unsafe {
         if index == 0 { return simdF64x2Extract0(self) }
         if index == 1 { return simdF64x2Extract1(self) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return 0 as f64
 }
 /// Replaces a lane. Traps for negative or out-of-range indices.
@@ -358,8 +365,8 @@ public func F64x2.replaceLane(self: F64x2, index: int, value: f64): F64x2 {
     unsafe {
         if index == 0 { return simdF64x2Insert0(self, value) }
         if index == 1 { return simdF64x2Insert1(self, value) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return self
 }
 /// Reads the first 2 lanes; a short slice returns None without reading data.
@@ -372,8 +379,10 @@ public func F64x2.loadUnaligned(source: []f64): Option<F64x2> {
 /// A short destination returns false without writes.
 public func F64x2.storeUnaligned(self: F64x2, destination: mut []f64): bool {
     if intrinsics.mutSliceLen<f64>(destination) < (2 as usize) { return false }
-    destination[0] = self.extractLane(0)
-    destination[1] = self.extractLane(1)
+    unsafe {
+        destination[0] = simdF64x2Extract0(self)
+        destination[1] = simdF64x2Extract1(self)
+    }
     return true
 }
 
@@ -451,8 +460,8 @@ public func I32x4.extractLane(self: I32x4, index: int): i32 {
         if index == 1 { return simdI32x4Extract1(self) }
         if index == 2 { return simdI32x4Extract2(self) }
         if index == 3 { return simdI32x4Extract3(self) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return 0 as i32
 }
 /// Replaces a lane. Traps for negative or out-of-range indices.
@@ -462,8 +471,8 @@ public func I32x4.replaceLane(self: I32x4, index: int, value: i32): I32x4 {
         if index == 1 { return simdI32x4Insert1(self, value) }
         if index == 2 { return simdI32x4Insert2(self, value) }
         if index == 3 { return simdI32x4Insert3(self, value) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return self
 }
 /// Reads the first 4 lanes; a short slice returns None without reading data.
@@ -476,10 +485,12 @@ public func I32x4.loadUnaligned(source: []i32): Option<I32x4> {
 /// A short destination returns false without writes.
 public func I32x4.storeUnaligned(self: I32x4, destination: mut []i32): bool {
     if intrinsics.mutSliceLen<i32>(destination) < (4 as usize) { return false }
-    destination[0] = self.extractLane(0)
-    destination[1] = self.extractLane(1)
-    destination[2] = self.extractLane(2)
-    destination[3] = self.extractLane(3)
+    unsafe {
+        destination[0] = simdI32x4Extract0(self)
+        destination[1] = simdI32x4Extract1(self)
+        destination[2] = simdI32x4Extract2(self)
+        destination[3] = simdI32x4Extract3(self)
+    }
     return true
 }
 
@@ -565,8 +576,8 @@ public func I16x8.extractLane(self: I16x8, index: int): i16 {
         if index == 5 { return simdI16x8Extract5(self) }
         if index == 6 { return simdI16x8Extract6(self) }
         if index == 7 { return simdI16x8Extract7(self) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return 0 as i16
 }
 /// Replaces a lane. Traps for negative or out-of-range indices.
@@ -580,8 +591,8 @@ public func I16x8.replaceLane(self: I16x8, index: int, value: i16): I16x8 {
         if index == 5 { return simdI16x8Insert5(self, value) }
         if index == 6 { return simdI16x8Insert6(self, value) }
         if index == 7 { return simdI16x8Insert7(self, value) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return self
 }
 /// Reads the first 8 lanes; a short slice returns None without reading data.
@@ -594,14 +605,16 @@ public func I16x8.loadUnaligned(source: []i16): Option<I16x8> {
 /// A short destination returns false without writes.
 public func I16x8.storeUnaligned(self: I16x8, destination: mut []i16): bool {
     if intrinsics.mutSliceLen<i16>(destination) < (8 as usize) { return false }
-    destination[0] = self.extractLane(0)
-    destination[1] = self.extractLane(1)
-    destination[2] = self.extractLane(2)
-    destination[3] = self.extractLane(3)
-    destination[4] = self.extractLane(4)
-    destination[5] = self.extractLane(5)
-    destination[6] = self.extractLane(6)
-    destination[7] = self.extractLane(7)
+    unsafe {
+        destination[0] = simdI16x8Extract0(self)
+        destination[1] = simdI16x8Extract1(self)
+        destination[2] = simdI16x8Extract2(self)
+        destination[3] = simdI16x8Extract3(self)
+        destination[4] = simdI16x8Extract4(self)
+        destination[5] = simdI16x8Extract5(self)
+        destination[6] = simdI16x8Extract6(self)
+        destination[7] = simdI16x8Extract7(self)
+    }
     return true
 }
 
@@ -699,8 +712,8 @@ public func U8x16.extractLane(self: U8x16, index: int): u8 {
         if index == 13 { return simdU8x16Extract13(self) }
         if index == 14 { return simdU8x16Extract14(self) }
         if index == 15 { return simdU8x16Extract15(self) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return 0 as u8
 }
 /// Replaces a lane. Traps for negative or out-of-range indices.
@@ -722,8 +735,8 @@ public func U8x16.replaceLane(self: U8x16, index: int, value: u8): U8x16 {
         if index == 13 { return simdU8x16Insert13(self, value) }
         if index == 14 { return simdU8x16Insert14(self, value) }
         if index == 15 { return simdU8x16Insert15(self, value) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return self
 }
 /// Extracts the high bit (bit 7) of each of the 16 `u8` lanes into bits `0..=15` of a `u32`.
@@ -740,22 +753,24 @@ public func U8x16.loadUnaligned(source: []u8): Option<U8x16> {
 /// A short destination returns false without writes.
 public func U8x16.storeUnaligned(self: U8x16, destination: mut []u8): bool {
     if intrinsics.mutSliceLen<u8>(destination) < (16 as usize) { return false }
-    destination[0] = self.extractLane(0)
-    destination[1] = self.extractLane(1)
-    destination[2] = self.extractLane(2)
-    destination[3] = self.extractLane(3)
-    destination[4] = self.extractLane(4)
-    destination[5] = self.extractLane(5)
-    destination[6] = self.extractLane(6)
-    destination[7] = self.extractLane(7)
-    destination[8] = self.extractLane(8)
-    destination[9] = self.extractLane(9)
-    destination[10] = self.extractLane(10)
-    destination[11] = self.extractLane(11)
-    destination[12] = self.extractLane(12)
-    destination[13] = self.extractLane(13)
-    destination[14] = self.extractLane(14)
-    destination[15] = self.extractLane(15)
+    unsafe {
+        destination[0] = simdU8x16Extract0(self)
+        destination[1] = simdU8x16Extract1(self)
+        destination[2] = simdU8x16Extract2(self)
+        destination[3] = simdU8x16Extract3(self)
+        destination[4] = simdU8x16Extract4(self)
+        destination[5] = simdU8x16Extract5(self)
+        destination[6] = simdU8x16Extract6(self)
+        destination[7] = simdU8x16Extract7(self)
+        destination[8] = simdU8x16Extract8(self)
+        destination[9] = simdU8x16Extract9(self)
+        destination[10] = simdU8x16Extract10(self)
+        destination[11] = simdU8x16Extract11(self)
+        destination[12] = simdU8x16Extract12(self)
+        destination[13] = simdU8x16Extract13(self)
+        destination[14] = simdU8x16Extract14(self)
+        destination[15] = simdU8x16Extract15(self)
+    }
     return true
 }
 
@@ -829,8 +844,8 @@ public func I64x2.extractLane(self: I64x2, index: int): i64 {
     unsafe {
         if index == 0 { return simdI64x2Extract0(self) }
         if index == 1 { return simdI64x2Extract1(self) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return 0 as i64
 }
 /// Replaces a lane. Traps for negative or out-of-range indices.
@@ -838,8 +853,8 @@ public func I64x2.replaceLane(self: I64x2, index: int, value: i64): I64x2 {
     unsafe {
         if index == 0 { return simdI64x2Insert0(self, value) }
         if index == 1 { return simdI64x2Insert1(self, value) }
-        intrinsics.abort()
     }
+    simdBoundsAbort()
     return self
 }
 /// Reads the first 2 lanes; a short slice returns None without reading data.
@@ -852,8 +867,10 @@ public func I64x2.loadUnaligned(source: []i64): Option<I64x2> {
 /// A short destination returns false without writes.
 public func I64x2.storeUnaligned(self: I64x2, destination: mut []i64): bool {
     if intrinsics.mutSliceLen<i64>(destination) < (2 as usize) { return false }
-    destination[0] = self.extractLane(0)
-    destination[1] = self.extractLane(1)
+    unsafe {
+        destination[0] = simdI64x2Extract0(self)
+        destination[1] = simdI64x2Extract1(self)
+    }
     return true
 }
 
@@ -890,38 +907,24 @@ public func Mask8x16.splat(value: bool): Mask8x16 {
 /// Builds a mask from individual lane booleans.
 public func Mask8x16.new(v0: bool, v1: bool, v2: bool, v3: bool, v4: bool, v5: bool, v6: bool, v7: bool, v8: bool, v9: bool, v10: bool, v11: bool, v12: bool, v13: bool, v14: bool, v15: bool): Mask8x16 {
     let mut bits = U8x16.splat(0 as u8)
-    let b0 = if v0 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(0, b0)
-    let b1 = if v1 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(1, b1)
-    let b2 = if v2 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(2, b2)
-    let b3 = if v3 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(3, b3)
-    let b4 = if v4 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(4, b4)
-    let b5 = if v5 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(5, b5)
-    let b6 = if v6 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(6, b6)
-    let b7 = if v7 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(7, b7)
-    let b8 = if v8 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(8, b8)
-    let b9 = if v9 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(9, b9)
-    let b10 = if v10 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(10, b10)
-    let b11 = if v11 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(11, b11)
-    let b12 = if v12 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(12, b12)
-    let b13 = if v13 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(13, b13)
-    let b14 = if v14 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(14, b14)
-    let b15 = if v15 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(15, b15)
+    unsafe {
+        bits = simdU8x16Insert0(bits, if v0 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert1(bits, if v1 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert2(bits, if v2 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert3(bits, if v3 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert4(bits, if v4 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert5(bits, if v5 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert6(bits, if v6 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert7(bits, if v7 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert8(bits, if v8 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert9(bits, if v9 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert10(bits, if v10 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert11(bits, if v11 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert12(bits, if v12 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert13(bits, if v13 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert14(bits, if v14 { 255 as u8 } else { 0 as u8 })
+        bits = simdU8x16Insert15(bits, if v15 { 255 as u8 } else { 0 as u8 })
+    }
     return Mask8x16 { bits: bits }
 }
 /// Boolean lane-wise and.
@@ -942,8 +945,8 @@ public func Mask8x16.not(self: Mask8x16): Mask8x16 {
 }
 /// Reads one mask lane; invalid indices trap.
 public func Mask8x16.testLane(self: Mask8x16, index: int): bool {
-    if index < 0 || index >= 16 { unsafe { intrinsics.abort() } return false }
-    return self.bits.extractLane(index * 1) != (0 as u8)
+    if index < 0 || index >= 16 { simdBoundsAbort(); return false }
+    return self.bits.extractLane(index) != (0 as u8)
 }
 /// Packs all 16 boolean lanes into bits `0..=15` of a `u32`.
 public func Mask8x16.bitmask(self: Mask8x16): u32 {
@@ -974,29 +977,31 @@ public func Mask16x8.splat(value: bool): Mask16x8 {
 public func Mask16x8.new(v0: bool, v1: bool, v2: bool, v3: bool, v4: bool, v5: bool, v6: bool, v7: bool): Mask16x8 {
     let mut bits = U8x16.splat(0 as u8)
     let b0 = if v0 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(0, b0)
-    bits = bits.replaceLane(1, b0)
     let b1 = if v1 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(2, b1)
-    bits = bits.replaceLane(3, b1)
     let b2 = if v2 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(4, b2)
-    bits = bits.replaceLane(5, b2)
     let b3 = if v3 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(6, b3)
-    bits = bits.replaceLane(7, b3)
     let b4 = if v4 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(8, b4)
-    bits = bits.replaceLane(9, b4)
     let b5 = if v5 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(10, b5)
-    bits = bits.replaceLane(11, b5)
     let b6 = if v6 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(12, b6)
-    bits = bits.replaceLane(13, b6)
     let b7 = if v7 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(14, b7)
-    bits = bits.replaceLane(15, b7)
+    unsafe {
+        bits = simdU8x16Insert0(bits, b0)
+        bits = simdU8x16Insert1(bits, b0)
+        bits = simdU8x16Insert2(bits, b1)
+        bits = simdU8x16Insert3(bits, b1)
+        bits = simdU8x16Insert4(bits, b2)
+        bits = simdU8x16Insert5(bits, b2)
+        bits = simdU8x16Insert6(bits, b3)
+        bits = simdU8x16Insert7(bits, b3)
+        bits = simdU8x16Insert8(bits, b4)
+        bits = simdU8x16Insert9(bits, b4)
+        bits = simdU8x16Insert10(bits, b5)
+        bits = simdU8x16Insert11(bits, b5)
+        bits = simdU8x16Insert12(bits, b6)
+        bits = simdU8x16Insert13(bits, b6)
+        bits = simdU8x16Insert14(bits, b7)
+        bits = simdU8x16Insert15(bits, b7)
+    }
     return Mask16x8 { bits: bits }
 }
 /// Boolean lane-wise and.
@@ -1017,16 +1022,16 @@ public func Mask16x8.not(self: Mask16x8): Mask16x8 {
 }
 /// Reads one mask lane; invalid indices trap.
 public func Mask16x8.testLane(self: Mask16x8, index: int): bool {
-    if index < 0 || index >= 8 { unsafe { intrinsics.abort() } return false }
+    if index < 0 || index >= 8 { simdBoundsAbort(); return false }
     return self.bits.extractLane(index * 2) != (0 as u8)
 }
 /// True if every lane is true.
 public func Mask16x8.allTrue(self: Mask16x8): bool {
-    return self.testLane(0) && self.testLane(1) && self.testLane(2) && self.testLane(3) && self.testLane(4) && self.testLane(5) && self.testLane(6) && self.testLane(7)
+    return self.bits.highBitmask() == (65535 as u32)
 }
 /// True if at least one lane is true.
 public func Mask16x8.anyTrue(self: Mask16x8): bool {
-    return self.testLane(0) || self.testLane(1) || self.testLane(2) || self.testLane(3) || self.testLane(4) || self.testLane(5) || self.testLane(6) || self.testLane(7)
+    return self.bits.highBitmask() != (0 as u32)
 }
 
 /// Canonical mask of 4 lanes. True occupies every bit of its lane.
@@ -1045,25 +1050,27 @@ public func Mask32x4.splat(value: bool): Mask32x4 {
 public func Mask32x4.new(v0: bool, v1: bool, v2: bool, v3: bool): Mask32x4 {
     let mut bits = U8x16.splat(0 as u8)
     let b0 = if v0 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(0, b0)
-    bits = bits.replaceLane(1, b0)
-    bits = bits.replaceLane(2, b0)
-    bits = bits.replaceLane(3, b0)
     let b1 = if v1 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(4, b1)
-    bits = bits.replaceLane(5, b1)
-    bits = bits.replaceLane(6, b1)
-    bits = bits.replaceLane(7, b1)
     let b2 = if v2 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(8, b2)
-    bits = bits.replaceLane(9, b2)
-    bits = bits.replaceLane(10, b2)
-    bits = bits.replaceLane(11, b2)
     let b3 = if v3 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(12, b3)
-    bits = bits.replaceLane(13, b3)
-    bits = bits.replaceLane(14, b3)
-    bits = bits.replaceLane(15, b3)
+    unsafe {
+        bits = simdU8x16Insert0(bits, b0)
+        bits = simdU8x16Insert1(bits, b0)
+        bits = simdU8x16Insert2(bits, b0)
+        bits = simdU8x16Insert3(bits, b0)
+        bits = simdU8x16Insert4(bits, b1)
+        bits = simdU8x16Insert5(bits, b1)
+        bits = simdU8x16Insert6(bits, b1)
+        bits = simdU8x16Insert7(bits, b1)
+        bits = simdU8x16Insert8(bits, b2)
+        bits = simdU8x16Insert9(bits, b2)
+        bits = simdU8x16Insert10(bits, b2)
+        bits = simdU8x16Insert11(bits, b2)
+        bits = simdU8x16Insert12(bits, b3)
+        bits = simdU8x16Insert13(bits, b3)
+        bits = simdU8x16Insert14(bits, b3)
+        bits = simdU8x16Insert15(bits, b3)
+    }
     return Mask32x4 { bits: bits }
 }
 /// Boolean lane-wise and.
@@ -1084,16 +1091,16 @@ public func Mask32x4.not(self: Mask32x4): Mask32x4 {
 }
 /// Reads one mask lane; invalid indices trap.
 public func Mask32x4.testLane(self: Mask32x4, index: int): bool {
-    if index < 0 || index >= 4 { unsafe { intrinsics.abort() } return false }
+    if index < 0 || index >= 4 { simdBoundsAbort(); return false }
     return self.bits.extractLane(index * 4) != (0 as u8)
 }
 /// True if every lane is true.
 public func Mask32x4.allTrue(self: Mask32x4): bool {
-    return self.testLane(0) && self.testLane(1) && self.testLane(2) && self.testLane(3)
+    return self.bits.highBitmask() == (65535 as u32)
 }
 /// True if at least one lane is true.
 public func Mask32x4.anyTrue(self: Mask32x4): bool {
-    return self.testLane(0) || self.testLane(1) || self.testLane(2) || self.testLane(3)
+    return self.bits.highBitmask() != (0 as u32)
 }
 
 /// Canonical mask of 2 lanes. True occupies every bit of its lane.
@@ -1112,23 +1119,25 @@ public func Mask64x2.splat(value: bool): Mask64x2 {
 public func Mask64x2.new(v0: bool, v1: bool): Mask64x2 {
     let mut bits = U8x16.splat(0 as u8)
     let b0 = if v0 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(0, b0)
-    bits = bits.replaceLane(1, b0)
-    bits = bits.replaceLane(2, b0)
-    bits = bits.replaceLane(3, b0)
-    bits = bits.replaceLane(4, b0)
-    bits = bits.replaceLane(5, b0)
-    bits = bits.replaceLane(6, b0)
-    bits = bits.replaceLane(7, b0)
     let b1 = if v1 { 255 as u8 } else { 0 as u8 }
-    bits = bits.replaceLane(8, b1)
-    bits = bits.replaceLane(9, b1)
-    bits = bits.replaceLane(10, b1)
-    bits = bits.replaceLane(11, b1)
-    bits = bits.replaceLane(12, b1)
-    bits = bits.replaceLane(13, b1)
-    bits = bits.replaceLane(14, b1)
-    bits = bits.replaceLane(15, b1)
+    unsafe {
+        bits = simdU8x16Insert0(bits, b0)
+        bits = simdU8x16Insert1(bits, b0)
+        bits = simdU8x16Insert2(bits, b0)
+        bits = simdU8x16Insert3(bits, b0)
+        bits = simdU8x16Insert4(bits, b0)
+        bits = simdU8x16Insert5(bits, b0)
+        bits = simdU8x16Insert6(bits, b0)
+        bits = simdU8x16Insert7(bits, b0)
+        bits = simdU8x16Insert8(bits, b1)
+        bits = simdU8x16Insert9(bits, b1)
+        bits = simdU8x16Insert10(bits, b1)
+        bits = simdU8x16Insert11(bits, b1)
+        bits = simdU8x16Insert12(bits, b1)
+        bits = simdU8x16Insert13(bits, b1)
+        bits = simdU8x16Insert14(bits, b1)
+        bits = simdU8x16Insert15(bits, b1)
+    }
     return Mask64x2 { bits: bits }
 }
 /// Boolean lane-wise and.
@@ -1149,14 +1158,14 @@ public func Mask64x2.not(self: Mask64x2): Mask64x2 {
 }
 /// Reads one mask lane; invalid indices trap.
 public func Mask64x2.testLane(self: Mask64x2, index: int): bool {
-    if index < 0 || index >= 2 { unsafe { intrinsics.abort() } return false }
+    if index < 0 || index >= 2 { simdBoundsAbort(); return false }
     return self.bits.extractLane(index * 8) != (0 as u8)
 }
 /// True if every lane is true.
 public func Mask64x2.allTrue(self: Mask64x2): bool {
-    return self.testLane(0) && self.testLane(1)
+    return self.bits.highBitmask() == (65535 as u32)
 }
 /// True if at least one lane is true.
 public func Mask64x2.anyTrue(self: Mask64x2): bool {
-    return self.testLane(0) || self.testLane(1)
+    return self.bits.highBitmask() != (0 as u32)
 }

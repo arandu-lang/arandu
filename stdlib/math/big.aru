@@ -39,19 +39,46 @@ import std.core.intrinsics as intrinsics
 
 /// An arbitrary-precision signed integer.
 public struct BigInt {
-    is_neg: bool,
-    inline_len: usize,
     inline_limbs: [4]u64,
     limbs: vec.Vec<u64>,
+    is_neg: bool,
+    inline_len: u8,
+}
+
+struct U128Parts {
+    lo: u64,
+    hi: u64,
+}
+
+@Cold
+func bigDivByZeroAbort(): void {
+    unsafe { intrinsics.abort() }
+}
+
+func mul64Wide(wa: u64, wb: u64): U128Parts {
+    let a_lo = wa & (0xFFFFFFFF as u64)
+    let a_hi = wa >> (32 as u64)
+    let b_lo = wb & (0xFFFFFFFF as u64)
+    let b_hi = wb >> (32 as u64)
+
+    let p0 = a_lo * b_lo
+    let p1 = a_lo * b_hi
+    let p2 = a_hi * b_lo
+    let p3 = a_hi * b_hi
+
+    let cy0 = (p0 >> (32 as u64)) + (p1 & (0xFFFFFFFF as u64)) + (p2 & (0xFFFFFFFF as u64))
+    let lo = (p0 & (0xFFFFFFFF as u64)) | (cy0 << (32 as u64))
+    let hi = p3 + (p1 >> (32 as u64)) + (p2 >> (32 as u64)) + (cy0 >> (32 as u64))
+    return U128Parts { lo: lo, hi: hi }
 }
 
 /// Zero constant.
 public func BigInt.zero(): BigInt {
     return BigInt {
-        is_neg: false,
-        inline_len: 0 as usize,
         inline_limbs: [0 as u64; 4],
         limbs: vec.Vec<u64>.new(),
+        is_neg: false,
+        inline_len: 0 as u8,
     }
 }
 
@@ -60,19 +87,19 @@ func bigIntWithCapacity(cap: usize): BigInt {
         return BigInt.zero()
     }
     return BigInt {
-        is_neg: false,
-        inline_len: 0 as usize,
         inline_limbs: [0 as u64; 4],
         limbs: vec.Vec<u64>.withCapacity(cap),
+        is_neg: false,
+        inline_len: 0 as u8,
     }
 }
 
 func bigIntFromSingle(isNeg: bool, limb: u64): BigInt {
     return BigInt {
-        is_neg: isNeg,
-        inline_len: 1 as usize,
         inline_limbs: [limb, 0 as u64, 0 as u64, 0 as u64],
         limbs: vec.Vec<u64>.new(),
+        is_neg: isNeg,
+        inline_len: 1 as u8,
     }
 }
 
@@ -84,17 +111,18 @@ func BigInt.limbLen(self: ref BigInt): usize {
     if self.limbs.len() > (0 as usize) {
         return self.limbs.len()
     }
-    return self.inline_len
+    return self.inline_len as usize
 }
 
 func BigInt.limbAt(self: ref BigInt, index: usize): u64 {
     if self.limbs.len() > (0 as usize) {
-        match self.limbs.get(index) {
-            Option.Some(w) => { return *w }
-            Option.None => { return 0 as u64 }
+        let s = self.limbs.asSlice()
+        if index < slice.len(s) {
+            return s[index]
         }
+        return 0 as u64
     }
-    if index < self.inline_len {
+    if index < (self.inline_len as usize) {
         return self.inline_limbs[index]
     }
     return 0 as u64
@@ -102,26 +130,31 @@ func BigInt.limbAt(self: ref BigInt, index: usize): u64 {
 
 func BigInt.setLimbAt(self: mut ref BigInt, index: usize, value: u64): void {
     if self.limbs.len() > (0 as usize) {
-        let _ = self.limbs.set(index, value)
+        let ms = self.limbs.asMutSlice()
+        if index < slice.len(ms) {
+            ms[index] = value
+        }
         return
     }
-    if index < self.inline_len {
+    if index < (self.inline_len as usize) {
         self.inline_limbs[index] = value
     }
 }
 
+@Cold
 func BigInt.spillInline(self: mut ref BigInt, minCap: usize): void {
     if self.limbs.len() > (0 as usize) {
         return
     }
     let cap = if minCap > (8 as usize) { minCap } else { 8 as usize }
     let mut v = vec.Vec<u64>.withCapacity(cap)
+    let len = self.inline_len as usize
     let mut i: usize = 0 as usize
-    while i < self.inline_len {
+    while i < len {
         v.push(self.inline_limbs[i])
         i = i + (1 as usize)
     }
-    self.inline_len = 0 as usize
+    self.inline_len = 0 as u8
     self.limbs = v
 }
 
@@ -175,9 +208,9 @@ public func BigInt.pushLimb(self: mut ref BigInt, limb: u64): void {
         self.limbs.push(limb)
         return
     }
-    if self.inline_len < (4 as usize) {
-        self.inline_limbs[self.inline_len] = limb
-        self.inline_len = self.inline_len + (1 as usize)
+    if self.inline_len < (4 as u8) {
+        self.inline_limbs[self.inline_len as usize] = limb
+        self.inline_len = self.inline_len + (1 as u8)
         return
     }
     self.spillInline(8 as usize)
@@ -190,9 +223,8 @@ public func BigInt.trim(self: mut ref BigInt): void {
         let mut i = self.limbs.len()
         while i > (0 as usize) {
             let idx = i - (1 as usize)
-            if let Option.Some(word) = self.limbs.get(idx) {
-                if *word != 0 as u64 { break }
-            }
+            let s = self.limbs.asSlice()
+            if s[idx] != (0 as u64) { break }
             let _ = self.limbs.pop()
             i = idx
         }
@@ -201,14 +233,14 @@ public func BigInt.trim(self: mut ref BigInt): void {
         }
         return
     }
-    while self.inline_len > (0 as usize) {
-        let idx = self.inline_len - (1 as usize)
+    while self.inline_len > (0 as u8) {
+        let idx = (self.inline_len - (1 as u8)) as usize
         if self.inline_limbs[idx] != (0 as u64) {
             break
         }
-        self.inline_len = idx
+        self.inline_len = self.inline_len - (1 as u8)
     }
-    if self.inline_len == (0 as usize) {
+    if self.inline_len == (0 as u8) {
         self.is_neg = false
     }
 }
@@ -228,10 +260,12 @@ public func BigInt.getLimb(self: ref BigInt, index: usize): u64 {
 public func BigInt.isZero(self: ref BigInt): bool {
     let count = self.limbLen()
     if count == (0 as usize) { return true }
-    let mut i = 0 as usize
-    while i < count {
-        if self.limbAt(i) != (0 as u64) { return false }
-        i = i + (1 as usize)
+    if self.limbAt(count - (1 as usize)) != (0 as u64) { return false }
+    let mut i = count - (1 as usize)
+    while i > (0 as usize) {
+        let idx = i - (1 as usize)
+        if self.limbAt(idx) != (0 as u64) { return false }
+        i = idx
     }
     return true
 }
@@ -252,24 +286,17 @@ public func BigInt.negate(self: mut ref BigInt): void {
 public func BigInt.clone(self: ref BigInt): BigInt {
     if !self.usesHeap() {
         return BigInt {
-            is_neg: self.is_neg,
-            inline_len: self.inline_len,
             inline_limbs: self.inline_limbs,
             limbs: vec.Vec<u64>.new(),
+            is_neg: self.is_neg,
+            inline_len: self.inline_len,
         }
     }
-    let mut limbs = vec.Vec<u64>.withCapacity(self.limbs.len())
-    let s = self.limbs.asSlice()
-    let mut i: usize = 0
-    while i < slice.len(s) {
-        limbs.push(s[i])
-        i = i + (1 as usize)
-    }
     return BigInt {
-        is_neg: self.is_neg,
-        inline_len: 0 as usize,
         inline_limbs: [0 as u64; 4],
-        limbs: limbs,
+        limbs: vec.Vec<u64>.from(self.limbs.asSlice()),
+        is_neg: self.is_neg,
+        inline_len: 0 as u8,
     }
 }
 
@@ -361,6 +388,35 @@ func subLimbs(a: ref BigInt, b: ref BigInt): BigInt {
 
 /// Adds two `BigInt`s.
 public func BigInt.add(self: ref BigInt, other: ref BigInt): BigInt {
+    if self.limbs.len() == (0 as usize) && other.limbs.len() == (0 as usize) && self.inline_len <= (1 as u8) && other.inline_len <= (1 as u8) {
+        let wa = if self.inline_len == (0 as u8) { 0 as u64 } else { self.inline_limbs[0] }
+        let wb = if other.inline_len == (0 as u8) { 0 as u64 } else { other.inline_limbs[0] }
+        if wa == (0 as u64) {
+            return if wb == (0 as u64) { BigInt.zero() } else { bigIntFromSingle(other.is_neg, wb) }
+        }
+        if wb == (0 as u64) {
+            return bigIntFromSingle(self.is_neg, wa)
+        }
+        if self.is_neg == other.is_neg {
+            let sum = wa + wb
+            if sum < wa {
+                return BigInt {
+                    inline_limbs: [sum, 1 as u64, 0 as u64, 0 as u64],
+                    limbs: vec.Vec<u64>.new(),
+                    is_neg: self.is_neg,
+                    inline_len: 2 as u8,
+                }
+            }
+            return bigIntFromSingle(self.is_neg, sum)
+        }
+        if wa == wb {
+            return BigInt.zero()
+        }
+        if wa > wb {
+            return bigIntFromSingle(self.is_neg, wa - wb)
+        }
+        return bigIntFromSingle(other.is_neg, wb - wa)
+    }
     if self.is_neg == other.is_neg {
         let mut sum = addLimbs(self, other)
         sum.is_neg = self.is_neg
@@ -387,6 +443,35 @@ public func BigInt.add(self: ref BigInt, other: ref BigInt): BigInt {
 
 /// Subtracts `other` from `self`.
 public func BigInt.sub(self: ref BigInt, other: ref BigInt): BigInt {
+    if self.limbs.len() == (0 as usize) && other.limbs.len() == (0 as usize) && self.inline_len <= (1 as u8) && other.inline_len <= (1 as u8) {
+        let wa = if self.inline_len == (0 as u8) { 0 as u64 } else { self.inline_limbs[0] }
+        let wb = if other.inline_len == (0 as u8) { 0 as u64 } else { other.inline_limbs[0] }
+        if wb == (0 as u64) {
+            return if wa == (0 as u64) { BigInt.zero() } else { bigIntFromSingle(self.is_neg, wa) }
+        }
+        if wa == (0 as u64) {
+            return bigIntFromSingle(!other.is_neg, wb)
+        }
+        if self.is_neg != other.is_neg {
+            let sum = wa + wb
+            if sum < wa {
+                return BigInt {
+                    inline_limbs: [sum, 1 as u64, 0 as u64, 0 as u64],
+                    limbs: vec.Vec<u64>.new(),
+                    is_neg: self.is_neg,
+                    inline_len: 2 as u8,
+                }
+            }
+            return bigIntFromSingle(self.is_neg, sum)
+        }
+        if wa == wb {
+            return BigInt.zero()
+        }
+        if wa > wb {
+            return bigIntFromSingle(self.is_neg, wa - wb)
+        }
+        return bigIntFromSingle(!self.is_neg, wb - wa)
+    }
     if self.is_neg != other.is_neg {
         // Signs differ: magnitude addition keeps this sign.
         let mut sum = addLimbs(self, other)
@@ -417,16 +502,25 @@ public func BigInt.mul(self: ref BigInt, other: ref BigInt): BigInt {
     }
     let la = self.limbLen()
     let lb = other.limbLen()
-    let totalLen = la + lb
-    let mut res = bigIntWithCapacity(totalLen)
-    if totalLen <= (4 as usize) {
-        res.inline_len = totalLen
-    } else {
-        let mut k = 0 as usize
-        while k < totalLen {
-            res.limbs.push(0 as u64)
-            k = k + (1 as usize)
+    let neg = self.is_neg != other.is_neg
+    if la == (1 as usize) && lb == (1 as usize) {
+        let prod = mul64Wide(self.limbAt(0 as usize), other.limbAt(0 as usize))
+        if prod.hi == (0 as u64) {
+            return bigIntFromSingle(neg, prod.lo)
         }
+        return BigInt {
+            inline_limbs: [prod.lo, prod.hi, 0 as u64, 0 as u64],
+            limbs: vec.Vec<u64>.new(),
+            is_neg: neg,
+            inline_len: 2 as u8,
+        }
+    }
+    let totalLen = la + lb
+    let mut res = BigInt.zero()
+    if totalLen <= (4 as usize) {
+        res.inline_len = totalLen as u8
+    } else {
+        res.limbs = vec.Vec<u64>.filled(0 as u64, totalLen)
     }
 
     let mut i = 0 as usize
@@ -439,26 +533,12 @@ public func BigInt.mul(self: ref BigInt, other: ref BigInt): BigInt {
             let idx = i + j
             let current = res.limbAt(idx)
 
-            // 64x64 -> 128 bit multiplication decomposed into 32-bit halves
-            let a_lo = (wa & 0xFFFFFFFF as u64)
-            let a_hi = (wa >> (32 as u64))
-            let b_lo = (wb & 0xFFFFFFFF as u64)
-            let b_hi = (wb >> (32 as u64))
-
-            let p0 = a_lo * b_lo
-            let p1 = a_lo * b_hi
-            let p2 = a_hi * b_lo
-            let p3 = a_hi * b_hi
-
-            let cy0 = (p0 >> (32 as u64)) + (p1 & 0xFFFFFFFF as u64) + (p2 & 0xFFFFFFFF as u64)
-            let lo = (p0 & 0xFFFFFFFF as u64) | (cy0 << (32 as u64))
-            let hi = p3 + (p1 >> (32 as u64)) + (p2 >> (32 as u64)) + (cy0 >> (32 as u64))
-
-            let sum1 = current + lo
+            let prod = mul64Wide(wa, wb)
+            let sum1 = current + prod.lo
             let c1 = if sum1 < current { 1 as u64 } else { 0 as u64 }
             let sum2 = sum1 + carry
             let c2 = if sum2 < sum1 { 1 as u64 } else { 0 as u64 }
-            carry = hi + c1 + c2
+            carry = prod.hi + c1 + c2
 
             res.setLimbAt(idx, sum2)
             j = j + (1 as usize)
@@ -466,37 +546,185 @@ public func BigInt.mul(self: ref BigInt, other: ref BigInt): BigInt {
         i = i + (1 as usize)
     }
 
-    res.is_neg = self.is_neg != other.is_neg
+    res.is_neg = neg
     res.trim()
     return res
 }
 
+func BigInt.addMagAssign(self: mut ref BigInt, other: ref BigInt): void {
+    let lb = other.limbLen()
+    if lb == (0 as usize) {
+        return
+    }
+    let la = self.limbLen()
+    let maxLen = if la > lb { la } else { lb }
+    if maxLen > (4 as usize) && !self.usesHeap() {
+        self.spillInline(maxLen + (1 as usize))
+    }
+    while self.limbLen() < maxLen {
+        self.pushLimb(0 as u64)
+    }
+    let mut carry = 0 as u64
+    let mut i = 0 as usize
+    while i < maxLen {
+        if i >= lb && carry == (0 as u64) {
+            break
+        }
+        let wa = self.limbAt(i)
+        let wb = if i < lb { other.limbAt(i) } else { 0 as u64 }
+        let sum1 = wa + wb
+        let c1 = if sum1 < wa { 1 as u64 } else { 0 as u64 }
+        let sum2 = sum1 + carry
+        let c2 = if sum2 < sum1 { 1 as u64 } else { 0 as u64 }
+        carry = c1 + c2
+        self.setLimbAt(i, sum2)
+        i = i + (1 as usize)
+    }
+    if carry > (0 as u64) {
+        self.pushLimb(carry)
+    }
+}
+
+func BigInt.subMagAssign(self: mut ref BigInt, other: ref BigInt): void {
+    let la = self.limbLen()
+    let lb = other.limbLen()
+    let mut borrow = 0 as u64
+    let mut i = 0 as usize
+    while i < la {
+        if i >= lb && borrow == (0 as u64) {
+            break
+        }
+        let wa = self.limbAt(i)
+        let wb = if i < lb { other.limbAt(i) } else { 0 as u64 }
+        let diff1 = wa - borrow
+        let b1 = if wa < borrow { 1 as u64 } else { 0 as u64 }
+        let diff2 = diff1 - wb
+        let b2 = if diff1 < wb { 1 as u64 } else { 0 as u64 }
+        borrow = b1 + b2
+        self.setLimbAt(i, diff2)
+        i = i + (1 as usize)
+    }
+    self.trim()
+}
+
+/// Multiplies `self` by an unsigned 64-bit factor in-place.
+public func BigInt.mulU64Assign(self: mut ref BigInt, factor: u64): void {
+    if self.isZero() || factor == (1 as u64) {
+        return
+    }
+    if factor == (0 as u64) {
+        self.is_neg = false
+        self.inline_len = 0 as u8
+        self.limbs.clear()
+        return
+    }
+    let count = self.limbLen()
+    let mut carry = 0 as u64
+    let mut i = 0 as usize
+    while i < count {
+        let p = mul64Wide(self.limbAt(i), factor)
+        let sum = p.lo + carry
+        let c = if sum < p.lo { 1 as u64 } else { 0 as u64 }
+        self.setLimbAt(i, sum)
+        carry = p.hi + c
+        i = i + (1 as usize)
+    }
+    if carry > (0 as u64) {
+        self.pushLimb(carry)
+    }
+}
+
+/// Adds an unsigned 64-bit integer to `self` in-place (preserving sign when positive/zero).
+public func BigInt.addU64Assign(self: mut ref BigInt, rhs: u64): void {
+    if rhs == (0 as u64) {
+        return
+    }
+    if self.isZero() {
+        self.assignFrom(bigIntFromSingle(false, rhs))
+        return
+    }
+    let other = bigIntFromSingle(false, rhs)
+    self.addAssign(ref other)
+}
+
 /// Adds `other` into `self` in-place.
 public func BigInt.addAssign(self: mut ref BigInt, other: ref BigInt): void {
-    let sum = self.add(other)
-    self.assignFrom(sum)
+    if other.isZero() {
+        return
+    }
+    if self.isZero() {
+        self.assignFrom(other.clone())
+        return
+    }
+    if self.is_neg == other.is_neg {
+        self.addMagAssign(other)
+        return
+    }
+    match cmpMagnitude(self, other) {
+        Equal => {
+            self.is_neg = false
+            self.inline_len = 0 as u8
+            self.limbs.clear()
+        }
+        Greater => {
+            self.subMagAssign(other)
+        }
+        Less => {
+            let mut diff = subLimbs(other, self)
+            diff.is_neg = other.is_neg
+            self.assignFrom(diff)
+        }
+    }
 }
 
 /// Subtracts `other` from `self` in-place.
 public func BigInt.subAssign(self: mut ref BigInt, other: ref BigInt): void {
-    let diff = self.sub(other)
-    self.assignFrom(diff)
+    if other.isZero() {
+        return
+    }
+    if self.isZero() {
+        let mut cloned = other.clone()
+        cloned.is_neg = !other.is_neg
+        self.assignFrom(cloned)
+        return
+    }
+    if self.is_neg != other.is_neg {
+        self.addMagAssign(other)
+        return
+    }
+    match cmpMagnitude(self, other) {
+        Equal => {
+            self.is_neg = false
+            self.inline_len = 0 as u8
+            self.limbs.clear()
+        }
+        Greater => {
+            self.subMagAssign(other)
+        }
+        Less => {
+            let mut diff = subLimbs(other, self)
+            diff.is_neg = !self.is_neg
+            self.assignFrom(diff)
+        }
+    }
 }
 
 /// Multiplies `self` by `other` in-place.
 public func BigInt.mulAssign(self: mut ref BigInt, other: ref BigInt): void {
+    if !other.usesHeap() && other.inline_len == (1 as u8) {
+        self.mulU64Assign(other.inline_limbs[0])
+        if !self.isZero() {
+            self.is_neg = self.is_neg != other.is_neg
+        }
+        return
+    }
     let prod = self.mul(other)
     self.assignFrom(prod)
 }
 
 func bitsInU64(val: u64): usize {
-    let mut bits: usize = 0
-    let mut v = val
-    while v > (0 as u64) {
-        bits = bits + (1 as usize)
-        v = v >> (1 as u64)
-    }
-    return bits
+    if val == (0 as u64) { return 0 as usize }
+    return (64 as usize) - (intrinsics.bitLeadingZeros64(val) as usize)
 }
 
 /// Returns the number of bits in the magnitude of this `BigInt`.
@@ -598,7 +826,7 @@ func divRemMagnitude(a: ref BigInt, b: ref BigInt): BigIntDivResult {
         match cmpMagnitude(ref rem, b) {
             Less => {}
             _ => {
-                rem = subLimbs(ref rem, b)
+                rem.subMagAssign(b)
                 quot.setBit(bitIdx)
             }
         }
@@ -616,7 +844,7 @@ func divRemMagnitude(a: ref BigInt, b: ref BigInt): BigIntDivResult {
 /// Aborts if `other` is zero.
 public func BigInt.divRem(self: ref BigInt, other: ref BigInt): BigIntDivResult {
     if other.isZero() {
-        unsafe { intrinsics.abort() }
+        bigDivByZeroAbort()
     }
     if self.isZero() {
         return BigIntDivResult {
@@ -636,14 +864,12 @@ public func BigInt.divRem(self: ref BigInt, other: ref BigInt): BigIntDivResult 
 
 /// Integer division: returns the quotient of `self` divided by `other`.
 public func BigInt.div(self: ref BigInt, other: ref BigInt): BigInt {
-    let res = self.divRem(other)
-    return res.quotient.clone()
+    return self.divRem(other).quotient
 }
 
 /// Integer remainder: returns `self % other`.
 public func BigInt.rem(self: ref BigInt, other: ref BigInt): BigInt {
-    let res = self.divRem(other)
-    return res.remainder.clone()
+    return self.divRem(other).remainder
 }
 
 /// Divides `self` by `other` in-place.
@@ -700,39 +926,56 @@ public func BigDecimal.clone(self: ref BigDecimal): BigDecimal {
     return BigDecimal.new(self.mantissa.clone(), self.scale)
 }
 
+func scaleByPow10InPlace(v: mut ref BigInt, steps: u64): void {
+    let mut rem = steps
+    while rem >= (18 as u64) {
+        v.mulU64Assign(1000000000000000000 as u64)
+        rem = rem - (18 as u64)
+    }
+    if rem > (0 as u64) {
+        let mut factor = 1 as u64
+        while rem > (0 as u64) {
+            factor = factor * (10 as u64)
+            rem = rem - (1 as u64)
+        }
+        v.mulU64Assign(factor)
+    }
+}
+
 /// Adds two decimals with automatic decimal scale alignment.
 public func BigDecimal.add(self: ref BigDecimal, other: ref BigDecimal): BigDecimal {
     if self.scale == other.scale {
         return BigDecimal.new(self.mantissa.add(ref other.mantissa), self.scale)
     }
     if self.scale > other.scale {
-        let diff = (self.scale - other.scale) as u32
+        let diff = (self.scale - other.scale) as u64
         let mut scaledOther = other.mantissa.clone()
-        let mut step: u32 = 0 as u32
-        let ten = BigInt.fromInt(10)
-        while step < diff {
-            scaledOther = scaledOther.mul(ref ten)
-            step = step + 1 as u32
-        }
-        return BigDecimal.new(self.mantissa.add(ref scaledOther), self.scale)
-    } else {
-        let diff = (other.scale - self.scale) as u32
-        let mut scaledSelf = self.mantissa.clone()
-        let mut step: u32 = 0 as u32
-        let ten = BigInt.fromInt(10)
-        while step < diff {
-            scaledSelf = scaledSelf.mul(ref ten)
-            step = step + 1 as u32
-        }
-        return BigDecimal.new(scaledSelf.add(ref other.mantissa), other.scale)
+        scaleByPow10InPlace(mut ref scaledOther, diff)
+        scaledOther.addAssign(ref self.mantissa)
+        return BigDecimal.new(scaledOther, self.scale)
     }
+    let diff = (other.scale - self.scale) as u64
+    let mut scaledSelf = self.mantissa.clone()
+    scaleByPow10InPlace(mut ref scaledSelf, diff)
+    scaledSelf.addAssign(ref other.mantissa)
+    return BigDecimal.new(scaledSelf, other.scale)
 }
 
 /// Subtracts `other` from `self` with automatic decimal scale alignment.
 public func BigDecimal.sub(self: ref BigDecimal, other: ref BigDecimal): BigDecimal {
-    let mut negOther = other.clone()
-    negOther.mantissa.is_neg = !negOther.mantissa.is_neg
-    return self.add(ref negOther)
+    if self.scale == other.scale {
+        return BigDecimal.new(self.mantissa.sub(ref other.mantissa), self.scale)
+    }
+    if self.scale > other.scale {
+        let diff = (self.scale - other.scale) as u64
+        let mut scaledOther = other.mantissa.clone()
+        scaleByPow10InPlace(mut ref scaledOther, diff)
+        return BigDecimal.new(self.mantissa.sub(ref scaledOther), self.scale)
+    }
+    let diff = (other.scale - self.scale) as u64
+    let mut scaledSelf = self.mantissa.clone()
+    scaleByPow10InPlace(mut ref scaledSelf, diff)
+    return BigDecimal.new(scaledSelf.sub(ref other.mantissa), other.scale)
 }
 
 /// Negates this `BigDecimal` in-place.

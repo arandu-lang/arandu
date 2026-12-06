@@ -1265,4 +1265,324 @@ mod tests {
             "nested inner loop header with aggregate param must remain rejected"
         );
     }
+
+    #[test]
+    fn acyclic_str_block_param_diamond_passes_and_cyclic_fails() {
+        use crate::literal_pool::AmirLiteralPool;
+        use arandu_middle::amir::program::extend_block_range;
+        use arandu_middle::amir::{AmirConstant, AmirStmtTable, BlockId, BlockParam, LocalId};
+
+        let interner = TypeInterner::new();
+        let mut symbols = SymbolTable::new(0);
+        let scope = symbols.global_scope();
+        let name = symbols
+            .define(scope, "f", SymbolKind::Func, crate::Span::new(0, 0, 0))
+            .unwrap();
+        let str_ty = interner.intern(ArType::Primitive(Primitive::Str));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+
+        let mut pool = AmirLiteralPool::default();
+        let lit_empty = AmirOperand::Constant(AmirConstant::Pool(pool.intern_str("")));
+
+        // Acyclic diamond: bb0 branches to bb1 (empty lit) and bb2 (StrSubslice(param 1)),
+        // joining at bb3(_5: str) -> return _5.
+        let mut stmts = AmirStmtTable::new();
+        let mut r2 = DenseRange::empty();
+        let sub_stmt = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(4),
+            rhs: AmirRvalue::StrSubslice {
+                source: AmirOperand::Copy(TempId::from_usize(1)),
+                start: AmirOperand::Copy(TempId::from_usize(3)),
+                len: AmirOperand::Copy(TempId::from_usize(3)),
+            },
+        });
+        extend_block_range(&mut r2, sub_stmt);
+        let mut r3 = DenseRange::empty();
+        let ret_stmt = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(0),
+            rhs: AmirRvalue::Use(AmirOperand::Copy(TempId::from_usize(5))),
+        });
+        extend_block_range(&mut r3, ret_stmt);
+
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: vec![lit_empty],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: r2,
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: vec![AmirOperand::Move(TempId::from_usize(4))],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange { start: 0, len: 1 },
+                statements: r3,
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let acyclic_func = AmirFunc {
+            symbol: name,
+            return_type: str_ty,
+            receiver: None,
+            params: vec![
+                TempId::from_usize(1),
+                TempId::from_usize(2),
+                TempId::from_usize(3),
+            ],
+            locals: Vec::new(),
+            temps: vec![
+                temp(0, str_ty),
+                temp(1, str_ty),
+                temp(2, bool_ty),
+                temp(3, usize_ty),
+                temp(4, str_ty),
+                temp(5, str_ty),
+            ],
+            blocks,
+            block_params: vec![BlockParam {
+                id: TempId::from_usize(5),
+                local: LocalId::from_usize(0),
+                ty: str_ty,
+                from: None,
+                moved: false,
+            }],
+            stmts,
+            cfg,
+        };
+        assert!(
+            safe(&acyclic_func, &symbols, &interner),
+            "acyclic diamond str BlockParam must pass scratch safety"
+        );
+
+        // Cyclic back-edge feeding a str BlockParam must still be rejected.
+        let mut c_stmts = AmirStmtTable::new();
+        let mut c_r2 = DenseRange::empty();
+        let c_ret = c_stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(0),
+            rhs: AmirRvalue::Use(AmirOperand::Copy(TempId::from_usize(3))),
+        });
+        extend_block_range(&mut c_r2, c_ret);
+        let c_blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![AmirOperand::Copy(TempId::from_usize(1))],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange { start: 0, len: 1 },
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: vec![lit_empty],
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: c_r2,
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let c_cfg = compute_cfg_edges(&c_blocks);
+        let cyclic_func = AmirFunc {
+            symbol: name,
+            return_type: str_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(1), TempId::from_usize(2)],
+            locals: Vec::new(),
+            temps: vec![
+                temp(0, str_ty),
+                temp(1, str_ty),
+                temp(2, bool_ty),
+                temp(3, str_ty),
+            ],
+            blocks: c_blocks,
+            block_params: vec![BlockParam {
+                id: TempId::from_usize(3),
+                local: LocalId::from_usize(0),
+                ty: str_ty,
+                from: None,
+                moved: false,
+            }],
+            stmts: c_stmts,
+            cfg: c_cfg,
+        };
+        assert!(
+            !safe(&cyclic_func, &symbols, &interner),
+            "cyclic str BlockParam must remain rejected"
+        );
+    }
+
+    #[test]
+    fn acyclic_option_ref_block_param_is_scratch_safe_and_cyclic_rejected() {
+        use arandu_middle::amir::{BlockId, BlockParam, LocalId};
+
+        let interner = TypeInterner::new();
+        let mut symbols = SymbolTable::new(0);
+        let scope = symbols.global_scope();
+        let name = symbols
+            .define(scope, "f", SymbolKind::Func, crate::Span::new(0, 0, 0))
+            .unwrap();
+        let i64_ty = interner.intern(ArType::Primitive(Primitive::I64));
+        let ref_i64 = interner.intern(ArType::Ref(i64_ty));
+        let opt_ref = interner.intern(ArType::Option(ref_i64));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: vec![AmirOperand::Copy(TempId::from_usize(1))],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: vec![AmirOperand::Copy(TempId::from_usize(1))],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange { start: 0, len: 1 },
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let acyclic_func = AmirFunc {
+            symbol: name,
+            return_type: opt_ref,
+            receiver: None,
+            params: vec![TempId::from_usize(1), TempId::from_usize(2)],
+            locals: Vec::new(),
+            temps: vec![
+                temp(0, opt_ref),
+                temp(1, opt_ref),
+                temp(2, bool_ty),
+                temp(3, opt_ref),
+            ],
+            blocks,
+            block_params: vec![BlockParam {
+                id: TempId::from_usize(3),
+                local: LocalId::from_usize(0),
+                ty: opt_ref,
+                from: None,
+                moved: false,
+            }],
+            stmts: Default::default(),
+            cfg,
+        };
+        assert!(
+            safe(&acyclic_func, &symbols, &interner),
+            "acyclic Option<ref i64> BlockParam join must pass scratch safety"
+        );
+
+        let c_blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![AmirOperand::Copy(TempId::from_usize(1))],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange { start: 0, len: 1 },
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: vec![AmirOperand::Copy(TempId::from_usize(3))],
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let c_cfg = compute_cfg_edges(&c_blocks);
+        let cyclic_func = AmirFunc {
+            symbol: name,
+            return_type: opt_ref,
+            receiver: None,
+            params: vec![TempId::from_usize(1), TempId::from_usize(2)],
+            locals: Vec::new(),
+            temps: vec![
+                temp(0, opt_ref),
+                temp(1, opt_ref),
+                temp(2, bool_ty),
+                temp(3, opt_ref),
+            ],
+            blocks: c_blocks,
+            block_params: vec![BlockParam {
+                id: TempId::from_usize(3),
+                local: LocalId::from_usize(0),
+                ty: opt_ref,
+                from: None,
+                moved: false,
+            }],
+            stmts: Default::default(),
+            cfg: c_cfg,
+        };
+        assert!(
+            !safe(&cyclic_func, &symbols, &interner),
+            "cyclic Option<ref i64> BlockParam must remain rejected"
+        );
+    }
 }

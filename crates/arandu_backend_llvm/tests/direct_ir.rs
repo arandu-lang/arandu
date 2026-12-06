@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use arandu_backend_cranelift::CraneliftBackend;
-use arandu_backend_llvm::emit_llvm_ir;
+use arandu_backend_llvm::{emit_llvm_ir, emit_llvm_ir_with_alias_metadata};
+use arandu_middle::alias_metadata::{FuncAliasMetadata, ProgramAliasMetadata};
 use arandu_middle::amir::{AmirProgram, VectorOp};
 use arandu_middle::types::VectorType;
 use arandu_semantics::{
@@ -1620,6 +1621,75 @@ func main(): int {
     );
     verify(&ir);
     assert_eq!(run_cranelift(source), 42);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
+}
+
+#[test]
+fn emits_readonly_param_and_struct_field_tbaa_excluding_unions() {
+    let source = r#"
+struct Pair {
+    a: i64,
+    b: f64,
+}
+
+@Union
+struct Bits {
+    i: i64,
+    f: f64,
+}
+
+func read_ref(x: ref int): int {
+    return *x
+}
+
+func sum_pair(p: Pair): i64 {
+    return p.a + (p.b as i64)
+}
+
+func read_union(u: Bits): i64 {
+    unsafe {
+        return u.i
+    }
+}
+
+func main(): int {
+    let v: int = 12
+    let p = Pair { a: 20, b: 10.0 }
+    let u = Bits { i: 0 }
+    let total = read_ref(ref v) + (sum_pair(p) as int) + (read_union(u) as int)
+    return total
+}
+"#;
+    let (amir, tc) = compile_src(source);
+    let mut meta = ProgramAliasMetadata::default();
+    for func in &amir.funcs {
+        if tc.symbols.get(func.symbol).name.as_str() == "read_ref" {
+            let mut f_meta = FuncAliasMetadata::default();
+            for &p in &func.params {
+                f_meta.memory_attrs.read_only_params.push(p);
+                f_meta.memory_attrs.no_alias_params.push(p);
+            }
+            meta.funcs.insert(func.symbol, f_meta);
+        }
+    }
+    let ir = emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, Some(&meta))
+        .expect("LLVM emission with alias metadata failed");
+
+    assert!(
+        ir.contains("noalias readonly nonnull align"),
+        "expected noalias readonly on ref int parameter:\n{ir}"
+    );
+    assert!(
+        ir.contains("!\"Pair\", !"),
+        "expected struct-path TBAA type node for Pair:\n{ir}"
+    );
+    assert!(
+        !ir.contains("!\"Bits\", !"),
+        "union Bits must NOT emit struct-path TBAA type node:\n{ir}"
+    );
+    verify(&ir);
     if let Some(rc) = run(&ir) {
         assert_eq!(rc, 42);
     }

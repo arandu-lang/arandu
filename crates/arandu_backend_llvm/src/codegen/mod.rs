@@ -5,6 +5,7 @@
 //! with `llvm-as`. Execution links through `clang` and the packaged runtime;
 //! `lli` does not resolve Arandu runtime symbols, so the CLI refuses it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,7 +97,7 @@ pub(super) struct ModuleEmitter<'a> {
     host_runtime_refs: RefCell<BTreeMap<SymbolId, BTreeSet<String>>>,
     metadata_nodes: RefCell<Vec<String>>,
     branch_weights_cache: RefCell<BTreeMap<(u32, u32), usize>>,
-    tbaa_nodes: RefCell<BTreeMap<&'static str, usize>>,
+    tbaa_nodes: RefCell<BTreeMap<Cow<'static, str>, usize>>,
     trap_helpers: RefCell<BTreeMap<String, arandu_middle::amir::TrapKind>>,
     alias_metadata: Option<&'a ProgramAliasMetadata>,
 }

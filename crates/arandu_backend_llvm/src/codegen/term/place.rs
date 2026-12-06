@@ -4,11 +4,21 @@ use arandu_middle::{Diagnostic, SymbolId};
 
 use super::super::{FuncEmitter, ice, local_name};
 
+pub(in crate::codegen) type StructFieldOwner = (ArType, u64);
+
 impl<'a, 'm> FuncEmitter<'a, 'm> {
     pub(in crate::codegen) fn place(
         &mut self,
         place: &AmirPlace,
     ) -> Result<(String, ArType), Diagnostic> {
+        let (address, ty, _) = self.place_with_owner(place)?;
+        Ok((address, ty))
+    }
+
+    pub(in crate::codegen) fn place_with_owner(
+        &mut self,
+        place: &AmirPlace,
+    ) -> Result<(String, ArType, Option<StructFieldOwner>), Diagnostic> {
         let local = &self.func.locals[place.local.as_usize()];
         if !local.is_memory {
             // `prune_dummy_loads_stores` guarantees that non-memory locals have
@@ -23,7 +33,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         }
         let mut address = local_name(local.id);
         let mut ty = self.module.interner.resolve(local.ty);
+        let mut last_struct_field: Option<(ArType, u64)> = None;
         for projection in &place.projections {
+            last_struct_field = None;
             match projection {
                 AmirProjection::Deref => {
                     let pointee = match &ty {
@@ -47,6 +59,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 }
                 AmirProjection::Field(symbol) => {
                     let (offset, field_ty) = self.field_projection(&ty, *symbol)?;
+                    last_struct_field = Some((ty.clone(), offset));
                     if offset != 0 {
                         let next = self.new_value();
                         self.writer.line(format!(
@@ -293,7 +306,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 AmirProjection::Variant(_) => {}
             }
         }
-        Ok((address, ty))
+        Ok((address, ty, last_struct_field))
     }
 
     pub(super) fn field_projection(

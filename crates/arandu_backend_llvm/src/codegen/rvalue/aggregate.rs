@@ -236,8 +236,17 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 let align = self.module.align_of(&field_ty);
                 let owner_is_union =
                     matches!(&owner, ArType::Named(sym, _) if self.module.info.is_union(*sym));
+                let field_offset = self
+                    .module
+                    .layout
+                    .layout_of_type(&owner, self.module.interner, self.module.info)
+                    .ok()
+                    .and_then(|l| l.field_offsets.get(*field).copied());
                 let suffix = if owner_is_union {
                     self.mem_alias_suffix()
+                } else if !owner_is_enum && let Some(off) = field_offset {
+                    let owner_info = (owner, off);
+                    self.mem_field_metadata_suffix(Some(&owner_info), &field_ty)
                 } else {
                     self.mem_metadata_suffix(&field_ty)
                 };

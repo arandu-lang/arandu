@@ -147,6 +147,38 @@ fn simplify_rvalue(
             }
             _ => None,
         },
+        AmirRvalue::Len(op) => {
+            if let Some(t) = any_temp(op)
+                && let Some((def_b, def_rhs)) = single_def.get(t.as_usize()).copied().flatten()
+                && doms.dominates(def_b, block)
+            {
+                match def_rhs {
+                    AmirRvalue::SliceView { len, .. }
+                    | AmirRvalue::SliceSubslice { len, .. }
+                    | AmirRvalue::StrSubslice { len, .. }
+                        if operand_is_copy(len, func) =>
+                    {
+                        return Some(AmirRvalue::Use(*len));
+                    }
+                    AmirRvalue::StrBytes { source } if operand_is_copy(source, func) => {
+                        return Some(AmirRvalue::Len(*source));
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        AmirRvalue::SliceData(op) => {
+            if let Some(t) = any_temp(op)
+                && let Some((def_b, AmirRvalue::SliceView { data, .. })) =
+                    single_def.get(t.as_usize()).copied().flatten()
+                && doms.dominates(def_b, block)
+                && operand_is_copy(data, func)
+            {
+                return Some(AmirRvalue::Use(*data));
+            }
+            None
+        }
         AmirRvalue::Binary { op, left, right } => simplify_binary(
             *op, left, right, lhs_ty, block, func, pool, interner, doms, single_def,
         ),
@@ -348,6 +380,13 @@ fn operand_rank(op: &AmirOperand) -> (u8, usize) {
 
 fn should_swap_commutative(left: &AmirOperand, right: &AmirOperand) -> bool {
     operand_rank(left) > operand_rank(right)
+}
+
+fn any_temp(op: &AmirOperand) -> Option<TempId> {
+    match op {
+        AmirOperand::Copy(t) | AmirOperand::Move(t) => Some(*t),
+        _ => None,
+    }
 }
 
 fn copy_temp(op: &AmirOperand, func: &AmirFunc) -> Option<TempId> {
@@ -711,5 +750,113 @@ mod tests {
             inst_simplify(&mut func, &mut pool, Some(&interner), &doms),
             0
         );
+    }
+
+    #[test]
+    fn folds_len_and_slice_data_of_fat_descriptors() {
+        let interner = TypeInterner::new();
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let ptr_u8 = interner.intern(ArType::Ptr(u8_ty));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let str_ty = interner.intern(ArType::Primitive(Primitive::Str));
+        let slice_ty = interner.intern(ArType::Slice(u8_ty));
+        let mut pool = AmirLiteralPool::default();
+
+        let mut func = single_block_func(
+            vec![
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(4),
+                    rhs: AmirRvalue::SliceView {
+                        owner: AmirOperand::Copy(TempId::from_usize(1)),
+                        data: AmirOperand::Copy(TempId::from_usize(1)),
+                        len: AmirOperand::Copy(TempId::from_usize(2)),
+                    },
+                },
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(5),
+                    rhs: AmirRvalue::Len(AmirOperand::Copy(TempId::from_usize(4))),
+                },
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(6),
+                    rhs: AmirRvalue::SliceData(AmirOperand::Copy(TempId::from_usize(4))),
+                },
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(7),
+                    rhs: AmirRvalue::StrSubslice {
+                        source: AmirOperand::Copy(TempId::from_usize(3)),
+                        start: AmirOperand::Copy(TempId::from_usize(2)),
+                        len: AmirOperand::Copy(TempId::from_usize(2)),
+                    },
+                },
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(8),
+                    rhs: AmirRvalue::Len(AmirOperand::Copy(TempId::from_usize(7))),
+                },
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(9),
+                    rhs: AmirRvalue::StrBytes {
+                        source: AmirOperand::Copy(TempId::from_usize(3)),
+                    },
+                },
+                AmirStmt::Assign {
+                    lhs: TempId::from_usize(10),
+                    rhs: AmirRvalue::Len(AmirOperand::Copy(TempId::from_usize(9))),
+                },
+            ],
+            vec![
+                mk_temp(0, usize_ty),
+                mk_temp(1, ptr_u8),
+                mk_temp(2, usize_ty),
+                mk_temp(3, str_ty),
+                mk_temp(4, slice_ty),
+                mk_temp(5, usize_ty),
+                mk_temp(6, ptr_u8),
+                mk_temp(7, str_ty),
+                mk_temp(8, usize_ty),
+                mk_temp(9, slice_ty),
+                mk_temp(10, usize_ty),
+            ],
+            usize_ty,
+        );
+        func.params = vec![
+            TempId::from_usize(1),
+            TempId::from_usize(2),
+            TempId::from_usize(3),
+        ];
+
+        let doms = Dominators::new(&func);
+        assert_eq!(
+            inst_simplify(&mut func, &mut pool, Some(&interner), &doms),
+            4
+        );
+        let folded: Vec<_> = func.stmts.payloads.iter().collect();
+        assert!(matches!(
+            folded[1],
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Use(AmirOperand::Copy(t)),
+                ..
+            } if *t == TempId::from_usize(2)
+        ));
+        assert!(matches!(
+            folded[2],
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Use(AmirOperand::Copy(t)),
+                ..
+            } if *t == TempId::from_usize(1)
+        ));
+        assert!(matches!(
+            folded[4],
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Use(AmirOperand::Copy(t)),
+                ..
+            } if *t == TempId::from_usize(2)
+        ));
+        assert!(matches!(
+            folded[6],
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Len(AmirOperand::Copy(t)),
+                ..
+            } if *t == TempId::from_usize(3)
+        ));
     }
 }

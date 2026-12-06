@@ -36,6 +36,8 @@ pub struct FuncMemoryAttrs {
     pub read_only: bool,
     /// Non-exported `mut ref` parameters guaranteed to satisfy `noalias`.
     pub no_alias_params: Vec<TempId>,
+    /// Non-exported immutable `ref T` parameters proven not to mutate or escape.
+    pub read_only_params: Vec<TempId>,
 }
 
 /// Per-function alias & memory metadata bundle.

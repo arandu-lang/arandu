@@ -2,10 +2,15 @@
 // BACKEND: llvm
 // IR-CHECK: memory(none)
 // IR-CHECK: noalias nonnull align
+// IR-CHECK: noalias readonly nonnull align
 // IR-CHECK: dereferenceable(
 
 func pure_mul(a: int, b: int): int {
     return a * b
+}
+
+func read_ref(src: ref int): int {
+    return *src
 }
 
 func add_into(dst: mut ref int, val: int): int {
@@ -16,5 +21,6 @@ func add_into(dst: mut ref int, val: int): int {
 func main(): int {
     let mut acc: int = 1
     let p: int = pure_mul(6, 7)
-    return add_into(mut ref acc, p)
+    let r: int = read_ref(ref p)
+    return add_into(mut ref acc, r)
 }

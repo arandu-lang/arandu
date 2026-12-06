@@ -242,6 +242,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                             if meta.memory_attrs.no_alias_params.contains(temp) {
                                 attr.push_str("noalias ");
                             }
+                            if meta.memory_attrs.read_only_params.contains(temp) {
+                                attr.push_str("readonly ");
+                            }
                             attr.push_str("nonnull ");
                             let inner_ar = self.module.interner.resolve(*inner);
                             if let Ok(layout) = self.module.layout.layout_of_type(

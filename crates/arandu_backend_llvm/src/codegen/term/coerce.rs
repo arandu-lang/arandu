@@ -318,12 +318,22 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         value: &TypedValue,
         ty: &ArType,
     ) -> Result<(), Diagnostic> {
+        let suffix = self.mem_metadata_suffix(ty);
+        self.store_value_with_suffix(address, value, ty, &suffix)
+    }
+
+    pub(in crate::codegen) fn store_value_with_suffix(
+        &mut self,
+        address: &str,
+        value: &TypedValue,
+        ty: &ArType,
+        suffix: &str,
+    ) -> Result<(), Diagnostic> {
         // A `void` value has no bytes; LLVM rejects storing it.
         if value.ty == "void" {
             return Ok(());
         }
         let align = self.module.align_of(ty);
-        let suffix = self.mem_metadata_suffix(ty);
         self.writer.line(format!(
             "store {}, ptr {address}, align {align}{suffix}",
             value.render()

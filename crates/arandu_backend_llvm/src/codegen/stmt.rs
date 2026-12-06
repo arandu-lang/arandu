@@ -190,9 +190,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 Ok(())
             }
             AmirStmt::Store { lhs, rhs } => {
-                let (address, ty) = self.place(lhs)?;
+                let (address, ty, owner_info) = self.place_with_owner(lhs)?;
                 let value = self.operand(rhs, &ty)?;
-                self.store_value(&address, &value, &ty)
+                let suffix = self.mem_field_metadata_suffix(owner_info.as_ref(), &ty);
+                self.store_value_with_suffix(&address, &value, &ty, &suffix)
             }
             AmirStmt::Call {
                 lhs, callee, args, ..

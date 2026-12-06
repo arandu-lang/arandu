@@ -15,7 +15,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let fat = self.module.fat_ptr_llvm_ty();
         match rvalue {
             AmirRvalue::Load(place) => {
-                let (address, place_ty) = self.place(place)?;
+                let (address, place_ty, owner_info) = self.place_with_owner(place)?;
                 let loaded_ty = self.module.llvm_ty(&place_ty)?;
                 if loaded_ty == "void" || self.module.is_void(&place_ty) {
                     return self.assign_coerced(
@@ -25,7 +25,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     );
                 }
                 let align = self.module.align_of(&place_ty);
-                let suffix = self.mem_metadata_suffix(&place_ty);
+                let suffix = self.mem_field_metadata_suffix(owner_info.as_ref(), &place_ty);
                 let raw = self.new_value();
                 self.writer.line(format!(
                     "{raw} = load {loaded_ty}, ptr {address}, align {align}{suffix}"

@@ -314,12 +314,8 @@ public func gemmInto(
             let nUs = n as usize
             if kCount == (0 as uint) {
                 let totalOut = mUs * nUs
-                let mut z: usize = 0 as usize
                 unsafe {
-                    while z < totalOut {
-                        mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, z as isize), 0.0)
-                        z = z + (1 as usize)
-                    }
+                    mem.writeBytes<float>(outBase, 0 as u8, totalOut)
                 }
                 return true
             }
@@ -328,32 +324,92 @@ public func gemmInto(
             if aBase != nullp && bBase != nullp &&
                 a.ptrAt(m - (1 as uint), kCount - (1 as uint)) != nullp &&
                 b.ptrAt(kCount - (1 as uint), n - (1 as uint)) != nullp {
-                let totalOut = mUs * nUs
-                let mut z: usize = 0 as usize
                 unsafe {
-                    while z < totalOut {
-                        mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, z as isize), 0.0)
-                        z = z + (1 as usize)
-                    }
+                    // 2x4 register-blocked micro-kernel over target `float` (fits x86-64 16 XMMs).
                     let mut i: usize = 0 as usize
-                    while i < mUs {
-                        let aRow = mem.ptrOffset<float>(aBase, (i * kUs) as isize)
-                        let outRow = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
-                        let mut k: usize = 0 as usize
-                        while k < kUs {
-                            let aik = mem.ptrRead<float>(mem.ptrOffset<float>(aRow, k as isize))
-                            let bRow = mem.ptrOffset<float>(bBase, (k * nUs) as isize)
-                            let mut j: usize = 0 as usize
-                            while j < nUs {
-                                let outPtr = mem.ptrOffset<float>(outRow, j as isize)
-                                let bVal = mem.ptrRead<float>(mem.ptrOffset<float>(bRow, j as isize))
-                                let cur = mem.ptrRead<float>(outPtr)
-                                mem.ptrWrite<float>(outPtr, cur + aik * bVal)
-                                j = j + (1 as usize)
+                    while i + (2 as usize) <= mUs {
+                        let aRow0 = mem.ptrOffset<float>(aBase, (i * kUs) as isize)
+                        let aRow1 = mem.ptrOffset<float>(aRow0, kUs as isize)
+                        let outRow0 = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
+                        let outRow1 = mem.ptrOffset<float>(outRow0, nUs as isize)
+
+                        let mut j: usize = 0 as usize
+                        while j + (4 as usize) <= nUs {
+                            let mut c00: float = 0.0; let mut c01: float = 0.0; let mut c02: float = 0.0; let mut c03: float = 0.0
+                            let mut c10: float = 0.0; let mut c11: float = 0.0; let mut c12: float = 0.0; let mut c13: float = 0.0
+
+                            let mut k: usize = 0 as usize
+                            while k < kUs {
+                                let a0 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow0, k as isize))
+                                let a1 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow1, k as isize))
+                                let bPtr = mem.ptrOffset<float>(bBase, (k * nUs + j) as isize)
+                                let b0 = mem.ptrRead<float>(bPtr)
+                                let b1 = mem.ptrRead<float>(mem.ptrOffset<float>(bPtr, 1 as isize))
+                                let b2 = mem.ptrRead<float>(mem.ptrOffset<float>(bPtr, 2 as isize))
+                                let b3 = mem.ptrRead<float>(mem.ptrOffset<float>(bPtr, 3 as isize))
+
+                                c00 = c00 + a0 * b0; c01 = c01 + a0 * b1; c02 = c02 + a0 * b2; c03 = c03 + a0 * b3
+                                c10 = c10 + a1 * b0; c11 = c11 + a1 * b1; c12 = c12 + a1 * b2; c13 = c13 + a1 * b3
+                                k = k + (1 as usize)
                             }
-                            k = k + (1 as usize)
+
+                            let o0 = mem.ptrOffset<float>(outRow0, j as isize)
+                            mem.ptrWrite<float>(o0, c00)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o0, 1 as isize), c01)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o0, 2 as isize), c02)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o0, 3 as isize), c03)
+
+                            let o1 = mem.ptrOffset<float>(outRow1, j as isize)
+                            mem.ptrWrite<float>(o1, c10)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o1, 1 as isize), c11)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o1, 2 as isize), c12)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o1, 3 as isize), c13)
+
+                            j = j + (4 as usize)
                         }
-                        i = i + (1 as usize)
+
+                        while j < nUs {
+                            let mut s0: float = 0.0
+                            let mut s1: float = 0.0
+                            let mut k: usize = 0 as usize
+                            while k < kUs {
+                                let a0 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow0, k as isize))
+                                let a1 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow1, k as isize))
+                                let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, (k * nUs + j) as isize))
+                                s0 = s0 + a0 * bv
+                                s1 = s1 + a1 * bv
+                                k = k + (1 as usize)
+                            }
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(outRow0, j as isize), s0)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(outRow1, j as isize), s1)
+                            j = j + (1 as usize)
+                        }
+                        i = i + (2 as usize)
+                    }
+
+                    // Scalarized unit-stride tail for remaining `m % 2` row.
+                    if i < mUs {
+                        let outTail = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
+                        mem.writeBytes<float>(outTail, 0 as u8, (mUs - i) * nUs)
+                        while i < mUs {
+                            let aRow = mem.ptrOffset<float>(aBase, (i * kUs) as isize)
+                            let outRow = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
+                            let mut k: usize = 0 as usize
+                            while k < kUs {
+                                let aik = mem.ptrRead<float>(mem.ptrOffset<float>(aRow, k as isize))
+                                let bRow = mem.ptrOffset<float>(bBase, (k * nUs) as isize)
+                                let mut j: usize = 0 as usize
+                                while j < nUs {
+                                    let outPtr = mem.ptrOffset<float>(outRow, j as isize)
+                                    let bVal = mem.ptrRead<float>(mem.ptrOffset<float>(bRow, j as isize))
+                                    let cur = mem.ptrRead<float>(outPtr)
+                                    mem.ptrWrite<float>(outPtr, cur + aik * bVal)
+                                    j = j + (1 as usize)
+                                }
+                                k = k + (1 as usize)
+                            }
+                            i = i + (1 as usize)
+                        }
                     }
                 }
                 return true

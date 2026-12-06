@@ -98,9 +98,10 @@ func beU32At(p: ptr[u8], off: usize): u32 {
     }
 }
 
-// A 16-word circular schedule retains only the live SHA-256 window.
+// A 16-word circular schedule retains the live SHA-256 window in stack L1 without bounds checks.
 func Sha256.compressBlock(state: mut ref Sha256, block: ptr[u8]): void {
     let mut schedule: [16]u32 = [0; 16]
+    let schedPtr = unsafe { intrinsics.addressOf<u32>(mut ref schedule[0]) }
     let mut a = state.h0
     let mut b = state.h1
     let mut c = state.h2
@@ -113,7 +114,9 @@ func Sha256.compressBlock(state: mut ref Sha256, block: ptr[u8]): void {
     let mut r0: usize = 0
     while r0 < 16 {
         let w = beU32At(block, r0 * 4)
-        schedule[r0] = w
+        unsafe {
+            mem.ptrWrite<u32>(mem.ptrOffset<u32>(schedPtr, r0 as isize), w)
+        }
         let t1 = h + sigma1(e) + ch(e, f, g) + K[r0] + w
         let t2 = sigma0(a) + maj(a, b, c)
         h = g
@@ -130,8 +133,15 @@ func Sha256.compressBlock(state: mut ref Sha256, block: ptr[u8]): void {
     let mut round: usize = 16
     while round < 64 {
         let slot = round & 15
-        let w = gamma1(schedule[(round - 2) & 15]) + schedule[(round - 7) & 15] + gamma0(schedule[(round - 15) & 15]) + schedule[slot]
-        schedule[slot] = w
+        let w = unsafe {
+            let s2  = mem.ptrRead<u32>(mem.ptrOffset<u32>(schedPtr, ((round - 2) & 15) as isize))
+            let s7  = mem.ptrRead<u32>(mem.ptrOffset<u32>(schedPtr, ((round - 7) & 15) as isize))
+            let s15 = mem.ptrRead<u32>(mem.ptrOffset<u32>(schedPtr, ((round - 15) & 15) as isize))
+            let curPtr = mem.ptrOffset<u32>(schedPtr, slot as isize)
+            let wNext = gamma1(s2) + s7 + gamma0(s15) + mem.ptrRead<u32>(curPtr)
+            mem.ptrWrite<u32>(curPtr, wNext)
+            wNext
+        }
         let t1 = h + sigma1(e) + ch(e, f, g) + K[round] + w
         let t2 = sigma0(a) + maj(a, b, c)
         h = g

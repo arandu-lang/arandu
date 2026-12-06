@@ -37,6 +37,8 @@ import std.core.str as core_str
 import std.core.slice as slice
 import std.core.intrinsics as intrinsics
 import std.core.fmt as fmt
+import std.core.mem as mem
+import std.core.simd as simd
 
 /// Returns `true` if byte `b` represents an ASCII whitespace character
 /// (` `, `\t`, `\n`, `\r`, `\x0B`, `\x0C`).
@@ -84,6 +86,61 @@ public func trim(s: str): string.String {
     return string.String.from(core_str.trim(s))
 }
 
+func asciiCasePtrSimd(srcPtr: ptr[u8], dstPtr: ptr[u8], slen: usize, lo: u8, hi: u8): void {
+    let vLo = simd.U8x16.splat(lo)
+    let vHi = simd.U8x16.splat(hi)
+    let vFlip = simd.U8x16.splat(32 as u8)
+    let mut i: usize = 0
+    while i + (16 as usize) <= slen {
+        let mut v = simd.U8x16.splat(0 as u8)
+        unsafe {
+            let src = mem.ptrOffset<u8>(srcPtr, i as isize)
+            let vPtr = intrinsics.addressOf<simd.U8x16>(mut ref v) as ptr[u8]
+            mem.copyNonOverlapping<u8>(vPtr, src, 16 as usize)
+        }
+        let mask = v.ge(vLo).bitAnd(v.le(vHi))
+        let mut converted = simd.U8x16.select(mask, v.bitXor(vFlip), v)
+        unsafe {
+            let dst = mem.ptrOffset<u8>(dstPtr, i as isize)
+            let outPtr = intrinsics.addressOf<simd.U8x16>(mut ref converted) as ptr[u8]
+            mem.copyNonOverlapping<u8>(dst, outPtr, 16 as usize)
+        }
+        i = i + (16 as usize)
+    }
+    while i < slen {
+        unsafe {
+            let b = mem.ptrRead<u8>(mem.ptrOffset<u8>(srcPtr, i as isize))
+            let outB: u8 = if b >= lo && b <= hi { b ^ (32 as u8) } else { b }
+            mem.ptrWrite<u8>(mem.ptrOffset<u8>(dstPtr, i as isize), outB)
+        }
+        i = i + 1
+    }
+}
+
+/// Converts ASCII lowercase letters (`'a'..'z'`) inside `s` to uppercase in place.
+public func toUpperInPlace(s: mut ref string.String): void {
+    let slen = s.len()
+    if slen == 0 {
+        return
+    }
+    unsafe {
+        let bufPtr = s.asMutPtrUnchecked()
+        asciiCasePtrSimd(bufPtr, bufPtr, slen, 97 as u8, 122 as u8)
+    }
+}
+
+/// Converts ASCII uppercase letters (`'A'..'Z'`) inside `s` to lowercase in place.
+public func toLowerInPlace(s: mut ref string.String): void {
+    let slen = s.len()
+    if slen == 0 {
+        return
+    }
+    unsafe {
+        let bufPtr = s.asMutPtrUnchecked()
+        asciiCasePtrSimd(bufPtr, bufPtr, slen, 65 as u8, 90 as u8)
+    }
+}
+
 /// Returns a newly allocated `String` where ASCII lowercase characters are converted to uppercase.
 public func toUpper(s: str): string.String {
     let slen = core_str.len(s)
@@ -91,21 +148,12 @@ public func toUpper(s: str): string.String {
         return string.String.new()
     }
     let mut res = string.String.withCapacity(slen)
-    let bytes = intrinsics.strBytes(s)
-    let mut i: usize = 0
-    while i < slen {
-        let b = bytes[i]
-        let outB: u8 = if b >= (97 as u8) && b <= (122 as u8) {
-            b - (32 as u8)
-        } else {
-            b
-        }
-        // Only ASCII bytes (0x61..=0x7A) are mapped; all multibyte UTF-8 bytes
-        // (>= 0x80) are copied verbatim, preserving valid UTF-8.
-        unsafe {
-            res.pushByteUnchecked(outB)
-        }
-        i = i + 1
+    let srcBytes = intrinsics.strBytes(s)
+    let srcPtr = slice.asPtr<u8>(srcBytes)
+    unsafe {
+        res.setLenUnchecked(slen)
+        let dstPtr = res.asMutPtrUnchecked()
+        asciiCasePtrSimd(srcPtr, dstPtr, slen, 97 as u8, 122 as u8)
     }
     return res
 }
@@ -117,21 +165,12 @@ public func toLower(s: str): string.String {
         return string.String.new()
     }
     let mut res = string.String.withCapacity(slen)
-    let bytes = intrinsics.strBytes(s)
-    let mut i: usize = 0
-    while i < slen {
-        let b = bytes[i]
-        let outB: u8 = if b >= (65 as u8) && b <= (90 as u8) {
-            b + (32 as u8)
-        } else {
-            b
-        }
-        // Only ASCII bytes (0x41..=0x5A) are mapped; all multibyte UTF-8 bytes
-        // (>= 0x80) are copied verbatim, preserving valid UTF-8.
-        unsafe {
-            res.pushByteUnchecked(outB)
-        }
-        i = i + 1
+    let srcBytes = intrinsics.strBytes(s)
+    let srcPtr = slice.asPtr<u8>(srcBytes)
+    unsafe {
+        res.setLenUnchecked(slen)
+        let dstPtr = res.asMutPtrUnchecked()
+        asciiCasePtrSimd(srcPtr, dstPtr, slen, 65 as u8, 90 as u8)
     }
     return res
 }

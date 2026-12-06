@@ -496,6 +496,35 @@ public func String.pushBytesUnchecked(self: mut ref String, bytes: []u8): void {
     pushBytesUnchecked(self, bytes)
 }
 
+/// Returns a raw pointer to the initialized UTF-8 storage for low-level kernels.
+///
+/// # Safety
+/// Callers must ensure all accesses stay within `0..self.len()` and preserve valid UTF-8.
+@Unsafe
+public func String.asMutPtrUnchecked(self: mut ref String): ptr[u8] {
+    return self.data
+}
+
+/// Returns an exclusive mutable byte view of the initialized UTF-8 storage.
+///
+/// # Safety
+/// Callers must preserve valid UTF-8 before any UTF-8 operation observes `self`.
+@Unsafe
+public func String.asMutBytesUnchecked(self: mut ref String): mut []u8 {
+    unsafe {
+        return intrinsics.mutSliceFromRaw<String, u8>(self, self.data, self.len)
+    }
+}
+
+/// Sets the byte length of `self` directly without zeroing or UTF-8 validation.
+///
+/// # Safety
+/// `newLen` must not exceed `self.capacity()`, and bytes `0..newLen` must be initialized valid UTF-8.
+@Unsafe
+public func String.setLenUnchecked(self: mut ref String, newLen: usize): void {
+    self.len = newLen
+}
+
 /// Borrows the initialized bytes as a `str` view without copying.
 ///
 /// Dropping or reallocating the owner invalidates the view.

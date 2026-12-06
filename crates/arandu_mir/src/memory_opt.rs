@@ -369,14 +369,14 @@ fn place_has_dynamic_index(place: &AmirPlace) -> bool {
     place
         .projections
         .iter()
-        .any(|p| matches!(p, AmirProjection::Index(_)))
+        .any(|p| matches!(p, AmirProjection::Index { .. }))
 }
 
 fn place_has_deref_or_dynamic_index(place: &AmirPlace) -> bool {
     place
         .projections
         .iter()
-        .any(|p| matches!(p, AmirProjection::Deref | AmirProjection::Index(_)))
+        .any(|p| matches!(p, AmirProjection::Deref | AmirProjection::Index { .. }))
 }
 
 #[cfg(test)]
@@ -594,7 +594,10 @@ mod tests {
         };
         let s0_idx2 = AmirPlace {
             local: LocalId::from_usize(0),
-            projections: smallvec![AmirProjection::Index(c2)],
+            projections: smallvec![AmirProjection::Index {
+                index: c2,
+                in_bounds: false,
+            }],
         };
         let s2 = AmirPlace {
             local: LocalId::from_usize(1),

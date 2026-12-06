@@ -138,7 +138,10 @@ impl LowerCtx<'_> {
                 let base_ty = self.resolve_ty(self.hir.pool.expr(*base).ty);
                 if matches!(base_ty, ArType::Ptr(_)) {
                     let index = self.lower_expr(*index, None, symbols)?;
-                    place.projections.push(AmirProjection::Index(index));
+                    place.projections.push(AmirProjection::Index {
+                        index,
+                        in_bounds: false,
+                    });
                     self.mark_local_materialized(place.local);
                     return Ok(place);
                 }
@@ -163,7 +166,10 @@ impl LowerCtx<'_> {
                 let index_ty = self.hir.pool.expr(*index).ty;
                 let index = self.lower_expr(*index, None, symbols)?;
                 self.check_vec_index(&place, &container_ty, index, index_ty, symbols)?;
-                place.projections.push(AmirProjection::Index(index));
+                place.projections.push(AmirProjection::Index {
+                    index,
+                    in_bounds: false,
+                });
                 self.mark_local_materialized(place.local);
                 Ok(place)
             }
@@ -396,7 +402,7 @@ impl LowerCtx<'_> {
                     || place
                         .projections
                         .iter()
-                        .any(|projection| matches!(projection, AmirProjection::Index(_)))
+                        .any(|projection| matches!(projection, AmirProjection::Index { .. }))
                 {
                     self.mark_local_materialized(place.local);
                     return Ok(self.load_into_target(target, place, expr_ty));
@@ -518,7 +524,10 @@ impl LowerCtx<'_> {
                 let index_ty = self.hir.pool.expr(index).ty;
                 let idx = self.lower_expr(index, None, symbols)?;
                 self.check_vec_index(&place, &container_ty, idx, index_ty, symbols)?;
-                place.projections.push(AmirProjection::Index(idx));
+                place.projections.push(AmirProjection::Index {
+                    index: idx,
+                    in_bounds: false,
+                });
                 self.mark_local_materialized(place.local);
                 let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
                 self.emit_assign_temp(dest, AmirRvalue::Load(place));
@@ -551,7 +560,10 @@ impl LowerCtx<'_> {
                 projections: smallvec::SmallVec::new(),
             };
             self.check_vec_index(&place, &base_ty, idx_op, index_ty, symbols)?;
-            place.projections.push(AmirProjection::Index(idx_op));
+            place.projections.push(AmirProjection::Index {
+                index: idx_op,
+                in_bounds: false,
+            });
             let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
             self.emit_assign_temp(dest, AmirRvalue::Load(place));
             return Ok(AmirOperand::Copy(dest));

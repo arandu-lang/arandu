@@ -230,9 +230,23 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let slot = self.scratch_alloca(lhs_ty)?;
         let aggregate = self.module.llvm_ty(lhs_ty)?;
         let align = self.module.align_of(lhs_ty);
-        self.writer.line(format!(
-            "store {aggregate} zeroinitializer, ptr {slot}, align {align}"
-        ));
+        let size = self
+            .module
+            .layout
+            .layout_of_type(lhs_ty, self.module.interner, self.module.info)
+            .map_or(0, |layout| layout.size);
+        if size > 32 {
+            self.module.require_memset();
+            let memset = self.module.memset_intrinsic();
+            let len_ty = self.module.ptr_int_ty();
+            self.writer.line(format!(
+                "call void @{memset}(ptr align {align} {slot}, i8 0, {len_ty} {size}, i1 false)"
+            ));
+        } else {
+            self.writer.line(format!(
+                "store {aggregate} zeroinitializer, ptr {slot}, align {align}"
+            ));
+        }
         for (offset, field_ty, operand) in fields {
             if self.is_zero_constant_operand(operand) {
                 continue;

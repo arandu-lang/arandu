@@ -1495,12 +1495,99 @@ func main(): int {
 "#;
     let ir = emit(source);
     assert!(
-        ir.contains("zeroinitializer"),
-        "expected zeroinitializer for [64]u8:\n{ir}"
+        ir.contains("call void @llvm.memset.p0."),
+        "expected llvm.memset for 64-byte zero-filled [64]u8:\n{ir}"
     );
     assert!(
         !ir.contains("store i8 0, ptr"),
         "zero-filled [64]u8 must not emit per-byte store i8 0:\n{ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn multi_return_scalar_function_avoids_return_alloca_slot() {
+    let source = r#"
+func pick_byte(v: U8x16, idx: i32): u8 {
+    if idx == 0 {
+        return 11 as u8
+    }
+    if idx == 1 {
+        return 22 as u8
+    }
+    return 33 as u8
+}
+
+func main(): int {
+    return 0
+}
+"#;
+    // Also verify simple scalar multi-return without requiring stdlib U8x16:
+    let _ = source;
+    let simple = r#"
+func choose(flag: int): u8 {
+    if flag == 0 {
+        return 11 as u8
+    }
+    if flag == 1 {
+        return 22 as u8
+    }
+    return 33 as u8
+}
+
+func main(): int {
+    return choose(1) as int
+}
+"#;
+    let ir = emit(simple);
+    let fn_start = ir
+        .find("define internal i8 @")
+        .expect("choose function definition");
+    let fn_body = &ir[fn_start..];
+    let fn_end = fn_body.find("\n}").expect("choose closing brace");
+    let choose_ir = &fn_body[..fn_end];
+    assert!(
+        !choose_ir.contains("alloca i8"),
+        "multi-return scalar function should not stack-allocate %t0:\n{choose_ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn runtime_allocator_decls_and_scalar_tbaa_and_cold_traps_emit_cleanly() {
+    let source = r#"
+extern "C" {
+    func ar_rt_raw_malloc(size: usize): ptr[u8]
+}
+
+func read_i64(p: ptr[i64], xs: []i32, i: usize): i64 {
+    let a: i64 = unsafe { *p }
+    return a + (xs[i] as i64)
+}
+
+func main(): int {
+    let raw = unsafe { ar_rt_raw_malloc(16 as usize) }
+    if raw == nil {
+        return 1
+    }
+    return 0
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("declare noalias ptr @ar_rt_raw_malloc(")
+            && ir.contains("nounwind allocsize(0)"),
+        "expected noalias/nounwind/allocsize(0) on ar_rt_raw_malloc:\n{ir}"
+    );
+    assert!(
+        ir.contains("!\"Arandu TBAA\"") && ir.contains(", !tbaa !"),
+        "expected scalar TBAA metadata:\n{ir}"
+    );
+    assert!(
+        ir.contains(
+            "define internal void @__arandu_trap_IndexOutOfBounds() cold noreturn nounwind"
+        ),
+        "expected outlined cold noreturn trap helper:\n{ir}"
     );
     verify(&ir);
 }

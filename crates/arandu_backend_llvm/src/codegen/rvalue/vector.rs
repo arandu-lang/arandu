@@ -288,8 +288,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             "{ptr} = extractvalue {} {}, 0",
             slice.ty, slice.value
         ));
-        self.writer
-            .line(format!("{result} = load <16 x i8>, ptr {ptr}, align 1"));
+        let suffix = self.mem_alias_suffix();
+        self.writer.line(format!(
+            "{result} = load <16 x i8>, ptr {ptr}, align 1{suffix}"
+        ));
         Ok(())
     }
 }

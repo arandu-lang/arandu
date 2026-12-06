@@ -28,7 +28,10 @@ pub enum AmirProjection {
     },
     /// Select one tuple element by its target-layout field index.
     TupleField(usize),
-    Index(AmirOperand),
+    Index {
+        index: AmirOperand,
+        in_bounds: bool,
+    },
     /// Select a statically-known array element. Drop elaboration uses this to
     /// materialize element cleanup without requiring a literal-pool context.
     IndexConstant(usize),
@@ -356,7 +359,10 @@ mod tests {
     #[test]
     fn place_with_index_projection() {
         let idx = AmirOperand::Constant(AmirConstant::Bool(true));
-        let proj = AmirProjection::Index(idx);
+        let proj = AmirProjection::Index {
+            index: idx,
+            in_bounds: false,
+        };
         let mut projections = SmallVec::new();
         projections.push(proj);
         let p = AmirPlace {
@@ -365,7 +371,7 @@ mod tests {
         };
         assert_eq!(p.projections.len(), 1);
         match &p.projections[0] {
-            AmirProjection::Index(_) => {}
+            AmirProjection::Index { .. } => {}
             _ => panic!("expected Index"),
         }
     }

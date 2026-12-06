@@ -210,7 +210,7 @@ fn can_hoist_memory_load(
     if place
         .projections
         .iter()
-        .any(|p| matches!(p, AmirProjection::Deref | AmirProjection::Index(_)))
+        .any(|p| matches!(p, AmirProjection::Deref | AmirProjection::Index { .. }))
     {
         return false;
     }

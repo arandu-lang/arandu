@@ -376,9 +376,13 @@ fn remap_place(place: &AmirPlace, temp_map: &[TempId], local_map: &[LocalId]) ->
             AmirProjection::TupleField(index) => {
                 new_projections.push(AmirProjection::TupleField(*index));
             }
-            AmirProjection::Index(op) => {
-                new_projections.push(AmirProjection::Index(remap_op(op, temp_map)))
-            }
+            AmirProjection::Index {
+                index: op,
+                in_bounds,
+            } => new_projections.push(AmirProjection::Index {
+                index: remap_op(op, temp_map),
+                in_bounds: *in_bounds,
+            }),
             AmirProjection::IndexConstant(index) => {
                 new_projections.push(AmirProjection::IndexConstant(*index));
             }

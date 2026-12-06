@@ -305,8 +305,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     );
                 }
                 let align = self.module.align_of(&pointee);
+                let suffix = self.mem_metadata_suffix(&pointee);
                 self.writer.line(format!(
-                    "{} = load {pointee_text}, ptr {}, align {align}",
+                    "{} = load {pointee_text}, ptr {}, align {align}{suffix}",
                     result, pointer.value
                 ));
                 let _ = lhs_ty;

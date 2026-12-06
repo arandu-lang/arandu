@@ -435,7 +435,7 @@ fn observed_locals(func: &AmirFunc) -> Vec<bool> {
                     matches!(
                         projection,
                         AmirProjection::Deref
-                            | AmirProjection::Index(_)
+                            | AmirProjection::Index { .. }
                             | AmirProjection::IndexConstant(_)
                     )
                 }) =>
@@ -502,7 +502,7 @@ fn has_side_effect(stmt: &AmirStmt) -> bool {
         } => place
             .projections
             .iter()
-            .any(|projection| matches!(projection, AmirProjection::Index(_))),
+            .any(|projection| matches!(projection, AmirProjection::Index { .. })),
         AmirStmt::Assign { rhs, .. } => matches!(
             rhs,
             AmirRvalue::Alloc(_)
@@ -533,7 +533,7 @@ fn collect_stmt_temps(stmt: &AmirStmt) -> SmallVec<[TempId; 4]> {
         AmirStmt::Store { lhs, rhs } => {
             let mut temps = collect_operand_temps(rhs);
             for proj in &lhs.projections {
-                if let AmirProjection::Index(op) = proj {
+                if let AmirProjection::Index { index: op, .. } = proj {
                     temps.extend(collect_operand_temps(op));
                 }
             }
@@ -550,7 +550,7 @@ fn collect_stmt_temps(stmt: &AmirStmt) -> SmallVec<[TempId; 4]> {
         AmirStmt::Destroy(place) => {
             let mut temps = SmallVec::new();
             for proj in &place.projections {
-                if let AmirProjection::Index(op) = proj {
+                if let AmirProjection::Index { index: op, .. } = proj {
                     temps.extend(collect_operand_temps(op));
                 }
             }
@@ -1121,9 +1121,10 @@ mod tests {
         let dynamic_indexed_store = AmirStmt::Store {
             lhs: place(
                 1,
-                &[AmirProjection::Index(AmirOperand::Copy(
-                    TempId::from_usize(1),
-                ))],
+                &[AmirProjection::Index {
+                    index: AmirOperand::Copy(TempId::from_usize(1)),
+                    in_bounds: false,
+                }],
             ),
             rhs: AmirOperand::Copy(TempId::from_usize(1)),
         };

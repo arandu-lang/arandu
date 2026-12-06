@@ -37,8 +37,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                         }
                     };
                     let loaded = self.new_value();
+                    let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
                     self.writer.line(format!(
-                        "{loaded} = load ptr, ptr {address}, align {}",
+                        "{loaded} = load ptr, ptr {address}, align {}{ptr_suffix}",
                         self.module.pointer_align()
                     ));
                     address = loaded;
@@ -139,8 +140,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                         let element = self.module.interner.resolve(*element);
                         let data = self.new_value();
                         let align = self.module.pointer_align();
-                        self.writer
-                            .line(format!("{data} = load ptr, ptr {address}, align {align}"));
+                        let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                        self.writer.line(format!(
+                            "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                        ));
                         let stride = self
                             .module
                             .layout
@@ -197,47 +200,61 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     }
                     ty = element;
                 }
-                AmirProjection::Index(index) => {
+                AmirProjection::Index { index, in_bounds } => {
                     // Arrays and slices trap on out-of-bounds indices, as in
-                    // `IndexAccess` and the C and Cranelift place paths.
+                    // `IndexAccess` and the C and Cranelift place paths, unless
+                    // `bounds_check_elim` already proved `in_bounds`.
                     let (base_ptr, element, bound) = match &ty {
                         ArType::Array(len, element) => (
                             address.clone(),
                             self.module.interner.resolve(*element),
-                            Some(len.to_string()),
+                            (!in_bounds).then(|| len.to_string()),
                         ),
                         ArType::Slice(element) | ArType::MutSlice(element) => {
                             // `address` points at a fat `{data,len}` descriptor.
                             let element = self.module.interner.resolve(*element);
                             let data = self.new_value();
                             let align = self.module.pointer_align();
-                            self.writer
-                                .line(format!("{data} = load ptr, ptr {address}, align {align}"));
-                            let len_address = self.new_value();
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
                             self.writer.line(format!(
-                                "{len_address} = getelementptr inbounds i8, ptr {address}, i64 {}",
-                                self.module.layout.fat_ptr_len_offset()
+                                "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
                             ));
-                            let usize_ll = self.module.llvm_ty(&self.module.usize_ty())?;
-                            let len = self.new_value();
-                            self.writer.line(format!(
-                                "{len} = load {usize_ll}, ptr {len_address}, align {align}"
-                            ));
-                            (data, element, Some(len))
+                            let len = if !in_bounds {
+                                let len_address = self.new_value();
+                                self.writer.line(format!(
+                                    "{len_address} = getelementptr inbounds i8, ptr {address}, i64 {}",
+                                    self.module.layout.fat_ptr_len_offset()
+                                ));
+                                let usize_ty = self.module.usize_ty();
+                                let usize_ll = self.module.llvm_ty(&usize_ty)?;
+                                let usize_suffix = self.mem_metadata_suffix(&usize_ty);
+                                let len = self.new_value();
+                                self.writer.line(format!(
+                                    "{len} = load {usize_ll}, ptr {len_address}, align {align}{usize_suffix}"
+                                ));
+                                Some(len)
+                            } else {
+                                None
+                            };
+                            (data, element, len)
                         }
                         ArType::Primitive(Primitive::Str) => {
                             let data = self.new_value();
                             let align = self.module.pointer_align();
-                            self.writer
-                                .line(format!("{data} = load ptr, ptr {address}, align {align}"));
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                            self.writer.line(format!(
+                                "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                            ));
                             (data, ArType::Primitive(Primitive::U8), None)
                         }
                         // `p[i]` on a raw pointer: unchecked, as in C.
                         ArType::Ptr(element) => {
                             let data = self.new_value();
                             let align = self.module.pointer_align();
-                            self.writer
-                                .line(format!("{data} = load ptr, ptr {address}, align {align}"));
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                            self.writer.line(format!(
+                                "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                            ));
                             (data, self.module.interner.resolve(*element), None)
                         }
                         other => {

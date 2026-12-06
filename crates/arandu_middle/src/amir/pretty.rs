@@ -168,8 +168,18 @@ impl AmirPlace {
                 AmirProjection::TupleField(index) => {
                     path.push_str(&format!(".{index}"));
                 }
-                AmirProjection::Index(op) => {
-                    path.push_str(&format!("[{}]", op.to_pretty_string(symbols, pool)));
+                AmirProjection::Index {
+                    index: op,
+                    in_bounds,
+                } => {
+                    if *in_bounds {
+                        path.push_str(&format!(
+                            "[{} in bounds]",
+                            op.to_pretty_string(symbols, pool)
+                        ));
+                    } else {
+                        path.push_str(&format!("[{}]", op.to_pretty_string(symbols, pool)));
+                    }
                 }
                 AmirProjection::IndexConstant(index) => {
                     path.push_str(&format!("[{index}]"));

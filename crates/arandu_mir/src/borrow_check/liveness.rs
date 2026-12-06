@@ -87,7 +87,7 @@ fn mark_use(op: &AmirOperand, live: &mut BitSet<TempId>) {
 
 fn mark_place_index_uses(place: &AmirPlace, live: &mut BitSet<TempId>) {
     for proj in &place.projections {
-        if let crate::amir::AmirProjection::Index(op) = proj {
+        if let crate::amir::AmirProjection::Index { index: op, .. } = proj {
             mark_use(op, live);
         }
     }

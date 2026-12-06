@@ -40,9 +40,13 @@ impl HashContext<'_> {
                     self.hash.tag(5);
                     self.hash.usize(*index);
                 }
-                AmirProjection::Index(operand) => {
+                AmirProjection::Index {
+                    index: operand,
+                    in_bounds,
+                } => {
                     self.hash.tag(1);
                     self.operand(operand);
+                    self.hash.tag(u8::from(*in_bounds));
                 }
                 AmirProjection::IndexConstant(index) => {
                     self.hash.tag(6);

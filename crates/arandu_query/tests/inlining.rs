@@ -295,7 +295,7 @@ func sum_lut(): u32 {
             AmirStmt::Assign {
                 rhs: AmirRvalue::Load(place),
                 ..
-            } if place.projections.iter().any(|p| matches!(p, AmirProjection::Index(_)))
+            } if place.projections.iter().any(|p| matches!(p, AmirProjection::Index { .. }))
         )
     });
     assert!(

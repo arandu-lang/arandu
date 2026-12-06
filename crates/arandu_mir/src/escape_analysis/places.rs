@@ -20,7 +20,7 @@ pub(super) fn borrows_through_external_storage(
                 Some(ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_))
             ) | (
                 Some(
-                    crate::amir::AmirProjection::Index(_)
+                    crate::amir::AmirProjection::Index { .. }
                         | crate::amir::AmirProjection::IndexConstant(_)
                 ),
                 Some(ArType::Slice(_) | ArType::MutSlice(_) | ArType::Ptr(_))

@@ -423,11 +423,14 @@ pub(crate) fn tracked_move_place(place: &AmirPlace) -> AmirPlace {
             AmirProjection::TupleField(index) => {
                 projections.push(AmirProjection::TupleField(*index));
             }
-            projection @ AmirProjection::Index(AmirOperand::Constant(AmirConstant::Pool(_))) => {
+            projection @ AmirProjection::Index {
+                index: AmirOperand::Constant(AmirConstant::Pool(_)),
+                ..
+            } => {
                 projections.push(*projection);
             }
             projection @ AmirProjection::IndexConstant(_) => projections.push(*projection),
-            AmirProjection::Index(_) => {
+            AmirProjection::Index { .. } => {
                 return AmirPlace {
                     local: place.local,
                     projections: SmallVec::new(),

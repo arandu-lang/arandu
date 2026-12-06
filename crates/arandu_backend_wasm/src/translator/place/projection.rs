@@ -124,7 +124,10 @@ impl<'a> FuncTranslator<'a> {
                     _ => cur_ty,
                 }
             }
-            AmirProjection::Index(index_op) => {
+            AmirProjection::Index {
+                index: index_op,
+                in_bounds,
+            } => {
                 let owner_ty = match self.interner.resolve(cur_ty) {
                     ArType::Ref(inner) | ArType::RefMut(inner) => inner,
                     _ => cur_ty,
@@ -152,13 +155,15 @@ impl<'a> FuncTranslator<'a> {
                         self.code.push(Instruction::I32Add);
                     }
                     ArType::Array(len, _) => {
-                        // Bounds check: index < len.
-                        self.emit_operand(index_op, int_ty);
-                        self.code.push(Instruction::I32Const(len as i32));
-                        self.code.push(Instruction::I32GeU);
-                        self.code.push(Instruction::If(BlockType::Empty));
-                        self.code.push(Instruction::Unreachable);
-                        self.code.push(Instruction::End);
+                        if !in_bounds {
+                            // Bounds check: index < len.
+                            self.emit_operand(index_op, int_ty);
+                            self.code.push(Instruction::I32Const(len as i32));
+                            self.code.push(Instruction::I32GeU);
+                            self.code.push(Instruction::If(BlockType::Empty));
+                            self.code.push(Instruction::Unreachable);
+                            self.code.push(Instruction::End);
+                        }
                         // address = base + index * elem_size
                         self.emit_operand(index_op, int_ty);
                         self.code.push(Instruction::I32Const(elem_size as i32));
@@ -167,30 +172,34 @@ impl<'a> FuncTranslator<'a> {
                     }
                     ArType::Slice(_) | ArType::MutSlice(_) => {
                         if !*from_memory && let Some(slot) = base_slot {
-                            self.emit_operand(index_op, int_ty);
-                            self.code.push(Instruction::LocalGet(slot + 1));
-                            self.code.push(Instruction::I32GeU);
-                            self.code.push(Instruction::If(BlockType::Empty));
-                            self.code.push(Instruction::Unreachable);
-                            self.code.push(Instruction::End);
+                            if !in_bounds {
+                                self.emit_operand(index_op, int_ty);
+                                self.code.push(Instruction::LocalGet(slot + 1));
+                                self.code.push(Instruction::I32GeU);
+                                self.code.push(Instruction::If(BlockType::Empty));
+                                self.code.push(Instruction::Unreachable);
+                                self.code.push(Instruction::End);
+                            }
                             self.emit_operand(index_op, int_ty);
                             self.code.push(Instruction::I32Const(elem_size as i32));
                             self.code.push(Instruction::I32Mul);
                             self.code.push(Instruction::I32Add);
                         } else {
                             self.code.push(Instruction::LocalSet(self.scratch));
-                            self.emit_operand(index_op, int_ty);
-                            self.code.push(Instruction::LocalGet(self.scratch));
-                            self.code.push(Instruction::I32Load(wasm_encoder::MemArg {
-                                offset: 4,
-                                align: 2,
-                                target: wasm_encoder::MemArgTarget::Memory(0),
-                                ordering: None,
-                            }));
-                            self.code.push(Instruction::I32GeU);
-                            self.code.push(Instruction::If(BlockType::Empty));
-                            self.code.push(Instruction::Unreachable);
-                            self.code.push(Instruction::End);
+                            if !in_bounds {
+                                self.emit_operand(index_op, int_ty);
+                                self.code.push(Instruction::LocalGet(self.scratch));
+                                self.code.push(Instruction::I32Load(wasm_encoder::MemArg {
+                                    offset: 4,
+                                    align: 2,
+                                    target: wasm_encoder::MemArgTarget::Memory(0),
+                                    ordering: None,
+                                }));
+                                self.code.push(Instruction::I32GeU);
+                                self.code.push(Instruction::If(BlockType::Empty));
+                                self.code.push(Instruction::Unreachable);
+                                self.code.push(Instruction::End);
+                            }
                             self.code.push(Instruction::LocalGet(self.scratch));
                             self.code.push(Instruction::I32Load(wasm_encoder::MemArg {
                                 offset: 0,

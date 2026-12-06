@@ -26,6 +26,7 @@ mod func_emit;
 mod module_emit;
 mod rvalue;
 mod stmt;
+mod tbaa;
 mod term;
 mod value;
 
@@ -95,6 +96,8 @@ pub(super) struct ModuleEmitter<'a> {
     host_runtime_refs: RefCell<BTreeMap<SymbolId, BTreeSet<String>>>,
     metadata_nodes: RefCell<Vec<String>>,
     branch_weights_cache: RefCell<BTreeMap<(u32, u32), usize>>,
+    tbaa_nodes: RefCell<BTreeMap<&'static str, usize>>,
+    trap_helpers: RefCell<BTreeMap<String, arandu_middle::amir::TrapKind>>,
     alias_metadata: Option<&'a ProgramAliasMetadata>,
 }
 

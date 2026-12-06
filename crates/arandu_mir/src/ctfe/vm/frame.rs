@@ -66,7 +66,7 @@ impl Frame {
                     .position(|field| *field == Some(*symbol))
                     .ok_or(EvalErrorKind::InvalidIr)?,
                 AmirProjection::TupleField(index) | AmirProjection::IndexConstant(index) => *index,
-                AmirProjection::Index(index) => self.index_operand(*index, meter)?,
+                AmirProjection::Index { index, .. } => self.index_operand(*index, meter)?,
                 AmirProjection::Deref
                 | AmirProjection::Variant(_)
                 | AmirProjection::Payload { .. } => {

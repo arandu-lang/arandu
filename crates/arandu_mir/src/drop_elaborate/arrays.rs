@@ -229,9 +229,10 @@ pub(super) fn expand_array_drop_loops(
                 span: Span::new(0, 0, 0),
             });
             let mut elem_place = arr_place;
-            elem_place
-                .projections
-                .push(AmirProjection::Index(AmirOperand::Copy(next_temp)));
+            elem_place.projections.push(AmirProjection::Index {
+                index: AmirOperand::Copy(next_temp),
+                in_bounds: false,
+            });
             let mut elem_drops = AmirStmtTable::new();
             emit_recursive_drops(
                 &elem_place,

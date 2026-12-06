@@ -436,27 +436,26 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 elem_ty
             }
             ArType::Slice(elem) | ArType::MutSlice(elem) => {
+                let desc_flags = cranelift_codegen::ir::MemFlagsData::trusted();
                 if !in_bounds {
                     let len_val = self.builder.ins().load(
                         self.ptr_type,
-                        cranelift_codegen::ir::MemFlagsData::new(),
+                        desc_flags,
                         ptr_val,
                         self.ptr_type.bytes() as i32,
                     );
                     self.trap_unless_index_below(idx_val, len_val);
                 }
-                ptr_val = self.builder.ins().load(
-                    self.ptr_type,
-                    cranelift_codegen::ir::MemFlagsData::new(),
-                    ptr_val,
-                    0,
-                );
+                ptr_val = self
+                    .builder
+                    .ins()
+                    .load(self.ptr_type, desc_flags, ptr_val, 0);
                 self.type_info.resolve_type_id(*elem)
             }
             ArType::Named(_, args) if is_vec_type(&deref_ty, self.symbol_table) => {
                 ptr_val = self.builder.ins().load(
                     self.ptr_type,
-                    cranelift_codegen::ir::MemFlagsData::new(),
+                    cranelift_codegen::ir::MemFlagsData::trusted(),
                     ptr_val,
                     0,
                 );
@@ -475,9 +474,17 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         };
 
         let layout = self.checked_layout(&elem_ty);
-
-        let elem_size = self.builder.ins().iconst(self.ptr_type, layout.size as i64);
-        let offset_val = self.builder.ins().imul(idx_val, elem_size);
+        let stride = layout.size;
+        let offset_val = if stride == 1 {
+            idx_val
+        } else if stride.is_power_of_two() {
+            self.builder
+                .ins()
+                .ishl_imm_u(idx_val, i64::from(stride.trailing_zeros()))
+        } else {
+            let elem_size = self.builder.ins().iconst(self.ptr_type, stride as i64);
+            self.builder.ins().imul(idx_val, elem_size)
+        };
         let target_ptr = self.builder.ins().iadd(ptr_val, offset_val);
 
         (target_ptr, elem_ty)

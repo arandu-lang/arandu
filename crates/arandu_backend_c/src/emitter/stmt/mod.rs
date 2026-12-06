@@ -397,7 +397,7 @@ impl<'a> CEmitter<'a> {
                                 _ => ArType::Error,
                             };
                         }
-                        arandu_middle::amir::AmirProjection::Index(_)
+                        arandu_middle::amir::AmirProjection::Index { .. }
                         | arandu_middle::amir::AmirProjection::IndexConstant(_) => {
                             current_ty = match &current_ty {
                                 ArType::Array(_, inner)

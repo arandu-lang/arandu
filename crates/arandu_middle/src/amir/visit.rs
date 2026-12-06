@@ -142,7 +142,7 @@ fn place_context_mut(
                     ty(tuple);
                 }
             }
-            AmirProjection::Index(_)
+            AmirProjection::Index { .. }
             | AmirProjection::Deref
             | AmirProjection::Variant(_)
             | AmirProjection::TupleField(_)
@@ -190,7 +190,7 @@ pub fn for_each_terminator_operand_mut(
 
 pub fn for_each_place_operand_mut(place: &mut AmirPlace, mut f: impl FnMut(&mut AmirOperand)) {
     for projection in &mut place.projections {
-        if let AmirProjection::Index(operand) = projection {
+        if let AmirProjection::Index { index: operand, .. } = projection {
             f(operand);
         }
     }
@@ -338,7 +338,7 @@ pub fn for_each_stmt_operand(statement: &super::AmirStmt, mut f: impl FnMut(&Ami
 /// Invoke `f` for every operand nested in `place` projections (e.g. index).
 pub fn for_each_place_operand(place: &AmirPlace, mut f: impl FnMut(&AmirOperand)) {
     for proj in &place.projections {
-        if let AmirProjection::Index(op) = proj {
+        if let AmirProjection::Index { index: op, .. } = proj {
             f(op);
         }
     }
@@ -570,7 +570,11 @@ mod tests {
         let mut store = AmirStmt::Store {
             lhs: AmirPlace {
                 local: LocalId::from_usize(0),
-                projections: vec![AmirProjection::Index(literal)].into(),
+                projections: vec![AmirProjection::Index {
+                    index: literal,
+                    in_bounds: false,
+                }]
+                .into(),
             },
             rhs: literal,
         };
@@ -649,7 +653,10 @@ mod tests {
                     field_ty: type_id,
                     tuple_ty: Some(type_id),
                 },
-                AmirProjection::Index(AmirOperand::GlobalRef(symbol_id)),
+                AmirProjection::Index {
+                    index: AmirOperand::GlobalRef(symbol_id),
+                    in_bounds: false,
+                },
             ]
             .into(),
         }));

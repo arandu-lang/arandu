@@ -665,7 +665,10 @@ mod tests {
         let index = AmirOperand::Constant(AmirConstant::Pool(LiteralId(0)));
         let projected_place = AmirPlace {
             local: local(0),
-            projections: smallvec::smallvec![AmirProjection::Index(index)],
+            projections: smallvec::smallvec![AmirProjection::Index {
+                index,
+                in_bounds: false,
+            }],
         };
         let mut stmts = AmirStmtTable::new();
         stmts.push(AmirStmt::Assign {

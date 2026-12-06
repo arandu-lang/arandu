@@ -709,7 +709,7 @@ fn borrowed_place_origins(
                 }
                 segment
             }
-            AmirProjection::Index(_) | AmirProjection::IndexConstant(_) => {
+            AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => {
                 let inner = match current_ty {
                     ArType::Array(_, inner)
                     | ArType::ConstArray(_, inner)

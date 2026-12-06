@@ -653,7 +653,7 @@ fn moves_out_of_destructor(
                 ArType::Tuple(items) => interner.type_args(items).get(*index).copied(),
                 _ => None,
             },
-            AmirProjection::Index(_) | AmirProjection::IndexConstant(_) => {
+            AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => {
                 match interner.resolve(current) {
                     ArType::Array(_, item)
                     | ArType::ConstArray(_, item)

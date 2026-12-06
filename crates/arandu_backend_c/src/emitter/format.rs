@@ -360,7 +360,9 @@ impl<'a> CEmitter<'a> {
                     path = format!("*({field_c_ty}*)((uint8_t*)&{path} + {offset})");
                     current_ty = field_ty;
                 }
-                AmirProjection::Index(index_op) => {
+                AmirProjection::Index {
+                    index: index_op, ..
+                } => {
                     if current_ty.is_borrowed_slice_abi(self.interner)
                         && let ArType::Ref(inner) | ArType::RefMut(inner) = &current_ty
                     {

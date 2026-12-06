@@ -25,7 +25,7 @@ pub(in crate::stable_hash) fn hash_place(
                 hasher.update(&[0]);
                 hash_symbol_id(hasher, *symbol);
             }
-            AmirProjection::Index(operand) => {
+            AmirProjection::Index { index: operand, .. } => {
                 hasher.update(&[1]);
                 hash_amir_operand(hasher, operand);
             }

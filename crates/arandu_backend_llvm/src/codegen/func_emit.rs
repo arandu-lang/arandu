@@ -87,7 +87,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 if temp.as_usize() != 0 {
                     this.define(temp, "assignment")?;
                 }
-            } else if counts[temp.as_usize()] > 1 {
+            } else if counts[temp.as_usize()] > 1
+                && (temp.as_usize() != 0 || temp_zero_needs_slot(func))
+            {
                 this.temp_slots[temp.as_usize()] = Some(String::new());
             } else if temp.as_usize() != 0 {
                 this.define(temp, "assignment")?;
@@ -427,9 +429,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
     }
 
     fn function_has_stack_escapes(&self) -> bool {
-        if self.func.locals.iter().any(|local| local.is_memory)
-            || self.module.info.is_variadic_function(self.func.symbol)
-        {
+        if self.module.info.is_variadic_function(self.func.symbol) {
             return true;
         }
         if self.temp_slots.iter().enumerate().any(|(idx, slot)| {
@@ -510,4 +510,48 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             _ => false,
         }
     }
+}
+
+fn temp_zero_needs_slot(func: &AmirFunc) -> bool {
+    let mut needs_slot = false;
+    for block in &func.blocks {
+        let mut writes_t0 = false;
+        for stmt in func.block_stmts(block.id) {
+            match stmt {
+                AmirStmt::Assign { lhs, rhs } if lhs.as_usize() == 0 => {
+                    writes_t0 = true;
+                    if matches!(rhs, AmirRvalue::FieldAccess { .. }) {
+                        return true;
+                    }
+                }
+                AmirStmt::Call { lhs: Some(lhs), .. } if lhs.as_usize() == 0 => {
+                    writes_t0 = true;
+                }
+                _ => {}
+            }
+            arandu_middle::amir::visit::for_each_stmt_operand(stmt, |op| {
+                if matches!(
+                    op,
+                    AmirOperand::Copy(t) | AmirOperand::Move(t) if t.as_usize() == 0
+                ) {
+                    needs_slot = true;
+                }
+            });
+            if needs_slot {
+                return true;
+            }
+        }
+        arandu_middle::amir::visit::for_each_terminator_operand(&block.terminator, |op| {
+            if matches!(
+                op,
+                AmirOperand::Copy(t) | AmirOperand::Move(t) if t.as_usize() == 0
+            ) {
+                needs_slot = true;
+            }
+        });
+        if needs_slot || (matches!(block.terminator, AmirTerminator::Return) && !writes_t0) {
+            return true;
+        }
+    }
+    false
 }

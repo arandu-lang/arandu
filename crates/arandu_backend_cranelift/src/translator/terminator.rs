@@ -28,8 +28,10 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                         return;
                     };
                     let source = self.builder.use_var(var);
-                    let layout = self.checked_layout(&return_ty);
-                    self.copy_aggregate_bytes(destination, source, layout.size);
+                    if destination != source {
+                        let layout = self.checked_layout(&return_ty);
+                        self.copy_aggregate_bytes(destination, source, layout.size);
+                    }
                     self.builder.ins().return_(&[]);
                     return;
                 }

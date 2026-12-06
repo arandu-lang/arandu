@@ -13,6 +13,10 @@ pub fn type_needs_drop(ty: TypeId, type_info: &dyn AmirTypeContext) -> bool {
             if type_info.destructor_for_type(ty).is_some() {
                 return true;
             }
+            if type_info.is_union(sym) {
+                return false;
+            }
+
             if let Some(fields) = type_info.get_struct_fields(sym) {
                 for f in fields.iter() {
                     let field_ty = instantiated_field_type(
@@ -122,6 +126,10 @@ pub(super) fn emit_recursive_drops(
                     // expansion pass turns this into discriminant CFG edges.
                     rebuilt.push(AmirStmt::Destroy(place.clone()));
                 }
+                return;
+            }
+
+            if type_info.is_union(sym) {
                 return;
             }
 
@@ -310,7 +318,7 @@ pub(super) fn projected_place_type(
                 };
                 *type_info.type_interner().type_args(args).get(*index)?
             }
-            AmirProjection::Index(_) | AmirProjection::IndexConstant(_) => match resolved {
+            AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => match resolved {
                 ArType::Array(_, inner)
                 | ArType::ConstArray(_, inner)
                 | ArType::Slice(inner)

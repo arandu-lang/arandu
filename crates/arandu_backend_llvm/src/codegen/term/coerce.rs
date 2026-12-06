@@ -323,9 +323,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             return Ok(());
         }
         let align = self.module.align_of(ty);
-        let alias_suffix = self.mem_alias_suffix();
+        let suffix = self.mem_metadata_suffix(ty);
         self.writer.line(format!(
-            "store {}, ptr {address}, align {align}{alias_suffix}",
+            "store {}, ptr {address}, align {align}{suffix}",
             value.render()
         ));
         Ok(())

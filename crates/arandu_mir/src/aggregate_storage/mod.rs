@@ -653,9 +653,10 @@ mod tests {
         function.stmts.push(AmirStmt::Store {
             lhs: AmirPlace {
                 local,
-                projections: smallvec::smallvec![arandu_middle::amir::AmirProjection::Index(
-                    AmirOperand::Copy(TempId::from_usize(1))
-                )],
+                projections: smallvec::smallvec![arandu_middle::amir::AmirProjection::Index {
+                    index: AmirOperand::Copy(TempId::from_usize(1)),
+                    in_bounds: false,
+                }],
             },
             rhs: AmirOperand::Copy(TempId::from_usize(1)),
         });

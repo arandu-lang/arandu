@@ -89,6 +89,8 @@ impl<'a> ModuleEmitter<'a> {
             host_runtime_refs: RefCell::new(BTreeMap::new()),
             metadata_nodes: RefCell::new(Vec::new()),
             branch_weights_cache: RefCell::new(BTreeMap::new()),
+            tbaa_nodes: RefCell::new(BTreeMap::new()),
+            trap_helpers: RefCell::new(BTreeMap::new()),
             alias_metadata,
         }
     }
@@ -153,23 +155,37 @@ impl<'a> ModuleEmitter<'a> {
         len
     }
 
+    pub(super) fn require_trap_helper(&self, kind: arandu_middle::amir::TrapKind) -> String {
+        let _ = self.require_trap_message(kind);
+        self.require_llvm_trap();
+        let name = format!("__arandu_trap_{kind:?}");
+        self.trap_helpers
+            .borrow_mut()
+            .entry(name.clone())
+            .or_insert(kind);
+        name
+    }
+
     pub(super) fn require_raw_malloc(&self) {
         let len = ptr_int(self.layout.pointer_width());
         self.require_declaration(
             "ar_rt_raw_malloc",
-            format!("declare ptr @ar_rt_raw_malloc({len})"),
+            format!("declare noalias ptr @ar_rt_raw_malloc({len}) nounwind allocsize(0)"),
         );
     }
 
     pub(super) fn require_raw_free(&self) {
-        self.require_declaration("ar_rt_raw_free", "declare void @ar_rt_raw_free(ptr)");
+        self.require_declaration(
+            "ar_rt_raw_free",
+            "declare void @ar_rt_raw_free(ptr) nounwind",
+        );
     }
 
     pub(super) fn require_task_arena_alloc(&self) {
         let len = ptr_int(self.layout.pointer_width());
         self.require_declaration(
             "ar_task_arena_alloc",
-            format!("declare ptr @ar_task_arena_alloc({len}, {len})"),
+            format!("declare noalias ptr @ar_task_arena_alloc({len}, {len}) nounwind allocsize(0)"),
         );
     }
 
@@ -196,7 +212,10 @@ impl<'a> ModuleEmitter<'a> {
 
     pub(super) fn require_memcmp(&self) {
         let len = ptr_int(self.layout.pointer_width());
-        self.require_declaration("memcmp", format!("declare i32 @memcmp(ptr, ptr, {len})"));
+        self.require_declaration(
+            "memcmp",
+            format!("declare i32 @memcmp(ptr nocapture readonly, ptr nocapture readonly, {len}) nounwind willreturn memory(argmem: read)"),
+        );
     }
 
     pub(super) fn memset_intrinsic(&self) -> &'static str {
@@ -296,10 +315,11 @@ impl<'a> ModuleEmitter<'a> {
         let ret = self.llvm_ty(ret)?;
         let params = flattened.join(", ");
         let calling_convention = self.runtime_calling_convention(name);
+        let (ret_attr, fn_attrs) = runtime_extern_attrs(name);
         self.require_declaration(
             name,
             format!(
-                "declare {calling_convention}{ret} @{}({params})",
+                "declare {calling_convention}{ret_attr}{ret} @{}({params}){fn_attrs}",
                 quote_name(name)
             ),
         );
@@ -321,6 +341,14 @@ impl<'a> ModuleEmitter<'a> {
             let function = FuncEmitter::new(&self, func)?;
             body.push_str(&function.emit()?);
             body.push('\n');
+        }
+        for (helper_name, kind) in self.trap_helpers.borrow().iter() {
+            let (msg, msg_len, len_ty) = self.require_trap_message(*kind);
+            self.require_llvm_trap();
+            let _ = writeln!(
+                body,
+                "define internal void @{helper_name}() cold noreturn nounwind {{\nentry:\n  %0 = call {len_ty} @write(i32 2, ptr {msg}, {len_ty} {msg_len})\n  call void @llvm.trap()\n  unreachable\n}}\n"
+            );
         }
 
         if let Some(profile) = arandu_middle::embedded_profile(&self.info.target_identity().triple)
@@ -783,6 +811,19 @@ impl<'a> ModuleEmitter<'a> {
             VectorType::I64x2 => 2,
         };
         Some((*vector, lanes, vector.lane()))
+    }
+}
+
+/// Return-value and function attributes for known runtime allocator/free symbols.
+fn runtime_extern_attrs(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "ar_rt_raw_malloc" | "ar_vec_malloc" | "ar_rt_alloc_aligned" | "ar_task_arena_alloc" => {
+            ("noalias ", " nounwind allocsize(0)")
+        }
+        "ar_vec_realloc" | "ar_rt_realloc_aligned" => ("noalias ", " nounwind"),
+        "ar_rt_raw_free" | "ar_vec_buf_free" | "ar_rt_free_aligned" => ("", " nounwind"),
+        "memcmp" => ("", " nounwind willreturn memory(argmem: read)"),
+        _ => ("", ""),
     }
 }
 

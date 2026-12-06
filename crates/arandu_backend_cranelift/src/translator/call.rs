@@ -829,35 +829,17 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 }
                 let dst = self.translate_operand(&args[0], Some(self.ptr_type));
                 let src = self.translate_operand(&args[1], Some(self.ptr_type));
+                if let Some(const_count) = self.constant_u64_operand(&args[2])
+                    && let Some(total_bytes) = const_count.checked_mul(elem_size)
+                    && total_bytes <= 64
+                {
+                    self.copy_aggregate_bytes(dst, src, total_bytes);
+                    return true;
+                }
                 let count_raw = self.translate_operand(&args[2], Some(self.ptr_type));
                 let count = self.cast_int_width(count_raw, self.ptr_type);
-                let bytes = if elem_size == 1 {
-                    count
-                } else {
-                    let size_const = self.builder.ins().iconst(self.ptr_type, elem_size as i64);
-                    self.builder.ins().imul(count, size_const)
-                };
-                let Some(memcpy_id) = self.memcpy_func_id() else {
-                    return true;
-                };
-                let memcpy_ref = self
-                    .module
-                    .declare_func_in_func(memcpy_id, self.builder.func);
-                let zero = self.builder.ins().iconst(self.ptr_type, 0);
-                let nonzero = self.builder.ins().icmp(
-                    cranelift_codegen::ir::condcodes::IntCC::NotEqual,
-                    bytes,
-                    zero,
-                );
-                let do_copy = self.builder.create_block();
-                let done = self.builder.create_block();
-                self.builder.ins().brif(nonzero, do_copy, &[], done, &[]);
-                self.builder.seal_block(do_copy);
-                self.builder.switch_to_block(do_copy);
-                self.builder.ins().call(memcpy_ref, &[dst, src, bytes]);
-                self.builder.ins().jump(done, &[]);
-                self.builder.seal_block(done);
-                self.builder.switch_to_block(done);
+                let bytes = self.scale_by_elem_size(count, elem_size);
+                self.emit_dynamic_copy_non_overlapping(dst, src, bytes);
                 true
             }
             Some(arandu_middle::IntrinsicKind::WriteBytes) => {
@@ -873,15 +855,17 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 let val_raw =
                     self.translate_operand(&args[1], Some(cranelift_codegen::ir::types::I8));
                 let val_u8 = self.cast_int_width(val_raw, cranelift_codegen::ir::types::I8);
+                if let Some(const_count) = self.constant_u64_operand(&args[2])
+                    && let Some(total_bytes) = const_count.checked_mul(elem_size)
+                    && total_bytes <= 64
+                {
+                    self.emit_const_write_bytes(dst, val_u8, total_bytes);
+                    return true;
+                }
                 let val_i32 = self.cast_int_width(val_u8, cranelift_codegen::ir::types::I32);
                 let count_raw = self.translate_operand(&args[2], Some(self.ptr_type));
                 let count = self.cast_int_width(count_raw, self.ptr_type);
-                let bytes = if elem_size == 1 {
-                    count
-                } else {
-                    let size_const = self.builder.ins().iconst(self.ptr_type, elem_size as i64);
-                    self.builder.ins().imul(count, size_const)
-                };
+                let bytes = self.scale_by_elem_size(count, elem_size);
                 let Some(memset_id) = self.memset_func_id() else {
                     return true;
                 };
@@ -920,15 +904,14 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                     _ => ArType::Primitive(Primitive::Int),
                 };
                 let elem_layout = self.checked_layout(&elem_ty);
-                let elem_size = elem_layout.size.max(1) as i64;
-                let size_val = self.builder.ins().iconst(self.ptr_type, elem_size);
+                let elem_size = elem_layout.size.max(1);
                 // Widen idx to pointer width if necessary.
                 let idx_ext = if self.ptr_type == cranelift_codegen::ir::types::I64 {
                     self.builder.ins().sextend(self.ptr_type, idx)
                 } else {
                     idx
                 };
-                let byte_off = self.builder.ins().imul(idx_ext, size_val);
+                let byte_off = self.scale_by_elem_size(idx_ext, elem_size);
                 let result = self.builder.ins().iadd(base, byte_off);
                 if let Some(lhs_temp) = lhs
                     && let Some(&var) = self.temp_map.get(lhs_temp)
@@ -1069,6 +1052,231 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         let dest = self.allocate_aggregate(ty);
         self.copy_aggregate_bytes(dest, src, layout.size);
         Some(dest)
+    }
+
+    fn constant_u64_operand(&self, op: &AmirOperand) -> Option<u64> {
+        let AmirOperand::Constant(arandu_middle::amir::AmirConstant::Pool(lit_id)) = op else {
+            return None;
+        };
+        let arandu_middle::literal_pool::AmirLiteralEntry::Int(s) = self.literal_pool.get(*lit_id)
+        else {
+            return None;
+        };
+        let value = arandu_middle::literal_pool::parse_int_literal(s)?;
+        u64::try_from(value).ok()
+    }
+
+    fn scale_by_elem_size(&mut self, count: Value, elem_size: u64) -> Value {
+        if elem_size == 1 {
+            count
+        } else if elem_size.is_power_of_two() {
+            self.builder
+                .ins()
+                .ishl_imm_u(count, i64::from(elem_size.trailing_zeros()))
+        } else {
+            let size_const = self.builder.ins().iconst(self.ptr_type, elem_size as i64);
+            self.builder.ins().imul(count, size_const)
+        }
+    }
+
+    fn emit_const_write_bytes(&mut self, dst: Value, val_u8: Value, total_bytes: u64) {
+        if total_bytes == 0 {
+            return;
+        }
+        let flags = cranelift_codegen::ir::MemFlagsData::new();
+        let val_u64 = self
+            .builder
+            .ins()
+            .uextend(cranelift_codegen::ir::types::I64, val_u8);
+        let pattern64 = if total_bytes >= 2 {
+            Some(
+                self.builder
+                    .ins()
+                    .imul_imm_u(val_u64, 0x0101_0101_0101_0101_u64 as i64),
+            )
+        } else {
+            None
+        };
+        let mut offset = 0u64;
+        let mut remaining = total_bytes;
+        while remaining > 0 {
+            let byte_offset = i32::try_from(offset).unwrap_or(0);
+            if remaining >= 8 {
+                let v = pattern64.expect("pattern64 initialized for total_bytes >= 2");
+                self.builder.ins().store(flags, v, dst, byte_offset);
+                offset += 8;
+                remaining -= 8;
+            } else if remaining >= 4 {
+                let v = self.builder.ins().ireduce(
+                    cranelift_codegen::ir::types::I32,
+                    pattern64.expect("pattern64 initialized for total_bytes >= 2"),
+                );
+                self.builder.ins().store(flags, v, dst, byte_offset);
+                offset += 4;
+                remaining -= 4;
+            } else if remaining >= 2 {
+                let v = self.builder.ins().ireduce(
+                    cranelift_codegen::ir::types::I16,
+                    pattern64.expect("pattern64 initialized for total_bytes >= 2"),
+                );
+                self.builder.ins().store(flags, v, dst, byte_offset);
+                offset += 2;
+                remaining -= 2;
+            } else {
+                self.builder.ins().store(flags, val_u8, dst, byte_offset);
+                offset += 1;
+                remaining -= 1;
+            }
+        }
+    }
+
+    fn emit_copy_head_tail(&mut self, dst: Value, src: Value, bytes: Value, width: u64) {
+        let flags = cranelift_codegen::ir::MemFlagsData::new();
+        let ty = match width {
+            8 => cranelift_codegen::ir::types::I64,
+            4 => cranelift_codegen::ir::types::I32,
+            2 => cranelift_codegen::ir::types::I16,
+            _ => cranelift_codegen::ir::types::I8,
+        };
+        let tail = self.builder.ins().iadd_imm_s(bytes, -(width as i64));
+        let src_tail = self.builder.ins().iadd(src, tail);
+        let dst_tail = self.builder.ins().iadd(dst, tail);
+        let v0 = self.builder.ins().load(ty, flags, src, 0);
+        let v1 = self.builder.ins().load(ty, flags, src_tail, 0);
+        self.builder.ins().store(flags, v0, dst, 0);
+        self.builder.ins().store(flags, v1, dst_tail, 0);
+    }
+
+    fn emit_dynamic_copy_non_overlapping(&mut self, dst: Value, src: Value, bytes: Value) {
+        use cranelift_codegen::ir::condcodes::IntCC;
+        let Some(memcpy_id) = self.memcpy_func_id() else {
+            return;
+        };
+        let memcpy_ref = self
+            .module
+            .declare_func_in_func(memcpy_id, self.builder.func);
+        let flags = cranelift_codegen::ir::MemFlagsData::new();
+
+        let done = self.builder.create_block();
+        let non_zero = self.builder.create_block();
+        let is_zero = self.builder.ins().icmp_imm_u(IntCC::Equal, bytes, 0);
+        self.builder.ins().brif(is_zero, done, &[], non_zero, &[]);
+        self.builder.seal_block(non_zero);
+
+        self.builder.switch_to_block(non_zero);
+        let large_bb = self.builder.create_block();
+        let le32_bb = self.builder.create_block();
+        let is_large = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThan, bytes, 32);
+        self.builder
+            .ins()
+            .brif(is_large, large_bb, &[], le32_bb, &[]);
+        self.builder.seal_block(large_bb);
+        self.builder.seal_block(le32_bb);
+
+        self.builder.switch_to_block(large_bb);
+        self.builder.ins().call(memcpy_ref, &[dst, src, bytes]);
+        self.builder.ins().jump(done, &[]);
+
+        self.builder.switch_to_block(le32_bb);
+        let bb_17_32 = self.builder.create_block();
+        let le16_bb = self.builder.create_block();
+        let is_gt16 = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThan, bytes, 16);
+        self.builder
+            .ins()
+            .brif(is_gt16, bb_17_32, &[], le16_bb, &[]);
+        self.builder.seal_block(bb_17_32);
+        self.builder.seal_block(le16_bb);
+
+        self.builder.switch_to_block(bb_17_32);
+        let t1 = self.builder.ins().iadd_imm_s(bytes, -16);
+        let t2 = self.builder.ins().iadd_imm_s(bytes, -8);
+        let s2 = self.builder.ins().iadd(src, t1);
+        let s3 = self.builder.ins().iadd(src, t2);
+        let d2 = self.builder.ins().iadd(dst, t1);
+        let d3 = self.builder.ins().iadd(dst, t2);
+        let v0 = self
+            .builder
+            .ins()
+            .load(cranelift_codegen::ir::types::I64, flags, src, 0);
+        let v1 = self
+            .builder
+            .ins()
+            .load(cranelift_codegen::ir::types::I64, flags, src, 8);
+        let v2 = self
+            .builder
+            .ins()
+            .load(cranelift_codegen::ir::types::I64, flags, s2, 0);
+        let v3 = self
+            .builder
+            .ins()
+            .load(cranelift_codegen::ir::types::I64, flags, s3, 0);
+        self.builder.ins().store(flags, v0, dst, 0);
+        self.builder.ins().store(flags, v1, dst, 8);
+        self.builder.ins().store(flags, v2, d2, 0);
+        self.builder.ins().store(flags, v3, d3, 0);
+        self.builder.ins().jump(done, &[]);
+
+        self.builder.switch_to_block(le16_bb);
+        let bb_8_16 = self.builder.create_block();
+        let lt8_bb = self.builder.create_block();
+        let is_ge8 = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, bytes, 8);
+        self.builder.ins().brif(is_ge8, bb_8_16, &[], lt8_bb, &[]);
+        self.builder.seal_block(bb_8_16);
+        self.builder.seal_block(lt8_bb);
+
+        self.builder.switch_to_block(bb_8_16);
+        self.emit_copy_head_tail(dst, src, bytes, 8);
+        self.builder.ins().jump(done, &[]);
+
+        self.builder.switch_to_block(lt8_bb);
+        let bb_4_7 = self.builder.create_block();
+        let lt4_bb = self.builder.create_block();
+        let is_ge4 = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, bytes, 4);
+        self.builder.ins().brif(is_ge4, bb_4_7, &[], lt4_bb, &[]);
+        self.builder.seal_block(bb_4_7);
+        self.builder.seal_block(lt4_bb);
+
+        self.builder.switch_to_block(bb_4_7);
+        self.emit_copy_head_tail(dst, src, bytes, 4);
+        self.builder.ins().jump(done, &[]);
+
+        self.builder.switch_to_block(lt4_bb);
+        let bb_2_3 = self.builder.create_block();
+        let bb_1 = self.builder.create_block();
+        let is_ge2 = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, bytes, 2);
+        self.builder.ins().brif(is_ge2, bb_2_3, &[], bb_1, &[]);
+        self.builder.seal_block(bb_2_3);
+        self.builder.seal_block(bb_1);
+
+        self.builder.switch_to_block(bb_2_3);
+        self.emit_copy_head_tail(dst, src, bytes, 2);
+        self.builder.ins().jump(done, &[]);
+
+        self.builder.switch_to_block(bb_1);
+        let b0 = self
+            .builder
+            .ins()
+            .load(cranelift_codegen::ir::types::I8, flags, src, 0);
+        self.builder.ins().store(flags, b0, dst, 0);
+        self.builder.ins().jump(done, &[]);
+
+        self.builder.seal_block(done);
+        self.builder.switch_to_block(done);
     }
 }
 

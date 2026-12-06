@@ -13,7 +13,8 @@
 //! independently proven by range analysis without overflow.
 
 use crate::amir::{
-    AmirFunc, AmirOperand, AmirRvalue, AmirStmt, AmirTerminator, BlockId, Dominators, TempId,
+    AmirFunc, AmirOperand, AmirProjection, AmirRvalue, AmirStmt, AmirTerminator, BlockId,
+    Dominators, LocalId, TempId,
 };
 use crate::dataflow::ValueRangeInfo;
 use crate::literal_pool::AmirLiteralPool;
@@ -38,19 +39,35 @@ pub(crate) fn eliminate_bounds_checks_with_analyses(
     let mut needs_signed_vra = false;
     for block in &func.blocks {
         for stmt_id in func.block_stmt_ids(block.id) {
-            if let AmirStmt::Assign {
-                rhs:
-                    AmirRvalue::IndexAccess {
+            match func.stmt(stmt_id) {
+                AmirStmt::Assign {
+                    rhs:
+                        AmirRvalue::IndexAccess {
+                            index: AmirOperand::Copy(index) | AmirOperand::Move(index),
+                            in_bounds: false,
+                            ..
+                        },
+                    ..
+                } if is_signed_integer(func, *index, interner) => {
+                    needs_signed_vra = true;
+                    break;
+                }
+                AmirStmt::Store { lhs: place, .. }
+                | AmirStmt::Assign {
+                    rhs: AmirRvalue::Load(place) | AmirRvalue::Borrow(place),
+                    ..
+                } => {
+                    if let Some(AmirProjection::Index {
                         index: AmirOperand::Copy(index) | AmirOperand::Move(index),
                         in_bounds: false,
-                        ..
-                    },
-                ..
-            } = func.stmt(stmt_id)
-                && is_signed_integer(func, *index, interner)
-            {
-                needs_signed_vra = true;
-                break;
+                    }) = place.projections.first()
+                        && is_signed_integer(func, *index, interner)
+                    {
+                        needs_signed_vra = true;
+                        break;
+                    }
+                }
+                _ => {}
             }
         }
         if needs_signed_vra {
@@ -61,54 +78,70 @@ pub(crate) fn eliminate_bounds_checks_with_analyses(
     let vra = needs_signed_vra.then(|| ValueRangeInfo::analyze(func, rpo, interner, literal_pool));
 
     let mut proven = Vec::new();
+    let mut proven_places = Vec::new();
     for block in &func.blocks {
         let facts = dominating_facts(block.id, dominators, &guards);
         if facts.is_empty() {
             continue;
         }
         for stmt_id in func.block_stmt_ids(block.id) {
-            let AmirStmt::Assign {
-                rhs:
-                    AmirRvalue::IndexAccess {
-                        base: AmirOperand::Copy(base) | AmirOperand::Move(base),
+            match func.stmt(stmt_id) {
+                AmirStmt::Assign {
+                    rhs:
+                        AmirRvalue::IndexAccess {
+                            base: AmirOperand::Copy(base) | AmirOperand::Move(base),
+                            index: AmirOperand::Copy(index) | AmirOperand::Move(index),
+                            in_bounds: false,
+                        },
+                    ..
+                } => {
+                    if !matches!(
+                        interner.resolve(func.temps[base.as_usize()].ty),
+                        ArType::Slice(_) | ArType::MutSlice(_)
+                    ) {
+                        continue;
+                    }
+                    if index_proven_in_bounds(
+                        func,
+                        interner,
+                        &values,
+                        &vra,
+                        &facts,
+                        block.id,
+                        values.root(*base),
+                        *index,
+                    ) {
+                        proven.push(stmt_id);
+                    }
+                }
+                AmirStmt::Store { lhs: place, .. }
+                | AmirStmt::Assign {
+                    rhs: AmirRvalue::Load(place) | AmirRvalue::Borrow(place),
+                    ..
+                } => {
+                    if let Some(AmirProjection::Index {
                         index: AmirOperand::Copy(index) | AmirOperand::Move(index),
                         in_bounds: false,
-                    },
-                ..
-            } = func.stmt(stmt_id)
-            else {
-                continue;
-            };
-            if !matches!(
-                interner.resolve(func.temps[base.as_usize()].ty),
-                ArType::Slice(_) | ArType::MutSlice(_)
-            ) {
-                continue;
-            }
-            let non_negative = if is_unsigned(func, *index, interner) {
-                true
-            } else if is_signed_integer(func, *index, interner) {
-                vra.as_ref().is_some_and(|info| {
-                    info.is_non_negative(block.id, *index)
-                        || values
-                            .root(*index)
-                            .is_some_and(|root| info.is_non_negative(block.id, root))
-                })
-            } else {
-                false
-            };
-            if !non_negative {
-                continue;
-            }
-
-            let (Some(slice), Some(index)) = (values.root(*base), values.root(*index)) else {
-                continue;
-            };
-            if facts
-                .iter()
-                .any(|&(lower, upper)| lower == index && values.len_of(upper) == Some(slice))
-            {
-                proven.push(stmt_id);
+                    }) = place.projections.first()
+                        && matches!(
+                            interner.resolve(func.locals[place.local.as_usize()].ty),
+                            ArType::Slice(_) | ArType::MutSlice(_)
+                        )
+                        && index_proven_in_bounds(
+                            func,
+                            interner,
+                            &values,
+                            &vra,
+                            &facts,
+                            block.id,
+                            values.local_root(place.local),
+                            *index,
+                        )
+                    {
+                        proven_places.push(stmt_id);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -121,7 +154,59 @@ pub(crate) fn eliminate_bounds_checks_with_analyses(
             *in_bounds = true;
         }
     }
-    proven.len()
+    for stmt_id in &proven_places {
+        match func.stmt_mut(*stmt_id) {
+            AmirStmt::Store { lhs: place, .. }
+            | AmirStmt::Assign {
+                rhs: AmirRvalue::Load(place) | AmirRvalue::Borrow(place),
+                ..
+            } => {
+                if let Some(AmirProjection::Index { in_bounds, .. }) = place.projections.first_mut()
+                {
+                    *in_bounds = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    proven.len() + proven_places.len()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn index_proven_in_bounds(
+    func: &AmirFunc,
+    interner: &TypeInterner,
+    values: &Values<'_>,
+    vra: &Option<ValueRangeInfo>,
+    facts: &[(TempId, TempId)],
+    block_id: BlockId,
+    slice_root: Option<TempId>,
+    index_temp: TempId,
+) -> bool {
+    let Some(slice) = slice_root else {
+        return false;
+    };
+    let non_negative = if is_unsigned(func, index_temp, interner) {
+        true
+    } else if is_signed_integer(func, index_temp, interner) {
+        vra.as_ref().is_some_and(|info| {
+            info.is_non_negative(block_id, index_temp)
+                || values
+                    .root(index_temp)
+                    .is_some_and(|root| info.is_non_negative(block_id, root))
+        })
+    } else {
+        false
+    };
+    if !non_negative {
+        return false;
+    }
+    let Some(index) = values.root(index_temp) else {
+        return false;
+    };
+    facts
+        .iter()
+        .any(|&(lower, upper)| lower == index && values.len_of(upper) == Some(slice))
 }
 
 /// Definitions of each temp; only single-definition temps carry facts.
@@ -129,12 +214,16 @@ struct Values<'f> {
     func: &'f AmirFunc,
     definition: Vec<Option<&'f AmirRvalue>>,
     single: Vec<bool>,
+    local_def: Vec<Option<AmirOperand>>,
+    local_single: Vec<bool>,
 }
 
 impl<'f> Values<'f> {
     fn new(func: &'f AmirFunc) -> Self {
         let mut count = vec![0u32; func.temps.len()];
         let mut definition = vec![None; func.temps.len()];
+        let mut local_count = vec![0u32; func.locals.len()];
+        let mut local_def = vec![None; func.locals.len()];
         for &param in &func.params {
             count[param.as_usize()] += 1;
         }
@@ -146,20 +235,47 @@ impl<'f> Values<'f> {
                 AmirStmt::Assign { lhs, rhs } => {
                     count[lhs.as_usize()] += 1;
                     definition[lhs.as_usize()] = Some(rhs);
+                    if let AmirRvalue::Borrow(place) | AmirRvalue::BorrowMut(place) = rhs
+                        && place.projections.is_empty()
+                    {
+                        local_count[place.local.as_usize()] += 1;
+                    }
+                    if let AmirRvalue::RelativeBorrow { local, .. } = rhs {
+                        local_count[local.as_usize()] += 1;
+                    }
+                }
+                AmirStmt::Store { lhs, rhs } => {
+                    if lhs.projections.is_empty() {
+                        local_count[lhs.local.as_usize()] += 1;
+                        local_def[lhs.local.as_usize()] = Some(*rhs);
+                    }
                 }
                 AmirStmt::Call { lhs: Some(lhs), .. } => count[lhs.as_usize()] += 1,
                 _ => {}
             }
         }
         let single = count.iter().map(|&defs| defs == 1).collect();
+        let local_single = local_count.iter().map(|&defs| defs == 1).collect();
         Self {
             func,
             definition,
             single,
+            local_def,
+            local_single,
         }
     }
 
-    /// The value a temp holds, following single-definition copies.
+    fn local_root(&self, local: LocalId) -> Option<TempId> {
+        if !*self.local_single.get(local.as_usize())? {
+            return None;
+        }
+        match self.local_def.get(local.as_usize()).copied().flatten()? {
+            AmirOperand::Copy(source) | AmirOperand::Move(source) => self.root(source),
+            _ => None,
+        }
+    }
+
+    /// The value a temp holds, following single-definition copies and immutable local stores.
     fn root(&self, temp: TempId) -> Option<TempId> {
         let mut current = temp;
         for _ in 0..=self.func.temps.len() {
@@ -169,6 +285,17 @@ impl<'f> Values<'f> {
             match self.definition[current.as_usize()] {
                 Some(AmirRvalue::Use(AmirOperand::Copy(source) | AmirOperand::Move(source))) => {
                     current = *source;
+                }
+                Some(AmirRvalue::Load(place)) if place.projections.is_empty() => {
+                    if !*self.local_single.get(place.local.as_usize())? {
+                        return None;
+                    }
+                    match self.local_def[place.local.as_usize()] {
+                        Some(AmirOperand::Copy(source) | AmirOperand::Move(source)) => {
+                            current = source;
+                        }
+                        _ => return None,
+                    }
                 }
                 _ => return Some(current),
             }
@@ -438,5 +565,120 @@ mod tests {
         let discharged_unguarded =
             eliminate_bounds_checks_with_analyses(&mut func, &interner, &pool, &mut am);
         assert_eq!(discharged_unguarded, 0);
+    }
+
+    #[test]
+    fn store_projection_index_discharged_when_guarded() {
+        use crate::amir::{AmirLocal, AmirPlace};
+        let interner = TypeInterner::new();
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let mut_slice_ty = interner.intern(ArType::MutSlice(u8_ty));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let mut pool = AmirLiteralPool::default();
+        let val_lit = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("7")));
+
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        // Store param t0 into local l0 (`let mut y`), compute len(l0), test i < len
+        let s0 = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(0),
+                projections: smallvec::SmallVec::new(),
+            },
+            rhs: AmirOperand::Copy(TempId::from_usize(0)),
+        });
+        let s1 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(2),
+            rhs: AmirRvalue::Len(AmirOperand::Copy(TempId::from_usize(0))),
+        });
+        let s2 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(3),
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: AmirOperand::Copy(TempId::from_usize(1)),
+                right: AmirOperand::Copy(TempId::from_usize(2)),
+            },
+        });
+        crate::amir::program::extend_block_range(&mut r0, s0);
+        crate::amir::program::extend_block_range(&mut r0, s1);
+        crate::amir::program::extend_block_range(&mut r0, s2);
+
+        let mut r1 = DenseRange::empty();
+        let s3 = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(0),
+                projections: smallvec::smallvec![AmirProjection::Index {
+                    index: AmirOperand::Copy(TempId::from_usize(1)),
+                    in_bounds: false,
+                }],
+            },
+            rhs: val_lit,
+        });
+        crate::amir::program::extend_block_range(&mut r1, s3);
+
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r0,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(3)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: r1,
+                terminator: AmirTerminator::Return,
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: SymbolId::new(0, 1),
+            return_type: u8_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(0), TempId::from_usize(1)],
+            locals: vec![AmirLocal {
+                id: LocalId::from_usize(0),
+                symbol: Some(SymbolId::new(0, 2)),
+                ty: mut_slice_ty,
+                is_memory: true,
+                span: crate::Span::new(0, 0, 0),
+                use_span: None,
+            }],
+            temps: vec![
+                mk_temp(0, mut_slice_ty),
+                mk_temp(1, usize_ty),
+                mk_temp(2, usize_ty),
+                mk_temp(3, bool_ty),
+            ],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+
+        let mut am = crate::pass_manager::AnalysisManager::new();
+        let discharged =
+            eliminate_bounds_checks_with_analyses(&mut func, &interner, &pool, &mut am);
+        assert_eq!(discharged, 1);
+        match func.stmt(s3) {
+            AmirStmt::Store { lhs, .. } => match lhs.projections.first() {
+                Some(AmirProjection::Index { in_bounds, .. }) => assert!(*in_bounds),
+                other => panic!("expected Index projection, got {other:?}"),
+            },
+            other => panic!("expected Store, got {other:?}"),
+        }
     }
 }

@@ -427,7 +427,7 @@ fn collect_stmt_temp_uses(
             for_each_rvalue_operand(rhs, |op| mark_temp_use(op, defined, uses, block));
             for_each_rvalue_place(rhs, |place| {
                 for proj in &place.projections {
-                    if let AmirProjection::Index(op) = proj {
+                    if let AmirProjection::Index { index: op, .. } = proj {
                         mark_temp_use(op, defined, uses, block);
                     }
                 }
@@ -436,7 +436,7 @@ fn collect_stmt_temp_uses(
         AmirStmt::Store { lhs, rhs } => {
             mark_temp_use(rhs, defined, uses, block);
             for proj in &lhs.projections {
-                if let AmirProjection::Index(op) = proj {
+                if let AmirProjection::Index { index: op, .. } = proj {
                     mark_temp_use(op, defined, uses, block);
                 }
             }
@@ -450,7 +450,7 @@ fn collect_stmt_temp_uses(
         AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => mark_temp_use(op, defined, uses, block),
         AmirStmt::Destroy(place) => {
             for proj in &place.projections {
-                if let AmirProjection::Index(op) = proj {
+                if let AmirProjection::Index { index: op, .. } = proj {
                     mark_temp_use(op, defined, uses, block);
                 }
             }
@@ -608,7 +608,7 @@ fn collect_projection_uses(
     block: BlockId,
 ) {
     for projection in &place.projections {
-        if let AmirProjection::Index(op) = projection {
+        if let AmirProjection::Index { index: op, .. } = projection {
             collect_operand_uses(op, defined, uses, block);
         }
     }

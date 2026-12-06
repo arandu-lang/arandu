@@ -234,9 +234,16 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 };
                 let field_text = self.module.llvm_ty(&field_ty)?;
                 let align = self.module.align_of(&field_ty);
+                let owner_is_union =
+                    matches!(&owner, ArType::Named(sym, _) if self.module.info.is_union(*sym));
+                let suffix = if owner_is_union {
+                    self.mem_alias_suffix()
+                } else {
+                    self.mem_metadata_suffix(&field_ty)
+                };
                 let raw = self.new_value();
                 self.writer.line(format!(
-                    "{raw} = load {field_text}, ptr {address}, align {align}"
+                    "{raw} = load {field_text}, ptr {address}, align {align}{suffix}"
                 ));
                 self.assign_coerced(
                     result,
@@ -346,9 +353,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     );
                 }
                 let align = self.module.align_of(&element_ty);
+                let suffix = self.mem_metadata_suffix(&element_ty);
                 let raw = self.new_value();
                 self.writer.line(format!(
-                    "{raw} = load {element_text}, ptr {address}, align {align}"
+                    "{raw} = load {element_text}, ptr {address}, align {align}{suffix}"
                 ));
                 self.assign_coerced(
                     result,

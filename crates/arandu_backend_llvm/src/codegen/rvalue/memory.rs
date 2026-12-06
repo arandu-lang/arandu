@@ -25,10 +25,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     );
                 }
                 let align = self.module.align_of(&place_ty);
-                let alias_suffix = self.mem_alias_suffix();
+                let suffix = self.mem_metadata_suffix(&place_ty);
                 let raw = self.new_value();
                 self.writer.line(format!(
-                    "{raw} = load {loaded_ty}, ptr {address}, align {align}{alias_suffix}"
+                    "{raw} = load {loaded_ty}, ptr {address}, align {align}{suffix}"
                 ));
                 self.assign_coerced(
                     result,
@@ -221,8 +221,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     let loaded = self.new_value();
                     let align = self.module.pointer_align();
                     let len_ty = self.module.ptr_int_ty();
+                    let usize_ty = self.module.usize_ty();
+                    let suffix = self.mem_metadata_suffix(&usize_ty);
                     self.writer.line(format!(
-                        "{loaded} = load {len_ty}, ptr {len_addr}, align {align}"
+                        "{loaded} = load {len_ty}, ptr {len_addr}, align {align}{suffix}"
                     ));
                     self.assign_coerced(result, TypedValue::new(len_ty.to_owned(), loaded), lhs_ty)
                 } else {

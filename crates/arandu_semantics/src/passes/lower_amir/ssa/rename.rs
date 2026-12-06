@@ -63,7 +63,7 @@ impl LowerCtx<'_> {
 
     fn resolve_place(redirected_temps: &FxHashMap<TempId, AmirOperand>, place: &mut AmirPlace) {
         for proj in &mut place.projections {
-            if let AmirProjection::Index(op) = proj {
+            if let AmirProjection::Index { index: op, .. } = proj {
                 *op = Self::resolve_operand(redirected_temps, *op);
             }
         }

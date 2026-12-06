@@ -545,7 +545,10 @@ fn compare_projection_tails(a: &[AmirProjection], b: &[AmirProjection]) -> Alias
                     return AliasResult::MayAlias;
                 }
             }
-            (AmirProjection::Index(op_a), AmirProjection::Index(op_b)) => {
+            (
+                AmirProjection::Index { index: op_a, .. },
+                AmirProjection::Index { index: op_b, .. },
+            ) => {
                 if op_a != op_b {
                     return AliasResult::MayAlias;
                 }

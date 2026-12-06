@@ -94,6 +94,7 @@ fn rvalue_spans(rvalue: &mut AmirRvalue, f: &mut impl FnMut(Span) -> Span) {
         | AmirRvalue::SliceView { .. }
         | AmirRvalue::SliceSubslice { .. }
         | AmirRvalue::StrBytes { .. }
+        | AmirRvalue::StrSubslice { .. }
         | AmirRvalue::StrView { .. }
         | AmirRvalue::Alloc(_)
         | AmirRvalue::Load(_)

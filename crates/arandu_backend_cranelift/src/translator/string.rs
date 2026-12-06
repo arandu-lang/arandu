@@ -299,6 +299,12 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                     (data, len)
                 }
             }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                let (data, _) = self.translate_str_operand(source);
+                let start = self.translate_operand(start, Some(self.ptr_type));
+                let len = self.translate_operand(len, Some(self.ptr_type));
+                (self.builder.ins().iadd(data, start), len)
+            }
             _ => {
                 self.record_ice(
                     "unsupported rvalue kind returning str in codegen",

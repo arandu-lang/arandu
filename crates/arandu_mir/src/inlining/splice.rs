@@ -1,5 +1,9 @@
 //! Splicing engine for inlining an AMIR leaf function into a caller.
 
+use crate::amir::visit::{
+    for_each_stmt_operand, for_each_stmt_operand_mut, for_each_terminator_operand,
+    for_each_terminator_operand_mut,
+};
 use crate::amir::{
     AmirBasicBlock, AmirFunc, AmirLocal, AmirOperand, AmirPlace, AmirProjection, AmirRvalue,
     AmirStmt, AmirStmtTable, AmirTemp, AmirTerminator, BlockId, BlockParam, InstrId, LocalId,
@@ -40,6 +44,23 @@ pub fn splice_call(
     ) == 1
 }
 
+/// How `TempId(0)` (the callee's return register) is lowered into the caller.
+enum ReturnPlan {
+    /// Zero or one definition of `TempId(0)`, directly mapped to `return_dest`.
+    Direct,
+    /// Multiple `Return` blocks each defining `TempId(0)` once, lowered to SSA block params.
+    Phi {
+        per_block_temp: Vec<Option<TempId>>,
+        param_temp: TempId,
+        copy_to_dest: Option<TempId>,
+    },
+    /// General multi-def or read of `TempId(0)`, lowered through a caller local slot.
+    SpillLocal {
+        slot: LocalId,
+        write_dest: Option<TempId>,
+    },
+}
+
 /// A site that passed validation, with its position in its block and the
 /// caller temps and locals its callee's are renamed to.
 struct PreparedSite<'c> {
@@ -47,6 +68,7 @@ struct PreparedSite<'c> {
     site: &'c CallSite<'c>,
     temp_map: Vec<TempId>,
     local_map: Vec<LocalId>,
+    return_plan: ReturnPlan,
 }
 
 /// Splices every valid site into `caller` with a single rebuild of its
@@ -97,17 +119,37 @@ pub fn splice_calls(caller: &mut AmirFunc, sites: &[CallSite<'_>]) -> usize {
         entries.sort_by_key(|(position, _)| *position);
     }
 
+    let mut caller_def_counts = vec![0u32; caller.temps.len()];
+    for &p in &caller.params {
+        caller_def_counts[p.as_usize()] += 1;
+    }
+    for bp in &caller.block_params {
+        caller_def_counts[bp.id.as_usize()] += 1;
+    }
+    for stmt in caller.stmts.payloads.iter() {
+        let lhs = match stmt {
+            AmirStmt::Assign { lhs, .. } => Some(*lhs),
+            AmirStmt::Call { lhs, .. } => *lhs,
+            _ => None,
+        };
+        if let Some(t) = lhs {
+            caller_def_counts[t.as_usize()] += 1;
+        }
+    }
+
     // 2. Give each callee fresh caller temps and locals.
     let mut prepared: Vec<Vec<PreparedSite<'_>>> = Vec::with_capacity(block_count);
     for entries in &per_block {
         let mut block_sites = Vec::with_capacity(entries.len());
         for &(position, site) in entries {
             let (temp_map, local_map) = rename_callee_values(caller, site, span);
+            let return_plan = plan_return_lowering(caller, site, &caller_def_counts, span);
             block_sites.push(PreparedSite {
                 position,
                 site,
                 temp_map,
                 local_map,
+                return_plan,
             });
         }
         prepared.push(block_sites);
@@ -149,6 +191,9 @@ pub fn splice_calls(caller: &mut AmirFunc, sites: &[CallSite<'_>]) -> usize {
             .iter()
             .filter_map(|&id| take(id))
             .collect();
+        if let ReturnPlan::SpillLocal { slot, .. } = first.return_plan {
+            head.push(AmirStmt::StorageLive(slot));
+        }
         bind_params(&mut head, first);
         all_stmts.push(head);
         all_terminators.push(AmirTerminator::Goto {
@@ -174,31 +219,145 @@ pub fn splice_calls(caller: &mut AmirFunc, sites: &[CallSite<'_>]) -> usize {
                         })
                         .collect(),
                 );
-                extra_stmts.push(
-                    callee
-                        .block_stmt_ids(BlockId::from_usize(cb_idx))
-                        .filter_map(|id| callee.try_stmt(id))
-                        .map(|stmt| remap_stmt(stmt, &current.temp_map, &current.local_map))
-                        .collect(),
-                );
-                extra_terminators.push(remap_terminator(
-                    &callee_block.terminator,
-                    entry,
-                    resume,
-                    &current.temp_map,
-                ));
+                let mut block_stmts: Vec<AmirStmt> = Vec::new();
+                match &current.return_plan {
+                    ReturnPlan::Direct => {
+                        for id in callee.block_stmt_ids(BlockId::from_usize(cb_idx)) {
+                            if let Some(stmt) = callee.try_stmt(id) {
+                                block_stmts.push(remap_stmt(
+                                    stmt,
+                                    &current.temp_map,
+                                    &current.local_map,
+                                ));
+                            }
+                        }
+                        extra_terminators.push(remap_terminator(
+                            &callee_block.terminator,
+                            entry,
+                            resume,
+                            &current.temp_map,
+                            None,
+                        ));
+                    }
+                    ReturnPlan::Phi { per_block_temp, .. } => {
+                        let mut mapped_return_arg = None;
+                        if let Some(ret_k) = per_block_temp[cb_idx] {
+                            let mut phi_temp_map = current.temp_map.clone();
+                            phi_temp_map[0] = ret_k;
+                            for id in callee.block_stmt_ids(BlockId::from_usize(cb_idx)) {
+                                if let Some(stmt) = callee.try_stmt(id) {
+                                    block_stmts.push(remap_stmt(
+                                        stmt,
+                                        &phi_temp_map,
+                                        &current.local_map,
+                                    ));
+                                }
+                            }
+                            mapped_return_arg = Some(ret_k);
+                        } else {
+                            for id in callee.block_stmt_ids(BlockId::from_usize(cb_idx)) {
+                                if let Some(stmt) = callee.try_stmt(id) {
+                                    block_stmts.push(remap_stmt(
+                                        stmt,
+                                        &current.temp_map,
+                                        &current.local_map,
+                                    ));
+                                }
+                            }
+                        }
+                        extra_terminators.push(remap_terminator(
+                            &callee_block.terminator,
+                            entry,
+                            resume,
+                            &current.temp_map,
+                            mapped_return_arg,
+                        ));
+                    }
+                    ReturnPlan::SpillLocal { slot, .. } => {
+                        for id in callee.block_stmt_ids(BlockId::from_usize(cb_idx)) {
+                            if let Some(stmt) = callee.try_stmt(id) {
+                                emit_spilled_stmt(
+                                    &mut block_stmts,
+                                    caller,
+                                    callee,
+                                    stmt,
+                                    &current.temp_map,
+                                    &current.local_map,
+                                    *slot,
+                                );
+                            }
+                        }
+                        let mut remapped_term = remap_terminator(
+                            &callee_block.terminator,
+                            entry,
+                            resume,
+                            &current.temp_map,
+                            None,
+                        );
+                        rewrite_terminator_temp0_loads(
+                            &mut block_stmts,
+                            &mut remapped_term,
+                            caller,
+                            callee,
+                            current.temp_map[0],
+                            *slot,
+                        );
+                        extra_terminators.push(remapped_term);
+                    }
+                }
+                extra_stmts.push(block_stmts);
             }
 
             // Continuation: statements up to the next call, then its binds.
             let end = block_sites
                 .get(k + 1)
                 .map_or(ids.len(), |next| next.position);
-            let mut tail: Vec<AmirStmt> = ids[current.position + 1..end]
-                .iter()
-                .filter_map(|&id| take(id))
-                .collect();
-            extra_params.push(Vec::new());
+            let mut tail: Vec<AmirStmt> = Vec::new();
+            let mut resume_params = Vec::new();
+            match &current.return_plan {
+                ReturnPlan::Direct => {}
+                ReturnPlan::Phi {
+                    param_temp,
+                    copy_to_dest,
+                    ..
+                } => {
+                    resume_params.push(BlockParam {
+                        id: *param_temp,
+                        local: LocalId::from_usize(0),
+                        ty: callee.return_type,
+                        from: None,
+                        moved: false,
+                    });
+                    if let Some(dest) = copy_to_dest {
+                        tail.push(AmirStmt::Assign {
+                            lhs: *dest,
+                            rhs: AmirRvalue::Use(AmirOperand::Move(*param_temp)),
+                        });
+                    }
+                }
+                ReturnPlan::SpillLocal { slot, write_dest } => {
+                    if let Some(dest) = write_dest {
+                        tail.push(AmirStmt::Assign {
+                            lhs: *dest,
+                            rhs: AmirRvalue::Load(AmirPlace {
+                                local: *slot,
+                                projections: SmallVec::new(),
+                            }),
+                        });
+                    }
+                    tail.push(AmirStmt::StorageDead(*slot));
+                }
+            }
+            for &id in &ids[current.position + 1..end] {
+                if let Some(stmt) = take(id) {
+                    tail.push(stmt);
+                }
+            }
+            extra_params.push(resume_params);
             let terminator = if let Some(next) = block_sites.get(k + 1) {
+                if let ReturnPlan::SpillLocal { slot, .. } = next.return_plan {
+                    tail.push(AmirStmt::StorageLive(slot));
+                }
                 bind_params(&mut tail, next);
                 AmirTerminator::Goto {
                     target: BlockId::from_usize(resume.as_usize() + 1),
@@ -295,6 +454,231 @@ fn rename_callee_values(
     (temp_map, local_map)
 }
 
+fn alloc_caller_temp(
+    caller: &mut AmirFunc,
+    ty: crate::types::TypeId,
+    is_copy: bool,
+    is_nullable: bool,
+    span: crate::Span,
+) -> TempId {
+    let id = TempId::from_usize(caller.temps.len());
+    caller.temps.push(AmirTemp {
+        id,
+        ty,
+        is_copy,
+        is_nullable,
+        span,
+    });
+    id
+}
+
+fn plan_return_lowering(
+    caller: &mut AmirFunc,
+    site: &CallSite<'_>,
+    caller_def_counts: &[u32],
+    span: crate::Span,
+) -> ReturnPlan {
+    let callee = site.callee;
+    if callee.temps.is_empty() {
+        return ReturnPlan::Direct;
+    }
+    let mut temp0_defs_per_block = vec![0usize; callee.blocks.len()];
+    let mut total_defs = 0usize;
+    let mut has_temp0_read = false;
+
+    for (cb_idx, block) in callee.blocks.iter().enumerate() {
+        for stmt in callee.block_stmts(block.id) {
+            for_each_stmt_operand(stmt, |op| {
+                if matches!(op, AmirOperand::Copy(t) | AmirOperand::Move(t) if *t == TempId(0)) {
+                    has_temp0_read = true;
+                }
+            });
+            let lhs = match stmt {
+                AmirStmt::Assign { lhs, .. } => Some(*lhs),
+                AmirStmt::Call { lhs, .. } => *lhs,
+                _ => None,
+            };
+            if lhs == Some(TempId(0)) {
+                temp0_defs_per_block[cb_idx] += 1;
+                total_defs += 1;
+            }
+        }
+        for_each_terminator_operand(&block.terminator, |op| {
+            if matches!(op, AmirOperand::Copy(t) | AmirOperand::Move(t) if *t == TempId(0)) {
+                has_temp0_read = true;
+            }
+        });
+    }
+
+    if total_defs <= 1 && !has_temp0_read {
+        return ReturnPlan::Direct;
+    }
+
+    if let Some(dest) = site.lhs {
+        let mut return_count = 0usize;
+        let mut phi_eligible = !has_temp0_read;
+        for (cb_idx, block) in callee.blocks.iter().enumerate() {
+            let defs = temp0_defs_per_block[cb_idx];
+            if matches!(block.terminator, AmirTerminator::Return) {
+                return_count += 1;
+                if defs != 1 {
+                    phi_eligible = false;
+                }
+            } else if defs != 0 {
+                phi_eligible = false;
+            }
+        }
+        if phi_eligible && return_count > 1 {
+            let ret_meta = &callee.temps[0];
+            let per_block_temp = callee
+                .blocks
+                .iter()
+                .map(|block| {
+                    if matches!(block.terminator, AmirTerminator::Return) {
+                        Some(alloc_caller_temp(
+                            caller,
+                            ret_meta.ty,
+                            ret_meta.is_copy,
+                            ret_meta.is_nullable,
+                            ret_meta.span,
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let dest_unique = dest.as_usize() != 0
+                && caller_def_counts.get(dest.as_usize()).copied().unwrap_or(0) <= 1;
+            let (param_temp, copy_to_dest) = if dest_unique {
+                (dest, None)
+            } else {
+                let phi = alloc_caller_temp(
+                    caller,
+                    ret_meta.ty,
+                    ret_meta.is_copy,
+                    ret_meta.is_nullable,
+                    span,
+                );
+                (phi, Some(dest))
+            };
+            return ReturnPlan::Phi {
+                per_block_temp,
+                param_temp,
+                copy_to_dest,
+            };
+        }
+    }
+
+    let ret_meta = &callee.temps[0];
+    let slot = LocalId::from_usize(caller.locals.len());
+    caller.locals.push(AmirLocal {
+        id: slot,
+        ty: ret_meta.ty,
+        is_memory: true,
+        symbol: None,
+        span: ret_meta.span,
+        use_span: None,
+    });
+    ReturnPlan::SpillLocal {
+        slot,
+        write_dest: if total_defs > 0 { site.lhs } else { None },
+    }
+}
+
+fn emit_spilled_stmt(
+    out: &mut Vec<AmirStmt>,
+    caller: &mut AmirFunc,
+    callee: &AmirFunc,
+    stmt: &AmirStmt,
+    temp_map: &[TempId],
+    local_map: &[LocalId],
+    slot: LocalId,
+) {
+    let mut remapped = remap_stmt(stmt, temp_map, local_map);
+    let mapped_temp0 = temp_map[0];
+    let ret_meta = callee.temps[0].clone();
+    for_each_stmt_operand_mut(&mut remapped, |op| {
+        if matches!(op, AmirOperand::Copy(t) | AmirOperand::Move(t) if *t == mapped_temp0) {
+            let load_tmp = alloc_caller_temp(
+                caller,
+                ret_meta.ty,
+                ret_meta.is_copy,
+                ret_meta.is_nullable,
+                ret_meta.span,
+            );
+            out.push(AmirStmt::Assign {
+                lhs: load_tmp,
+                rhs: AmirRvalue::Load(AmirPlace {
+                    local: slot,
+                    projections: SmallVec::new(),
+                }),
+            });
+            *op = AmirOperand::Move(load_tmp);
+        }
+    });
+    let writes_temp0 = matches!(
+        &remapped,
+        AmirStmt::Assign { lhs, .. } if *lhs == mapped_temp0
+    ) || matches!(
+        &remapped,
+        AmirStmt::Call { lhs: Some(lhs), .. } if *lhs == mapped_temp0
+    );
+    if writes_temp0 {
+        let write_tmp = alloc_caller_temp(
+            caller,
+            ret_meta.ty,
+            ret_meta.is_copy,
+            ret_meta.is_nullable,
+            ret_meta.span,
+        );
+        match &mut remapped {
+            AmirStmt::Assign { lhs, .. } => *lhs = write_tmp,
+            AmirStmt::Call { lhs: Some(lhs), .. } => *lhs = write_tmp,
+            _ => {}
+        }
+        out.push(remapped);
+        out.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: slot,
+                projections: SmallVec::new(),
+            },
+            rhs: AmirOperand::Move(write_tmp),
+        });
+    } else {
+        out.push(remapped);
+    }
+}
+
+fn rewrite_terminator_temp0_loads(
+    out: &mut Vec<AmirStmt>,
+    term: &mut AmirTerminator,
+    caller: &mut AmirFunc,
+    callee: &AmirFunc,
+    mapped_temp0: TempId,
+    slot: LocalId,
+) {
+    let ret_meta = callee.temps[0].clone();
+    for_each_terminator_operand_mut(term, |op| {
+        if matches!(op, AmirOperand::Copy(t) | AmirOperand::Move(t) if *t == mapped_temp0) {
+            let load_tmp = alloc_caller_temp(
+                caller,
+                ret_meta.ty,
+                ret_meta.is_copy,
+                ret_meta.is_nullable,
+                ret_meta.span,
+            );
+            out.push(AmirStmt::Assign {
+                lhs: load_tmp,
+                rhs: AmirRvalue::Load(AmirPlace {
+                    local: slot,
+                    projections: SmallVec::new(),
+                }),
+            });
+            *op = AmirOperand::Move(load_tmp);
+        }
+    });
+}
+
 /// Assigns the call's arguments to the renamed callee parameter temps.
 fn bind_params(stmts: &mut Vec<AmirStmt>, prepared: &PreparedSite<'_>) {
     for (index, &param) in prepared.site.callee.params.iter().enumerate() {
@@ -312,13 +696,16 @@ fn remap_terminator(
     entry: usize,
     resume: BlockId,
     temp_map: &[TempId],
+    return_arg: Option<TempId>,
 ) -> AmirTerminator {
     let block = |target: BlockId| BlockId::from_usize(entry + target.as_usize());
     let args = |args: &[AmirOperand]| args.iter().map(|a| remap_op(a, temp_map)).collect();
     match term {
         AmirTerminator::Return => AmirTerminator::Goto {
             target: resume,
-            args: Vec::new(),
+            args: return_arg
+                .map(|t| vec![AmirOperand::Move(t)])
+                .unwrap_or_default(),
         },
         AmirTerminator::Goto { target, args: a } => AmirTerminator::Goto {
             target: block(*target),
@@ -491,6 +878,11 @@ fn remap_rvalue(rv: &AmirRvalue, temp_map: &[TempId], local_map: &[LocalId]) -> 
         },
         AmirRvalue::StrBytes { source } => AmirRvalue::StrBytes {
             source: remap_op(source, temp_map),
+        },
+        AmirRvalue::StrSubslice { source, start, len } => AmirRvalue::StrSubslice {
+            source: remap_op(source, temp_map),
+            start: remap_op(start, temp_map),
+            len: remap_op(len, temp_map),
         },
         AmirRvalue::StrView { owner } => AmirRvalue::StrView {
             owner: remap_op(owner, temp_map),

@@ -219,7 +219,9 @@ impl PlaceAliasAnalysis {
                                 AmirRvalue::SliceSubslice { slice, .. } => {
                                     operand_prov(slice, &temp_prov)
                                 }
-                                AmirRvalue::SliceData(op) | AmirRvalue::StrBytes { source: op } => {
+                                AmirRvalue::SliceData(op)
+                                | AmirRvalue::StrBytes { source: op }
+                                | AmirRvalue::StrSubslice { source: op, .. } => {
                                     operand_prov(op, &temp_prov)
                                 }
                                 AmirRvalue::Select {

@@ -194,6 +194,8 @@ pub enum IntrinsicKind {
     SliceData,
     /// Borrow UTF-8 storage as a byte slice (`strBytes`).
     StrBytes,
+    /// Subslice a `str` (`strSubslice`).
+    StrSubslice,
     /// View an owned string prefix as a borrowed string (`strView`).
     StrView,
     /// Runs the destructor of the value pointed to by raw pointer (`dropInPlace` / `drop_in_place`).
@@ -537,6 +539,7 @@ impl IntrinsicKind {
             s if s.starts_with("sliceLen") || s.starts_with("mutSliceLen") => Some(Self::SliceLen),
             s if s.starts_with("sliceData") || s.starts_with("slicePtr") => Some(Self::SliceData),
             s if s.starts_with("strBytes") => Some(Self::StrBytes),
+            s if s.starts_with("strSubslice") => Some(Self::StrSubslice),
             s if s.starts_with("strView") => Some(Self::StrView),
             "dropInPlace" | "drop_in_place" => Some(Self::DropInPlace),
             "forget" | "forgetValue" | "forget_value" => Some(Self::Forget),

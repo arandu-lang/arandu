@@ -50,7 +50,12 @@ impl<'a> FuncTranslator<'a> {
                     self.code.push(Instruction::LocalSet(local));
                 }
             }
-            AmirRvalue::SliceSubslice { slice, start, len } => {
+            AmirRvalue::SliceSubslice { slice, start, len }
+            | AmirRvalue::StrSubslice {
+                source: slice,
+                start,
+                len,
+            } => {
                 let elem_ty = match self.interner.resolve(lhs_ty) {
                     ArType::Slice(inner) | ArType::MutSlice(inner) => inner,
                     ArType::Ref(inner) | ArType::RefMut(inner) => {
@@ -61,7 +66,11 @@ impl<'a> FuncTranslator<'a> {
                     }
                     _ => lhs_ty,
                 };
-                let elem_size = self.layout_of(&self.interner.resolve(elem_ty)).size.max(1) as i32;
+                let elem_size = if matches!(rhs, AmirRvalue::StrSubslice { .. }) {
+                    1
+                } else {
+                    self.layout_of(&self.interner.resolve(elem_ty)).size.max(1) as i32
+                };
                 let int_ty = self.interner.intern(ArType::Primitive(Primitive::Int));
 
                 let (slice_ptr_local, slice_len_local) = match slice {

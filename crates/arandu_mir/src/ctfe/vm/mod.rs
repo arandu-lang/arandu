@@ -544,6 +544,7 @@ fn admitted_rvalue(rhs: &AmirRvalue) -> Result<(), EvalErrorKind> {
         | AmirRvalue::Tuple { .. }
         | AmirRvalue::Len(_)
         | AmirRvalue::StrBytes { .. }
+        | AmirRvalue::StrSubslice { .. }
         | AmirRvalue::SliceSubslice { .. }
         | AmirRvalue::SliceView { .. }
         | AmirRvalue::SliceData(_)

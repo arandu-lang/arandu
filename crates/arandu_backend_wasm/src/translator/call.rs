@@ -814,7 +814,7 @@ impl<'a> FuncTranslator<'a> {
                 }
                 true
             }
-            IntrinsicKind::SliceSubslice => {
+            IntrinsicKind::SliceSubslice | IntrinsicKind::StrSubslice => {
                 if args.len() >= 3 {
                     let int_ty = self.interner.intern(ArType::Primitive(Primitive::Int));
                     let slice_ty = self.operand_arity_ty(&args[0]);
@@ -828,8 +828,11 @@ impl<'a> FuncTranslator<'a> {
                         }
                         _ => slice_ty,
                     };
-                    let elem_size =
-                        self.layout_of(&self.interner.resolve(elem_ty)).size.max(1) as i32;
+                    let elem_size = if matches!(kind, IntrinsicKind::StrSubslice) {
+                        1
+                    } else {
+                        self.layout_of(&self.interner.resolve(elem_ty)).size.max(1) as i32
+                    };
 
                     let (slice_ptr_local, slice_len_local) = match &args[0] {
                         AmirOperand::Copy(t) | AmirOperand::Move(t) => {

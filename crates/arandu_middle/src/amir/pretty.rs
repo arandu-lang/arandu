@@ -424,6 +424,14 @@ impl AmirRvalue {
                     source.to_pretty_string(symbols, pool)
                 ));
             }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                out.push_str(&format!(
+                    "str_subslice({}, {}, {})",
+                    source.to_pretty_string(symbols, pool),
+                    start.to_pretty_string(symbols, pool),
+                    len.to_pretty_string(symbols, pool)
+                ));
+            }
             AmirRvalue::StrView { owner } => {
                 out.push_str(&format!(
                     "str_view({})",

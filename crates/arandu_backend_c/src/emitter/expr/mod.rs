@@ -128,6 +128,16 @@ impl<'a> CEmitter<'a> {
             AmirRvalue::StrBytes { source } => {
                 self.emit_str_bytes(source, func, expected_c_type);
             }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                self.emit_slice_subslice(
+                    source,
+                    start,
+                    len,
+                    func,
+                    expected_ar_type,
+                    expected_c_type,
+                );
+            }
             AmirRvalue::StrView { owner } => {
                 self.emit_str_view(owner, func, expected_c_type);
             }

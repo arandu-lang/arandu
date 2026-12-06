@@ -186,6 +186,12 @@ pub(in crate::stable_hash) fn hash_rvalue(
             hasher.update(&[15]);
             hash_amir_operand(hasher, source);
         }
+        R::StrSubslice { source, start, len } => {
+            hasher.update(&[37]);
+            hash_amir_operand(hasher, source);
+            hash_amir_operand(hasher, start);
+            hash_amir_operand(hasher, len);
+        }
         R::StrView { owner } => {
             hasher.update(&[16]);
             hash_amir_operand(hasher, owner);

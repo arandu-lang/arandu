@@ -94,35 +94,7 @@ impl<'a> FuncTranslator<'a> {
             self.assign_colored_temps(&mut next, &mut slot_types);
 
             // AMIR locals
-            for local in &self.func.locals {
-                let base = next;
-                self.local_wasm.insert(local.id, base);
-                let address_backed_vector = local.is_memory
-                    && matches!(
-                        self.interner.resolve(local.ty),
-                        arandu_middle::types::ArType::Vector(_)
-                    );
-                let slots = shape_slots(types::shape(
-                    local.ty,
-                    self.interner,
-                    self.layout_engine.data_layout,
-                ));
-                for k in 0..slots {
-                    let slot_ty = if address_backed_vector {
-                        ValType::I32
-                    } else {
-                        types::slot_valtype(
-                            local.ty,
-                            k as usize,
-                            self.interner,
-                            self.layout_engine.data_layout,
-                        )
-                        .unwrap_or(ValType::I32)
-                    };
-                    slot_types.push(slot_ty);
-                }
-                next += slots;
-            }
+            self.allocate_amir_locals(&mut next, &mut slot_types);
 
             self.next_local = next;
 
@@ -213,35 +185,7 @@ impl<'a> FuncTranslator<'a> {
             // AMIR locals. They live in a separate index space from temps, so they
             // get their own wasm slots; sharing them (the previous behaviour) made a
             // live local alias the temp whose index happened to match.
-            for local in &self.func.locals {
-                let base = next;
-                self.local_wasm.insert(local.id, base);
-                let address_backed_vector = local.is_memory
-                    && matches!(
-                        self.interner.resolve(local.ty),
-                        arandu_middle::types::ArType::Vector(_)
-                    );
-                let slots = shape_slots(types::shape(
-                    local.ty,
-                    self.interner,
-                    self.layout_engine.data_layout,
-                ));
-                for k in 0..slots {
-                    let slot_ty = if address_backed_vector {
-                        ValType::I32
-                    } else {
-                        types::slot_valtype(
-                            local.ty,
-                            k as usize,
-                            self.interner,
-                            self.layout_engine.data_layout,
-                        )
-                        .unwrap_or(ValType::I32)
-                    };
-                    slot_types.push(slot_ty);
-                }
-                next += slots;
-            }
+            self.allocate_amir_locals(&mut next, &mut slot_types);
 
             self.next_local = next;
 
@@ -547,5 +491,35 @@ impl<'a> FuncTranslator<'a> {
             slot_types.push(val_type);
         }
         *next += total_slots;
+    }
+
+    fn allocate_amir_locals(&mut self, next: &mut u32, slot_types: &mut Vec<ValType>) {
+        // Memory-cell locals hold a single linear-memory `i32` address regardless
+        // of pointee type (including scalars and address-backed SIMD vectors).
+        for local in &self.func.locals {
+            let base = *next;
+            self.local_wasm.insert(local.id, base);
+            if self.is_cell_local(local) {
+                slot_types.push(ValType::I32);
+                *next += 1;
+                continue;
+            }
+            let slots = shape_slots(types::shape(
+                local.ty,
+                self.interner,
+                self.layout_engine.data_layout,
+            ));
+            for k in 0..slots {
+                let slot_ty = types::slot_valtype(
+                    local.ty,
+                    k as usize,
+                    self.interner,
+                    self.layout_engine.data_layout,
+                )
+                .unwrap_or(ValType::I32);
+                slot_types.push(slot_ty);
+            }
+            *next += slots;
+        }
     }
 }

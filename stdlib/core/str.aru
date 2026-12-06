@@ -38,35 +38,20 @@
 module std.core.str
 
 import std.core.intrinsics as intrinsics
-import std.core.mem as mem
 import std.core.simd as simd
 import std.core.slice as slice
-
-struct StrViewDescriptor {
-    data: ptr[u8]
-    len: usize
-}
 
 func isAsciiWhitespaceByte(b: u8): bool {
     return b == (32 as u8) || b == (9 as u8) || b == (10 as u8) || b == (13 as u8) || b == (11 as u8) || b == (12 as u8)
 }
 
-func sliceBytesFromBytes(bytes: []u8, start: usize, end: usize): str {
+func sliceBytesUnchecked(s: str, start: usize, end: usize): str {
     let spanLen = end - start
     if spanLen == (0 as usize) {
         return ""
     }
     unsafe {
-        let base = intrinsics.sliceData<u8>(bytes)
-        let subPtr = mem.ptrOffset<u8>(base, start as isize)
-        let desc = StrViewDescriptor { data: subPtr, len: spanLen }
-        let mut out: str = ""
-        mem.copyNonOverlapping<u8>(
-            intrinsics.addressOf<str>(mut ref out) as ptr[u8],
-            intrinsics.addressOfShared<StrViewDescriptor>(ref desc) as ptr[u8],
-            mem.sizeOf<str>()
-        )
-        return out
+        return intrinsics.strSubslice(s, start, spanLen)
     }
 }
 
@@ -334,7 +319,7 @@ public func sliceBytes(s: str, start: usize, end: usize): Option<str> {
     if end < total && (bytes[end] & (0xC0 as u8)) == (0x80 as u8) {
         return Option.None
     }
-    return Option.Some(sliceBytesFromBytes(bytes, start, end))
+    return Option.Some(sliceBytesUnchecked(s, start, end))
 }
 
 /// Zero-copy view of `s` without leading ASCII whitespace.
@@ -345,7 +330,7 @@ public func trimStart(s: str): str {
     while start < total && isAsciiWhitespaceByte(bytes[start]) {
         start = start + (1 as usize)
     }
-    return sliceBytesFromBytes(bytes, start, total)
+    return sliceBytesUnchecked(s, start, total)
 }
 
 /// Zero-copy view of `s` without trailing ASCII whitespace.
@@ -356,7 +341,7 @@ public func trimEnd(s: str): str {
     while end > (0 as usize) && isAsciiWhitespaceByte(bytes[end - (1 as usize)]) {
         end = end - (1 as usize)
     }
-    return sliceBytesFromBytes(bytes, 0 as usize, end)
+    return sliceBytesUnchecked(s, 0 as usize, end)
 }
 
 /// Zero-copy view of `s` without leading or trailing ASCII whitespace.
@@ -371,7 +356,7 @@ public func trim(s: str): str {
     while end > start && isAsciiWhitespaceByte(bytes[end - (1 as usize)]) {
         end = end - (1 as usize)
     }
-    return sliceBytesFromBytes(bytes, start, end)
+    return sliceBytesUnchecked(s, start, end)
 }
 
 /// Zero-copy view of `s` with `prefix` removed, or `Option.None`.
@@ -379,9 +364,7 @@ public func stripPrefix(s: str, prefix: str): Option<str> {
     if !startsWith(s, prefix) {
         return Option.None
     }
-    let bytes = intrinsics.strBytes(s)
-    let total = slice.len<u8>(bytes)
-    return Option.Some(sliceBytesFromBytes(bytes, len(prefix), total))
+    return Option.Some(sliceBytesUnchecked(s, len(prefix), len(s)))
 }
 
 /// Zero-copy view of `s` with `suffix` removed, or `Option.None`.
@@ -389,21 +372,17 @@ public func stripSuffix(s: str, suffix: str): Option<str> {
     if !endsWith(s, suffix) {
         return Option.None
     }
-    let bytes = intrinsics.strBytes(s)
-    let total = slice.len<u8>(bytes)
-    return Option.Some(sliceBytesFromBytes(bytes, 0 as usize, total - len(suffix)))
+    return Option.Some(sliceBytesUnchecked(s, 0 as usize, len(s) - len(suffix)))
 }
 
 /// Splits `s` on the first occurrence of `delim` without allocating.
 public func splitOnce(s: str, delim: str): Option<(str, str)> {
     match find(s, delim) {
         Option.Some(idx) => {
-            let bytes = intrinsics.strBytes(s)
-            let total = slice.len<u8>(bytes)
             let delimLen = len(delim)
             return Option.Some((
-                sliceBytesFromBytes(bytes, 0 as usize, idx),
-                sliceBytesFromBytes(bytes, idx + delimLen, total)
+                sliceBytesUnchecked(s, 0 as usize, idx),
+                sliceBytesUnchecked(s, idx + delimLen, len(s))
             ))
         }
         Option.None => {

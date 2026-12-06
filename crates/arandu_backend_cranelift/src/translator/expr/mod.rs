@@ -93,6 +93,9 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
             }
             AmirRvalue::SliceData(slice) => self.translate_slice_data(slice),
             AmirRvalue::StrBytes { source } => self.translate_str_bytes(source),
+            AmirRvalue::StrSubslice { source, start, len } => {
+                self.translate_str_subslice(source, start, len)
+            }
             AmirRvalue::StrView { owner } => self.translate_operand(owner, Some(self.ptr_type)),
             AmirRvalue::BlackBox { value, .. } => {
                 let input = self.translate_operand(value, expected_ty);

@@ -372,6 +372,17 @@ impl Frame {
                 };
                 Ok(ConstValue::Bytes(value.bytes()))
             }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                let ConstValue::String(value) = self.operand(*source, None, meter)? else {
+                    return Err(EvalErrorKind::TypeMismatch);
+                };
+                let start = self.index_operand(*start, meter)?;
+                let len = self.index_operand(*len, meter)?;
+                value
+                    .view(start, len)
+                    .map(ConstValue::String)
+                    .map_err(|_| EvalErrorKind::InvalidIr)
+            }
             AmirRvalue::SliceSubslice { slice, start, len } => {
                 let value = self.operand(*slice, None, meter)?;
                 let start = self.index_operand(*start, meter)?;

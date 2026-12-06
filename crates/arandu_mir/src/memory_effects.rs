@@ -226,17 +226,18 @@ pub fn classify_call(
             frees: false,
             touches_gen_arena: false,
         },
-        IntrinsicKind::SliceFromRaw | IntrinsicKind::SliceSubslice | IntrinsicKind::StrView => {
-            MemoryEffects {
-                global: ModRef::Ref,
-                arg_effects: smallvec::smallvec![ModRef::Ref; argc],
-                may_trap: true,
-                may_diverge: false,
-                allocates: false,
-                frees: false,
-                touches_gen_arena: false,
-            }
-        }
+        IntrinsicKind::SliceFromRaw
+        | IntrinsicKind::SliceSubslice
+        | IntrinsicKind::StrSubslice
+        | IntrinsicKind::StrView => MemoryEffects {
+            global: ModRef::Ref,
+            arg_effects: smallvec::smallvec![ModRef::Ref; argc],
+            may_trap: true,
+            may_diverge: false,
+            allocates: false,
+            frees: false,
+            touches_gen_arena: false,
+        },
         IntrinsicKind::DropInPlace => MemoryEffects::unknown(argc),
         // Remaining removable intrinsics already handled above; keep exhaustive check explicit.
         _ => MemoryEffects::unknown(argc),

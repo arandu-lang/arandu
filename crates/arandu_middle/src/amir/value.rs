@@ -161,6 +161,12 @@ pub enum AmirRvalue {
     StrBytes {
         source: AmirOperand,
     },
+    /// Derive a UTF-8 byte subview of `source` starting at byte `start` with length `len`.
+    StrSubslice {
+        source: AmirOperand,
+        start: AmirOperand,
+        len: AmirOperand,
+    },
     /// Reinterpret the `String` owner prefix (`data`, `len`) as `ref str`.
     /// The owner operand is both the runtime address and borrow provenance.
     StrView {

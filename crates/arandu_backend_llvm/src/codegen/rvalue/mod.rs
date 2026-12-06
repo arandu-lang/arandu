@@ -38,6 +38,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             | AmirRvalue::SliceView { .. }
             | AmirRvalue::SliceData(_)
             | AmirRvalue::SliceSubslice { .. }
+            | AmirRvalue::StrSubslice { .. }
             | AmirRvalue::StrBytes { .. } => self.emit_memory_rvalue(result, lhs_ty, rvalue),
             AmirRvalue::StructLiteral { .. }
             | AmirRvalue::Tuple { .. }

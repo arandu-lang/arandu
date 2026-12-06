@@ -418,7 +418,9 @@ fn transfer_statement(
                 AmirRvalue::SliceSubslice { slice, .. } | AmirRvalue::SliceData(slice) => {
                     operand_origins(*slice, temps)
                 }
-                AmirRvalue::StrBytes { source } => operand_origins(*source, temps),
+                AmirRvalue::StrBytes { source } | AmirRvalue::StrSubslice { source, .. } => {
+                    operand_origins(*source, temps)
+                }
                 AmirRvalue::Unary {
                     op: arandu_middle::ops::UnaryOp::Deref,
                     operand,

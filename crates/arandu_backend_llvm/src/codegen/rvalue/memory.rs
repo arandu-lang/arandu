@@ -343,6 +343,34 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 let source = self.operand(source, &source_ty)?;
                 self.assign_coerced(result, source, lhs_ty)
             }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                let source_ty = self.module.operand_type(source, self.func);
+                let source = self.operand(source, &source_ty)?;
+                let pointer = self.new_value();
+                self.writer.line(format!(
+                    "{pointer} = extractvalue {fat} {}, 0",
+                    source.value
+                ));
+                let start_ty = self.module.usize_ty();
+                let start = self.operand(start, &start_ty)?;
+                let start = self.coerce(start, &self.module.usize_ty())?;
+                let data = self.new_value();
+                self.writer.line(format!(
+                    "{data} = getelementptr inbounds i8, ptr {pointer}, {} {}",
+                    start.ty, start.value
+                ));
+                let length_ty = self.module.usize_ty();
+                let len = self.operand(len, &length_ty)?;
+                let len = self.coerce(len, &self.module.usize_ty())?;
+                let first = self.new_value();
+                self.writer
+                    .line(format!("{first} = insertvalue {fat} undef, ptr {data}, 0"));
+                self.writer.line(format!(
+                    "{result} = insertvalue {fat} {first}, {} {}, 1",
+                    len.ty, len.value
+                ));
+                Ok(())
+            }
             _ => unreachable!(),
         }
     }

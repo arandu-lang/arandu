@@ -18,6 +18,19 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         self.materialize_slice_descriptor(data, len)
     }
 
+    pub(super) fn translate_str_subslice(
+        &mut self,
+        source: &AmirOperand,
+        start: &AmirOperand,
+        len: &AmirOperand,
+    ) -> Value {
+        let (data, _) = self.translate_str_operand(source);
+        let start = self.translate_operand(start, Some(self.ptr_type));
+        let sub_data = self.builder.ins().iadd(data, start);
+        let len = self.translate_operand(len, Some(self.ptr_type));
+        self.materialize_slice_descriptor(sub_data, len)
+    }
+
     pub(super) fn translate_slice_subslice(
         &mut self,
         slice: &AmirOperand,

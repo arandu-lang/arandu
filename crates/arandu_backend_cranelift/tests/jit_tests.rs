@@ -3094,3 +3094,71 @@ public func main_inline_bulk(): int {
     };
     assert_eq!(observed, 0);
 }
+
+#[test]
+fn cranelift_executes_inlined_multi_return_enum_struct_after_o1() {
+    let src = r#"
+    extern "arandu-intrinsic" {
+        func strSubslice(source: str, start: usize, len: usize): str
+    }
+
+    struct Pair {
+        a: i64,
+        b: i64,
+    }
+
+    enum MaybePair {
+        Some(Pair),
+        None,
+    }
+
+    func checked_add_pair(x: i64, y: i64): MaybePair {
+        if x < 0 {
+            return MaybePair.None
+        }
+        if x == 0 {
+            return MaybePair.Some(Pair { a: y, b: y + 1 })
+        }
+        return MaybePair.Some(Pair { a: x + y, b: x - y })
+    }
+
+    func slice_view(s: str): str {
+        unsafe { return strSubslice(s, 1 as usize, 3 as usize) }
+    }
+
+    public func main_wave6a(): i64 {
+        let mut acc: i64 = 0
+        let mut i: i64 = 0
+        while i < 10 {
+            match checked_add_pair(i, 3) {
+                MaybePair.Some(p) => { acc = acc + p.a + p.b }
+                MaybePair.None => { return -1 }
+            }
+            i = i + 1
+        }
+        if slice_view("xabcd") == "abc" {
+            return acc
+        }
+        return -2
+    }
+    "#;
+    let (mut amir, symbols, type_info) = compile_src_mono(src);
+    arandu_mir::optimize_amir_checked_with_level(
+        &mut amir,
+        &symbols,
+        &type_info.type_interner,
+        arandu_mir::OptLevel::O1,
+    )
+    .expect("O1 MIR optimization should preserve multi-return SSA");
+    for func in &amir.funcs {
+        arandu_mir::verify_ssa(func).expect("post-O1 SSA check");
+    }
+    let backend = backend_for_test();
+    let module = backend.compile(&amir, &symbols, &type_info).unwrap();
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_wave6a").unwrap();
+        f()
+    };
+    // i=0 => 3 + 4 = 7; i=1..9 => sum((i+3) + (i-3)) = sum(2i) = 2*(45) = 90 => total 97
+    assert_eq!(observed, 97);
+}

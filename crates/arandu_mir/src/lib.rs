@@ -40,6 +40,7 @@ pub mod static_data;
 pub mod suspend_check;
 mod tail_calls;
 mod tail_merge;
+pub mod verify;
 
 pub use borrow_check::check_borrows;
 pub use inlining::inline_leaf_functions;
@@ -55,6 +56,7 @@ pub use pass_manager::{
 };
 pub use pin_free::apply_pin_free_refs;
 pub use suspend_check::check_borrow_across_suspend;
+pub use verify::verify_ssa;
 
 pub use arandu_middle::{
     BitMatrix, BitSet, CodeReplacement, DiagCode, Diagnostic, DocCommentMap, Label,

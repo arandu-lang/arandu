@@ -183,6 +183,12 @@ impl HashContext<'_> {
                 self.hash.tag(31);
                 self.operand(source);
             }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                self.hash.tag(37);
+                self.operand(source);
+                self.operand(start);
+                self.operand(len);
+            }
             AmirRvalue::StrView { owner } => {
                 self.hash.tag(14);
                 self.operand(owner);

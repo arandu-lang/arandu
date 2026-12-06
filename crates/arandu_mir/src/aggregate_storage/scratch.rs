@@ -417,6 +417,7 @@ pub fn function_scratch_safe(
                     | AmirRvalue::SliceView { .. }
                     | AmirRvalue::SliceSubslice { .. }
                     | AmirRvalue::StrBytes { .. }
+                    | AmirRvalue::StrSubslice { .. }
                     | AmirRvalue::StrView { .. }
                     | AmirRvalue::Alloc(_)
                     | AmirRvalue::Load(_)

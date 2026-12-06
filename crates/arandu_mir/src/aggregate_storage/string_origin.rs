@@ -121,8 +121,11 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
                         | AmirRvalue::SliceData(_)
                         | AmirRvalue::SliceView { .. }
                         | AmirRvalue::SliceSubslice { .. }
-                        | AmirRvalue::StrBytes { .. }
-                        | AmirRvalue::StrView { .. }
+                        | AmirRvalue::StrBytes { .. } => false,
+                        AmirRvalue::StrSubslice { source, .. } => {
+                            operand(source, function, interner, path, depth + 1)
+                        }
+                        AmirRvalue::StrView { .. }
                         | AmirRvalue::Alloc(_)
                         | AmirRvalue::Borrow(_)
                         | AmirRvalue::BorrowMut(_)

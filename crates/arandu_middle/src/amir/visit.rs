@@ -94,6 +94,7 @@ pub fn for_each_function_context_mut(
                 | AmirRvalue::SliceView { .. }
                 | AmirRvalue::SliceSubslice { .. }
                 | AmirRvalue::StrBytes { .. }
+                | AmirRvalue::StrSubslice { .. }
                 | AmirRvalue::StrView { .. }
                 | AmirRvalue::Alloc(_)
                 | AmirRvalue::RelativeBorrow { .. }
@@ -265,7 +266,12 @@ pub fn for_each_rvalue_operand_mut(value: &mut AmirRvalue, mut f: impl FnMut(&mu
             f(data);
             f(len);
         }
-        AmirRvalue::SliceSubslice { slice, start, len } => {
+        AmirRvalue::SliceSubslice { slice, start, len }
+        | AmirRvalue::StrSubslice {
+            source: slice,
+            start,
+            len,
+        } => {
             f(slice);
             f(start);
             f(len);
@@ -469,7 +475,12 @@ pub fn for_each_rvalue_operand(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirOpera
             f(data);
             f(len);
         }
-        AmirRvalue::SliceSubslice { slice, start, len } => {
+        AmirRvalue::SliceSubslice { slice, start, len }
+        | AmirRvalue::StrSubslice {
+            source: slice,
+            start,
+            len,
+        } => {
             f(slice);
             f(start);
             f(len);
@@ -539,6 +550,7 @@ pub fn for_each_rvalue_place(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirPlace))
         | AmirRvalue::SliceView { .. }
         | AmirRvalue::SliceSubslice { .. }
         | AmirRvalue::StrBytes { .. }
+        | AmirRvalue::StrSubslice { .. }
         | AmirRvalue::StrView { .. }
         | AmirRvalue::Alloc(_)
         | AmirRvalue::ToStr { .. }

@@ -570,6 +570,33 @@ mod tests {
             }]
         });
         assert!(!safe(&called, &symbols, &interner));
+
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let (mut subsliced, symbols) = shape(
+            string,
+            vec![
+                temp(0, string),
+                temp(1, string),
+                temp(2, usize_ty),
+                temp(3, usize_ty),
+            ],
+            |_| {
+                vec![AmirStmt::Assign {
+                    lhs: TempId::from_usize(0),
+                    rhs: AmirRvalue::StrSubslice {
+                        source: AmirOperand::Copy(TempId::from_usize(1)),
+                        start: AmirOperand::Copy(TempId::from_usize(2)),
+                        len: AmirOperand::Copy(TempId::from_usize(3)),
+                    },
+                }]
+            },
+        );
+        subsliced.params = vec![
+            TempId::from_usize(1),
+            TempId::from_usize(2),
+            TempId::from_usize(3),
+        ];
+        assert!(safe(&subsliced, &symbols, &interner));
     }
 
     #[test]

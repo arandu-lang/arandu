@@ -1591,3 +1591,36 @@ func main(): int {
     );
     verify(&ir);
 }
+
+#[test]
+fn emits_and_executes_str_subslice_on_llvm_and_cranelift() {
+    let source = r#"
+extern "arandu-intrinsic" {
+    func strSubslice(source: str, start: usize, len: usize): str
+}
+
+func slice_mid(s: str): str {
+    unsafe {
+        return strSubslice(s, 2 as usize, 4 as usize)
+    }
+}
+
+func main(): int {
+    let sub = slice_mid("xxaranxx")
+    if sub == "aran" {
+        return 42
+    }
+    return 1
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("getelementptr inbounds i8, ptr"),
+        "expected GEP for strSubslice:\n{ir}"
+    );
+    verify(&ir);
+    assert_eq!(run_cranelift(source), 42);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
+}

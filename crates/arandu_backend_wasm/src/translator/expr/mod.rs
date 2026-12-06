@@ -114,6 +114,7 @@ impl<'a> FuncTranslator<'a> {
             | AmirRvalue::StaticAddr(_)
             | AmirRvalue::StrView { .. }
             | AmirRvalue::StrBytes { .. }
+            | AmirRvalue::StrSubslice { .. }
             | AmirRvalue::SliceSubslice { .. }
             | AmirRvalue::RelativeBorrow { .. } => self.emit_memory_rvalue(rvalue, result_ty),
             AmirRvalue::StructLiteral { .. }

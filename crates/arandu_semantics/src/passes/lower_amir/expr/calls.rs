@@ -540,6 +540,13 @@ impl LowerCtx<'_> {
                 (Some(arandu_middle::IntrinsicKind::StrBytes), [source]) => {
                     Some(AmirRvalue::StrBytes { source: *source })
                 }
+                (Some(arandu_middle::IntrinsicKind::StrSubslice), [source, start, len]) => {
+                    Some(AmirRvalue::StrSubslice {
+                        source: *source,
+                        start: *start,
+                        len: *len,
+                    })
+                }
                 (Some(arandu_middle::IntrinsicKind::StrView), [owner]) => {
                     Some(AmirRvalue::StrView { owner: *owner })
                 }

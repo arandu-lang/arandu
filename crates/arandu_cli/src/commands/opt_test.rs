@@ -214,8 +214,12 @@ fn run_single_opt_test(
     }
 
     let llvm_ir = if spec.backend == OptTestBackend::Llvm {
-        let alias_meta =
-            arandu_mir::alias_metadata::compute_program_alias_metadata(&amir, symbols, interner);
+        let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+            &amir,
+            symbols,
+            interner,
+            Some(artifacts.type_check.type_info.as_ref()),
+        );
         match arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
             &amir,
             symbols,

@@ -397,6 +397,12 @@ pub(crate) fn scalarize(
     }
 
     plans.retain(|local, plan| !rejected[*local] && plan.types.iter().any(Option::is_some));
+    skipped_aliases.retain(|alias| {
+        let root = resolve_alias(*alias);
+        snapshots
+            .get(&root)
+            .is_some_and(|local| plans.contains_key(&local.as_usize()))
+    });
     if plans.is_empty() {
         return false;
     }
@@ -682,5 +688,166 @@ mod tests {
             st,
             AmirStmt::Store { lhs, .. } if lhs.local == LocalId::from_usize(2)
         )));
+    }
+
+    #[test]
+    fn preserves_move_alias_def_when_other_local_is_scalarized_and_alias_owner_is_rejected() {
+        let interner = TypeInterner::new();
+        let f64_ty = interner.intern(ArType::Primitive(Primitive::Float));
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let vec3_ty = interner.intern(ArType::Tuple(
+            interner.push_type_args(&[f64_ty, f64_ty, f64_ty]),
+        ));
+        let span = Span::new(0, 0, 0);
+        let mut symbols = SymbolTable::new(0);
+        let scope = symbols.global_scope();
+        let sym = symbols
+            .define(scope, "probe_rejected_alias", SymbolKind::Func, span)
+            .expect("define probe");
+        let sink_sym = symbols
+            .define(scope, "sink", SymbolKind::Func, span)
+            .expect("define sink");
+        let mut pool = AmirLiteralPool::default();
+
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        let c1 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float("1.0")));
+        let c2 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float("2.0")));
+        let c3 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_float("3.0")));
+
+        // Local 1 is scalarized (Tuple literal + FieldAccess).
+        let a0 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(1),
+            rhs: AmirRvalue::Tuple {
+                items: vec![c1, c2, c3],
+            },
+        });
+        let a1 = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(1),
+                projections: smallvec::SmallVec::new(),
+            },
+            rhs: AmirOperand::Copy(TempId::from_usize(1)),
+        });
+        let a2 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(2),
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(1),
+                projections: smallvec::SmallVec::new(),
+            }),
+        });
+        let a3 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(3),
+            rhs: AmirRvalue::FieldAccess {
+                base: AmirOperand::Move(TempId::from_usize(2)),
+                field: 0,
+            },
+        });
+
+        // Local 2 is copied into local 3 via a move-alias (_4 -> _5 -> store s3),
+        // and local 2 is ALSO passed to a call via _6 so local 2 & 3 get rejected.
+        let b0 = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(2),
+                projections: smallvec::SmallVec::new(),
+            },
+            rhs: AmirOperand::Copy(TempId::from_usize(1)),
+        });
+        let b1 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(4),
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(2),
+                projections: smallvec::SmallVec::new(),
+            }),
+        });
+        let b2 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(5),
+            rhs: AmirRvalue::Use(AmirOperand::Move(TempId::from_usize(4))),
+        });
+        let b3 = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(3),
+                projections: smallvec::SmallVec::new(),
+            },
+            rhs: AmirOperand::Move(TempId::from_usize(5)),
+        });
+        let b4 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(6),
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(2),
+                projections: smallvec::SmallVec::new(),
+            }),
+        });
+        let b5 = stmts.push(AmirStmt::Call {
+            lhs: None,
+            callee: AmirOperand::FunctionRef(sink_sym),
+            args: smallvec::smallvec![AmirOperand::Move(TempId::from_usize(6))],
+            return_borrow: None,
+        });
+        let ret = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(0),
+            rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(
+                pool.intern_int("0"),
+            ))),
+        });
+
+        for st in [a0, a1, a2, a3, b0, b1, b2, b3, b4, b5, ret] {
+            crate::amir::program::extend_block_range(&mut r0, st);
+        }
+
+        let blocks = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: r0,
+            terminator: AmirTerminator::Return,
+        }];
+        let cfg = crate::cfg::compute_cfg_edges(&blocks);
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_l = |id, ty| AmirLocal {
+            id: LocalId::from_usize(id),
+            ty,
+            is_memory: false,
+            symbol: None,
+            span,
+            use_span: None,
+        };
+        let mut func = AmirFunc {
+            symbol: sym,
+            return_type: int_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: vec![
+                mk_l(0, int_ty),
+                mk_l(1, vec3_ty),
+                mk_l(2, vec3_ty),
+                mk_l(3, vec3_ty),
+            ],
+            temps: vec![
+                mk_t(0, int_ty),
+                mk_t(1, vec3_ty),
+                mk_t(2, vec3_ty),
+                mk_t(3, f64_ty),
+                mk_t(4, vec3_ty),
+                mk_t(5, vec3_ty),
+                mk_t(6, vec3_ty),
+            ],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+
+        assert!(scalarize(&mut func, &symbols, &interner));
+        assert!(func.stmts.payloads.iter().any(|st| matches!(
+            st,
+            AmirStmt::Assign { lhs, .. } if *lhs == TempId::from_usize(5)
+        )));
+        assert!(crate::verify::verify_ssa(&func).is_ok());
     }
 }

@@ -203,10 +203,11 @@ pub(super) fn execute_llvm_main(
         ));
     }
 
-    let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata(
+    let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
         amir,
         type_check.symbols.as_ref(),
         &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
     );
     let ir = arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
         amir,

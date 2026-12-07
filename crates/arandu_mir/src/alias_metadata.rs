@@ -14,6 +14,7 @@ use crate::amir::{
     AmirTerminator, InstrId, LocalId, TempId,
 };
 use crate::borrow_facts::{LoanKind, analyze_borrow_facts_with_types};
+use crate::layout::{StructLayoutProvider, instantiated_field_type};
 use crate::memory_effects::stmt_memory_effects;
 use crate::types::{ArType, Primitive, TypeId, TypeInterner};
 
@@ -24,11 +25,23 @@ pub fn compute_program_alias_metadata(
     symbols: &SymbolTable,
     interner: &TypeInterner,
 ) -> ProgramAliasMetadata {
+    compute_program_alias_metadata_with_types(program, symbols, interner, None)
+}
+
+/// Computes deterministic alias scopes and memory attributes for every function in `program`,
+/// using `types` (when provided) to inspect struct field immutability for `ref T` parameters.
+#[must_use]
+pub fn compute_program_alias_metadata_with_types(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    types: Option<&dyn StructLayoutProvider>,
+) -> ProgramAliasMetadata {
     let mut funcs = BTreeMap::new();
     for func in &program.funcs {
         funcs.insert(
             func.symbol,
-            compute_func_alias_metadata(func, symbols, interner),
+            compute_func_alias_metadata(func, symbols, interner, types),
         );
     }
     ProgramAliasMetadata { funcs }
@@ -51,11 +64,17 @@ fn place_is_deref_of_holder(
     place.projections.first() == Some(&AmirProjection::Deref) && holder_locals.contains(place.local)
 }
 
-fn type_is_deeply_immutable_for_ref(ty: TypeId, interner: &TypeInterner, depth: usize) -> bool {
+fn type_is_deeply_immutable_for_ref(
+    ty: TypeId,
+    interner: &TypeInterner,
+    types: Option<&dyn StructLayoutProvider>,
+    depth: usize,
+) -> bool {
     if depth > 16 {
         return false;
     }
-    match interner.resolve(ty) {
+    let resolved = interner.resolve(ty);
+    match resolved {
         ArType::Void => true,
         ArType::Primitive(p) => !matches!(p, Primitive::Any),
         ArType::Vector(_) => true,
@@ -63,16 +82,34 @@ fn type_is_deeply_immutable_for_ref(ty: TypeId, interner: &TypeInterner, depth: 
         | ArType::Slice(elem)
         | ArType::Option(elem)
         | ArType::Poll(elem)
-        | ArType::Ref(elem) => type_is_deeply_immutable_for_ref(elem, interner, depth + 1),
+        | ArType::Ref(elem) => type_is_deeply_immutable_for_ref(elem, interner, types, depth + 1),
         ArType::Result(ok, err) => {
-            type_is_deeply_immutable_for_ref(ok, interner, depth + 1)
-                && type_is_deeply_immutable_for_ref(err, interner, depth + 1)
+            type_is_deeply_immutable_for_ref(ok, interner, types, depth + 1)
+                && type_is_deeply_immutable_for_ref(err, interner, types, depth + 1)
         }
         ArType::Tuple(args) => interner
             .type_args(args)
             .iter()
             .copied()
-            .all(|elem| type_is_deeply_immutable_for_ref(elem, interner, depth + 1)),
+            .all(|elem| type_is_deeply_immutable_for_ref(elem, interner, types, depth + 1)),
+        ArType::Named(sym, _) => {
+            let Some(provider) = types else {
+                return false;
+            };
+            if provider.is_union(sym) {
+                return false;
+            }
+            let Some(fields) = provider.get_struct_fields_for_type(&resolved, interner) else {
+                return false;
+            };
+            !fields.fields.is_empty()
+                && fields.fields.iter().all(|f| {
+                    let f_ty =
+                        instantiated_field_type(&resolved, f.name.as_str(), interner, provider)
+                            .unwrap_or(f.ty);
+                    type_is_deeply_immutable_for_ref(f_ty, interner, Some(provider), depth + 1)
+                })
+        }
         _ => false,
     }
 }
@@ -217,6 +254,7 @@ fn compute_func_alias_metadata(
     func: &AmirFunc,
     symbols: &SymbolTable,
     interner: &TypeInterner,
+    types: Option<&dyn StructLayoutProvider>,
 ) -> FuncAliasMetadata {
     let aa = PlaceAliasAnalysis::analyze_with_types(func, interner);
     let facts = analyze_borrow_facts_with_types(func, interner);
@@ -231,7 +269,7 @@ fn compute_func_alias_metadata(
                 match interner.resolve(meta.ty) {
                     ArType::RefMut(_) => no_alias_params.push(p),
                     ArType::Ref(inner)
-                        if type_is_deeply_immutable_for_ref(inner, interner, 0)
+                        if type_is_deeply_immutable_for_ref(inner, interner, types, 0)
                             && ref_param_never_escapes(func, p) =>
                     {
                         read_only_params.push(p);
@@ -777,6 +815,154 @@ mod tests {
         );
         assert!(
             meta.for_func(esc_sym)
+                .unwrap()
+                .memory_attrs
+                .read_only_params
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn readonly_params_for_deeply_immutable_struct_and_excludes_ptr_struct() {
+        use crate::SymbolId;
+        use crate::layout::{EnumPayloadShape, StructFieldInfo, StructFields};
+
+        struct MapProvider {
+            fields: std::collections::HashMap<SymbolId, StructFields>,
+        }
+        impl StructLayoutProvider for MapProvider {
+            fn get_struct_fields(&self, sym: SymbolId) -> Option<&StructFields> {
+                self.fields.get(&sym)
+            }
+            fn get_generic_params(&self, _: SymbolId) -> Option<&[SymbolId]> {
+                None
+            }
+            fn get_enum_variants(&self, _: SymbolId) -> Option<Vec<EnumPayloadShape>> {
+                None
+            }
+        }
+
+        let interner = TypeInterner::new();
+        let f64_ty = interner.intern(ArType::Primitive(Primitive::F64));
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let ptr_u8_ty = interner.intern(ArType::Ptr(u8_ty));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let span = Span::new(0, 0, 0);
+
+        let mut symbols = SymbolTable::new(0);
+        let root = symbols.global_scope();
+        let point_sym = symbols
+            .define(root, "Point", SymbolKind::Struct, span)
+            .unwrap();
+        let vec_sym = symbols
+            .define(root, "VecLike", SymbolKind::Struct, span)
+            .unwrap();
+        let read_point_sym = symbols
+            .define(root, "read_point", SymbolKind::Func, span)
+            .unwrap();
+        let read_vec_sym = symbols
+            .define(root, "read_vec", SymbolKind::Func, span)
+            .unwrap();
+
+        let point_ty = interner.intern(ArType::Named(point_sym, crate::hir::IndexRange::empty()));
+        let ref_point = interner.intern(ArType::Ref(point_ty));
+        let vec_ty = interner.intern(ArType::Named(vec_sym, crate::hir::IndexRange::empty()));
+        let ref_vec = interner.intern(ArType::Ref(vec_ty));
+
+        let mut fields = std::collections::HashMap::new();
+        fields.insert(
+            point_sym,
+            StructFields::from_entries([
+                StructFieldInfo {
+                    name: "x".into(),
+                    symbol: None,
+                    ty: f64_ty,
+                    index: 0,
+                },
+                StructFieldInfo {
+                    name: "y".into(),
+                    symbol: None,
+                    ty: f64_ty,
+                    index: 1,
+                },
+            ]),
+        );
+        fields.insert(
+            vec_sym,
+            StructFields::from_entries([
+                StructFieldInfo {
+                    name: "data".into(),
+                    symbol: None,
+                    ty: ptr_u8_ty,
+                    index: 0,
+                },
+                StructFieldInfo {
+                    name: "len".into(),
+                    symbol: None,
+                    ty: usize_ty,
+                    index: 1,
+                },
+            ]),
+        );
+        let provider = MapProvider { fields };
+
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let empty_bb = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::empty(),
+            terminator: AmirTerminator::Return,
+        }];
+        let fn_point = AmirFunc {
+            symbol: read_point_sym,
+            return_type: f64_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(1)],
+            locals: Vec::new(),
+            temps: vec![mk_t(0, f64_ty), mk_t(1, ref_point)],
+            blocks: empty_bb.clone(),
+            block_params: Vec::new(),
+            stmts: AmirStmtTable::new(),
+            cfg: compute_cfg_edges(&empty_bb),
+        };
+        let fn_vec = AmirFunc {
+            symbol: read_vec_sym,
+            return_type: usize_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(1)],
+            locals: Vec::new(),
+            temps: vec![mk_t(0, usize_ty), mk_t(1, ref_vec)],
+            blocks: empty_bb.clone(),
+            block_params: Vec::new(),
+            stmts: AmirStmtTable::new(),
+            cfg: compute_cfg_edges(&empty_bb),
+        };
+        let prog = AmirProgram {
+            funcs: vec![fn_point, fn_vec],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+
+        let meta =
+            compute_program_alias_metadata_with_types(&prog, &symbols, &interner, Some(&provider));
+        assert_eq!(
+            meta.for_func(read_point_sym)
+                .unwrap()
+                .memory_attrs
+                .read_only_params,
+            vec![TempId::from_usize(1)]
+        );
+        assert!(
+            meta.for_func(read_vec_sym)
                 .unwrap()
                 .memory_attrs
                 .read_only_params

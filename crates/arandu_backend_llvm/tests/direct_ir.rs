@@ -1184,8 +1184,8 @@ func main(): int {
         "expected @llvm.expect.i1 in LLVM IR:\n{ir}"
     );
     assert!(
-        ir.contains("cold nounwind"),
-        "expected cold function attribute on @Cold function in LLVM IR:\n{ir}"
+        ir.contains("cold noinline nounwind"),
+        "expected cold noinline function attribute on @Cold function in LLVM IR:\n{ir}"
     );
     assert!(
         ir.contains("tail call "),
@@ -1586,9 +1586,9 @@ func main(): int {
     );
     assert!(
         ir.contains(
-            "define internal void @__arandu_trap_IndexOutOfBounds() cold noreturn nounwind"
+            "define internal void @__arandu_trap_IndexOutOfBounds() cold noinline noreturn nounwind"
         ),
-        "expected outlined cold noreturn trap helper:\n{ir}"
+        "expected outlined cold noinline noreturn trap helper:\n{ir}"
     );
     verify(&ir);
 }
@@ -1688,6 +1688,47 @@ func main(): int {
     assert!(
         !ir.contains("!\"Bits\", !"),
         "union Bits must NOT emit struct-path TBAA type node:\n{ir}"
+    );
+    verify(&ir);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
+}
+
+#[test]
+fn emits_option_u8x16_payload_load_without_ice() {
+    let source = r#"
+module std.core.simd
+
+extern "arandu-intrinsic" {
+    func simdU8x16Splat(value: u8): U8x16
+}
+
+public struct U8x16 {}
+
+func make_vec(flag: bool): Option<U8x16> {
+    if flag {
+        return Option.Some(simdU8x16Splat(7 as u8))
+    }
+    return Option.None
+}
+
+func main(): int {
+    match make_vec(true) {
+        Option.Some(v) => {
+            let _x = v
+            return 42
+        }
+        Option.None => {
+            return 1
+        }
+    }
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("load <16 x i8>, ptr") || ir.contains("<16 x i8>"),
+        "expected <16 x i8> vector IR from Option<U8x16>:\n{ir}"
     );
     verify(&ir);
     if let Some(rc) = run(&ir) {

@@ -59,6 +59,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     "{loaded} = load {expected_text}, ptr {slot}, align 1"
                 ));
                 return Ok(TypedValue::new(expected_text, loaded));
+            } else if self.module.vector_info(expected).is_some() {
+                let loaded = self.new_value();
+                self.writer.line(format!(
+                    "{loaded} = load {expected_text}, ptr {}, align 1",
+                    value.value
+                ));
+                return Ok(TypedValue::new(expected_text, loaded));
             } else {
                 return Err(ice(format!("cannot cast LLVM pointer to {expected_text}")));
             }
@@ -84,8 +91,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     return Ok(TypedValue::new("ptr".to_owned(), loaded));
                 }
                 return Ok(TypedValue::new("ptr".to_owned(), slot));
-            } else if value.ty.starts_with('[') {
-                // Non-byte array → pointer: spill and decay to the alloca.
+            } else if value.ty.starts_with('[') || value.ty.starts_with('<') {
+                // Non-byte array or SIMD vector → pointer: spill and decay to the alloca.
                 let slot = self.new_value();
                 self.emit_entry_alloca(&slot, &value.ty, 1);
                 self.writer.line(format!(

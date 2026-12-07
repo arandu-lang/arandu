@@ -278,7 +278,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let cold_attr = if self.module.info.is_cold_function(self.func.symbol)
             || self.module.symbols.is_cold(self.func.symbol)
         {
-            "cold "
+            "cold noinline "
         } else {
             ""
         };

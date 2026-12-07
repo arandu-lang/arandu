@@ -151,7 +151,10 @@ impl<'a> ModuleEmitter<'a> {
 
     pub(super) fn require_posix_write(&self) -> &'static str {
         let len = ptr_int(self.layout.pointer_width());
-        self.require_declaration("write", format!("declare {len} @write(i32, ptr, {len})"));
+        self.require_declaration(
+            "write",
+            format!("declare {len} @write(i32, ptr, {len}) nounwind"),
+        );
         len
     }
 
@@ -177,7 +180,7 @@ impl<'a> ModuleEmitter<'a> {
     pub(super) fn require_raw_free(&self) {
         self.require_declaration(
             "ar_rt_raw_free",
-            "declare void @ar_rt_raw_free(ptr) nounwind",
+            "declare void @ar_rt_raw_free(ptr) nounwind willreturn",
         );
     }
 
@@ -199,14 +202,14 @@ impl<'a> ModuleEmitter<'a> {
     pub(super) fn require_task_arena_checkpoint(&self) {
         self.require_declaration(
             "ar_task_arena_checkpoint",
-            "declare i64 @ar_task_arena_checkpoint()",
+            "declare i64 @ar_task_arena_checkpoint() nounwind willreturn",
         );
     }
 
     pub(super) fn require_task_arena_rewind(&self) {
         self.require_declaration(
             "ar_task_arena_rewind",
-            "declare void @ar_task_arena_rewind(i64)",
+            "declare void @ar_task_arena_rewind(i64) nounwind willreturn",
         );
     }
 
@@ -248,12 +251,12 @@ impl<'a> ModuleEmitter<'a> {
     /// `i8` and `char` as `i32`, independent of the Arandu facade.
     pub(super) fn require_to_str_helper(&self, name: &str) -> Result<(), Diagnostic> {
         let text = match name {
-            "ar_jit_i64_to_str" => "declare ptr @ar_jit_i64_to_str(i64, ptr)",
-            "ar_jit_u64_to_str" => "declare ptr @ar_jit_u64_to_str(i64, ptr)",
-            "ar_jit_f64_to_str" => "declare ptr @ar_jit_f64_to_str(double, ptr)",
-            "ar_jit_bool_to_str" => "declare ptr @ar_jit_bool_to_str(i8, ptr)",
-            "ar_jit_char_to_str" => "declare ptr @ar_jit_char_to_str(i32, ptr)",
-            "ar_jit_err_to_str" => "declare ptr @ar_jit_err_to_str(ptr, ptr)",
+            "ar_jit_i64_to_str" => "declare ptr @ar_jit_i64_to_str(i64, ptr) nounwind",
+            "ar_jit_u64_to_str" => "declare ptr @ar_jit_u64_to_str(i64, ptr) nounwind",
+            "ar_jit_f64_to_str" => "declare ptr @ar_jit_f64_to_str(double, ptr) nounwind",
+            "ar_jit_bool_to_str" => "declare ptr @ar_jit_bool_to_str(i8, ptr) nounwind",
+            "ar_jit_char_to_str" => "declare ptr @ar_jit_char_to_str(i32, ptr) nounwind",
+            "ar_jit_err_to_str" => "declare ptr @ar_jit_err_to_str(ptr, ptr) nounwind",
             other => return Err(ice(format!("unknown ToStr helper {other}"))),
         };
         self.require_declaration(name, text);
@@ -347,7 +350,7 @@ impl<'a> ModuleEmitter<'a> {
             self.require_llvm_trap();
             let _ = writeln!(
                 body,
-                "define internal void @{helper_name}() cold noreturn nounwind {{\nentry:\n  %0 = call {len_ty} @write(i32 2, ptr {msg}, {len_ty} {msg_len})\n  call void @llvm.trap()\n  unreachable\n}}\n"
+                "define internal void @{helper_name}() cold noinline noreturn nounwind {{\nentry:\n  %0 = call {len_ty} @write(i32 2, ptr {msg}, {len_ty} {msg_len})\n  call void @llvm.trap()\n  unreachable\n}}\n"
             );
         }
 
@@ -821,7 +824,7 @@ fn runtime_extern_attrs(name: &str) -> (&'static str, &'static str) {
             ("noalias ", " nounwind allocsize(0)")
         }
         "ar_vec_realloc" | "ar_rt_realloc_aligned" => ("noalias ", " nounwind"),
-        "ar_rt_raw_free" | "ar_vec_buf_free" | "ar_rt_free_aligned" => ("", " nounwind"),
+        "ar_rt_raw_free" | "ar_vec_buf_free" | "ar_rt_free_aligned" => ("", " nounwind willreturn"),
         "memcmp" => ("", " nounwind willreturn memory(argmem: read)"),
         _ => ("", ""),
     }

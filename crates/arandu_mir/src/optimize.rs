@@ -151,6 +151,15 @@ pub fn optimize_amir_checked_with_remarks(
     {
         return Err(issue);
     }
+    #[cfg(debug_assertions)]
+    for func in &program.funcs {
+        if let Err(msg) = crate::verify::verify_defined_temps(func) {
+            let span = symbols
+                .try_get(func.symbol)
+                .map_or_else(|| crate::Span::new(0, 0, 0), |s| s.span);
+            return Err(Diagnostic::ice(crate::DiagCode::ICEGEN002, msg, span));
+        }
+    }
     Ok(())
 }
 

@@ -127,8 +127,43 @@ pub fn verify_ssa(func: &AmirFunc) -> Result<(), String> {
         }
     }
 
+    verify_defined_temps(func)
+}
+
+/// Verifies that every temp operand read in a reachable block has at least one definition.
+pub fn verify_defined_temps(func: &AmirFunc) -> Result<(), String> {
     if func.blocks.is_empty() {
         return Ok(());
+    }
+    let n_temps = func.temps.len();
+    let mut def_count = vec![0usize; n_temps];
+    for &p in &func.params {
+        if let Some(slot) = def_count.get_mut(p.as_usize()) {
+            *slot += 1;
+        }
+    }
+    for block in &func.blocks {
+        let start = block.params.start_usize();
+        let len = block.params.len_usize();
+        if start <= func.block_params.len() && len <= func.block_params.len() - start {
+            for bp in func.block_params(block.params) {
+                if let Some(slot) = def_count.get_mut(bp.id.as_usize()) {
+                    *slot += 1;
+                }
+            }
+        }
+        for stmt in func.block_stmts(block.id) {
+            let lhs = match stmt {
+                AmirStmt::Assign { lhs, .. } => Some(*lhs),
+                AmirStmt::Call { lhs, .. } => *lhs,
+                _ => None,
+            };
+            if let Some(temp) = lhs
+                && let Some(slot) = def_count.get_mut(temp.as_usize())
+            {
+                *slot += 1;
+            }
+        }
     }
     let reachable = reachable_blocks_dense(func);
     let check_op = |op: &AmirOperand, bb: usize| -> Result<(), String> {

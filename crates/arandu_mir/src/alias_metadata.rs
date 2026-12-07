@@ -17,6 +17,8 @@ use crate::layout::{StructLayoutProvider, instantiated_field_type};
 use crate::memory_effects::stmt_memory_effects;
 use crate::types::{ArType, Primitive, TypeId, TypeInterner};
 use crate::{SymbolId, SymbolTable};
+use arandu_middle::literal_pool::{AmirLiteralEntry, AmirLiteralPool, parse_int_literal};
+use arandu_middle::ops::BinaryOp;
 
 /// Computes deterministic alias scopes and memory attributes for every function in `program`.
 #[must_use]
@@ -123,7 +125,14 @@ pub fn compute_program_alias_metadata_with_types(
         let mut scc_results = Vec::with_capacity(component.len());
         for sym in component {
             let func = funcs_by_sym[&sym];
-            let meta = compute_func_alias_metadata(func, symbols, interner, types, &known_attrs);
+            let meta = compute_func_alias_metadata(
+                func,
+                symbols,
+                interner,
+                types,
+                &program.literal_pool,
+                &known_attrs,
+            );
             scc_results.push((sym, meta));
         }
         for (sym, meta) in scc_results {
@@ -420,22 +429,253 @@ fn operand_is_pointer_like(op: &AmirOperand, func: &AmirFunc, interner: &TypeInt
     )
 }
 
+fn int_bit_width(ty: TypeId, interner: &TypeInterner) -> Option<(u32, bool)> {
+    match interner.resolve(ty) {
+        ArType::Primitive(Primitive::U8 | Primitive::Byte) => Some((8, false)),
+        ArType::Primitive(Primitive::I8) => Some((8, true)),
+        ArType::Primitive(Primitive::U16) => Some((16, false)),
+        ArType::Primitive(Primitive::I16) => Some((16, true)),
+        ArType::Primitive(Primitive::U32 | Primitive::Uint) => Some((32, false)),
+        ArType::Primitive(Primitive::I32 | Primitive::Int) => Some((32, true)),
+        ArType::Primitive(Primitive::U64) => Some((64, false)),
+        ArType::Primitive(Primitive::I64) => Some((64, true)),
+        // Pointer-sized ints conservatively use 32-bit shift limits so 32-bit
+        // targets (e.g. Cortex-M0+) and 64-bit targets remain equally sound.
+        ArType::Primitive(Primitive::USize) => Some((32, false)),
+        ArType::Primitive(Primitive::ISize) => Some((32, true)),
+        _ => None,
+    }
+}
+
+fn build_single_def_map(func: &AmirFunc) -> (Vec<u32>, Vec<Option<&AmirRvalue>>) {
+    let mut temp_defs = vec![0u32; func.temps.len()];
+    let mut defs: Vec<Option<&AmirRvalue>> = vec![None; func.temps.len()];
+    for &p in func
+        .params
+        .iter()
+        .chain(func.receiver.iter().map(|r| &r.temp))
+    {
+        if let Some(slot) = temp_defs.get_mut(p.as_usize()) {
+            *slot += 1;
+        }
+    }
+    for block in &func.blocks {
+        for param in func.block_params(block.params) {
+            if let Some(slot) = temp_defs.get_mut(param.id.as_usize()) {
+                *slot += 1;
+            }
+        }
+        for stmt in func.block_stmts(block.id) {
+            match stmt {
+                AmirStmt::Assign { lhs, rhs } => {
+                    if let Some(slot) = temp_defs.get_mut(lhs.as_usize()) {
+                        *slot += 1;
+                    }
+                    if let Some(slot) = defs.get_mut(lhs.as_usize()) {
+                        *slot = Some(rhs);
+                    }
+                }
+                AmirStmt::Call { lhs: Some(lhs), .. } => {
+                    if let Some(slot) = temp_defs.get_mut(lhs.as_usize()) {
+                        *slot += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (temp_defs, defs)
+}
+
+fn operand_const_i128(
+    op: &AmirOperand,
+    temp_defs: &[u32],
+    defs: &[Option<&AmirRvalue>],
+    func: &AmirFunc,
+    interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
+) -> Option<i128> {
+    let mut cur = *op;
+    let mut expected_ty: Option<TypeId> = None;
+    for _ in 0..8 {
+        match cur {
+            AmirOperand::Constant(crate::amir::AmirConstant::Pool(id)) => {
+                let AmirLiteralEntry::Int(text) = literal_pool.get(id) else {
+                    return None;
+                };
+                let val = parse_int_literal(text)?;
+                if let Some(ty) = expected_ty {
+                    let (bits, is_signed) = int_bit_width(ty, interner)?;
+                    if is_signed {
+                        let min = -(1i128 << (bits - 1));
+                        let max = (1i128 << (bits - 1)) - 1;
+                        if val < min || val > max {
+                            return None;
+                        }
+                    } else if val < 0 || val >= (1i128 << bits) {
+                        return None;
+                    }
+                }
+                return Some(val);
+            }
+            AmirOperand::Copy(t) | AmirOperand::Move(t) => {
+                if temp_defs.get(t.as_usize()).copied() != Some(1) {
+                    return None;
+                }
+                let t_ty = func.temps.get(t.as_usize())?.ty;
+                let Some(AmirRvalue::Use(inner)) = defs.get(t.as_usize()).copied().flatten() else {
+                    return None;
+                };
+                if expected_ty.is_some_and(|exp| exp != t_ty) {
+                    return None;
+                }
+                expected_ty = Some(t_ty);
+                cur = *inner;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn operand_bounded_below(
+    op: &AmirOperand,
+    upper_excl: u64,
+    temp_defs: &[u32],
+    defs: &[Option<&AmirRvalue>],
+    func: &AmirFunc,
+    interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
+) -> bool {
+    let mut cur = *op;
+    for _ in 0..8 {
+        if let Some(c) = operand_const_i128(&cur, temp_defs, defs, func, interner, literal_pool) {
+            return c >= 0 && (c as u128) < u128::from(upper_excl);
+        }
+        let (AmirOperand::Copy(t) | AmirOperand::Move(t)) = cur else {
+            return false;
+        };
+        if temp_defs.get(t.as_usize()).copied() != Some(1) {
+            return false;
+        }
+        match defs.get(t.as_usize()).copied().flatten() {
+            Some(AmirRvalue::Binary {
+                op: BinaryOp::BitAnd,
+                left,
+                right,
+            }) => {
+                let mask_ok = |side: &AmirOperand| {
+                    operand_const_i128(side, temp_defs, defs, func, interner, literal_pool)
+                        .is_some_and(|m| m >= 0 && (m as u128) < u128::from(upper_excl))
+                };
+                return mask_ok(left) || mask_ok(right);
+            }
+            Some(AmirRvalue::Use(inner)) => {
+                let dst_ty = func.temps.get(t.as_usize()).map(|m| m.ty);
+                let inner_ty = match inner {
+                    AmirOperand::Copy(it) | AmirOperand::Move(it) => {
+                        func.temps.get(it.as_usize()).map(|m| m.ty)
+                    }
+                    _ => None,
+                };
+                if let (Some(d_ty), Some(s_ty)) = (dst_ty, inner_ty)
+                    && let (Some((d_bits, _)), Some((s_bits, s_signed))) =
+                        (int_bit_width(d_ty, interner), int_bit_width(s_ty, interner))
+                    && d_bits >= s_bits
+                    && !s_signed
+                {
+                    cur = *inner;
+                    continue;
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn binary_op_cannot_trap(
+    op: BinaryOp,
+    left: &AmirOperand,
+    right: &AmirOperand,
+    def_info: (&[u32], &[Option<&AmirRvalue>]),
+    func: &AmirFunc,
+    interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
+) -> bool {
+    let (temp_defs, defs) = def_info;
+    let left_ty = match left {
+        AmirOperand::Copy(t) | AmirOperand::Move(t) => func.temps.get(t.as_usize()).map(|m| m.ty),
+        _ => None,
+    };
+    let Some((width, is_signed)) = left_ty.and_then(|ty| int_bit_width(ty, interner)) else {
+        return false;
+    };
+    match op {
+        BinaryOp::ShiftLeft | BinaryOp::ShiftRight => operand_bounded_below(
+            right,
+            u64::from(width),
+            temp_defs,
+            defs,
+            func,
+            interner,
+            literal_pool,
+        ),
+        BinaryOp::Div | BinaryOp::Mod => {
+            let Some(c) = operand_const_i128(right, temp_defs, defs, func, interner, literal_pool)
+            else {
+                return false;
+            };
+            c != 0 && (!is_signed || c != -1)
+        }
+        _ => false,
+    }
+}
+
+fn is_non_trapping_ptr_index(rhs: &AmirRvalue, func: &AmirFunc, interner: &TypeInterner) -> bool {
+    matches!(
+        rhs,
+        AmirRvalue::IndexAccess {
+            base: AmirOperand::Copy(t) | AmirOperand::Move(t),
+            ..
+        } if func
+            .temps
+            .get(t.as_usize())
+            .is_some_and(|m| matches!(interner.resolve(m.ty), ArType::Ptr(_)))
+    )
+}
+
+struct ArgStackMemCtx<'a> {
+    func: &'a AmirFunc,
+    symbols: &'a SymbolTable,
+    interner: &'a TypeInterner,
+    types: Option<&'a dyn StructLayoutProvider>,
+    literal_pool: &'a AmirLiteralPool,
+    aa: &'a PlaceAliasAnalysis,
+    known_attrs: &'a BTreeMap<SymbolId, FuncMemoryAttrs>,
+    def_info: (&'a [u32], &'a [Option<&'a AmirRvalue>]),
+}
+
 /// Returns `true` when every memory access in `func` targets either a local
 /// stack slot (never dereferencing a loaded/indirect pointer) or a single-level
-/// `Deref` of a `Ref`/`RefMut` parameter (including inline `[N]T` struct fields),
-/// plus calls to already-proven `read_none` or `arg_mem_read_write` callees with
-/// safe direct/stack pointer arguments.
-fn function_touches_only_arg_and_stack_memory(
-    func: &AmirFunc,
-    symbols: &SymbolTable,
-    interner: &TypeInterner,
-    types: Option<&dyn StructLayoutProvider>,
-    aa: &PlaceAliasAnalysis,
-    known_attrs: &BTreeMap<SymbolId, FuncMemoryAttrs>,
-) -> bool {
+/// `Deref` / direct index of a `Ref`, `RefMut`, or `Ptr` parameter (including
+/// constant/integer offsets from a `Ptr` param and inline `[N]T` struct fields),
+/// plus calls to already-proven `read_none`, `arg_mem_read_only`, or
+/// `arg_mem_read_write` callees with safe direct/stack pointer arguments.
+fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool {
+    let func = ctx.func;
+    let symbols = ctx.symbols;
+    let interner = ctx.interner;
+    let types = ctx.types;
+    let literal_pool = ctx.literal_pool;
+    let aa = ctx.aa;
+    let known_attrs = ctx.known_attrs;
+    let def_info = ctx.def_info;
     let mut temp_defs = vec![0u32; func.temps.len()];
     let mut arg_ref_temps = vec![false; func.temps.len()];
     let mut use_sources: Vec<Option<TempId>> = vec![None; func.temps.len()];
+    let mut ptr_arith_sources: Vec<Option<TempId>> = vec![None; func.temps.len()];
     let mut borrow_sources: Vec<Option<AmirPlace>> = vec![None; func.temps.len()];
     let mut load_sources: Vec<Option<LocalId>> = vec![None; func.temps.len()];
     let mut local_direct_stores = vec![0u32; func.locals.len()];
@@ -449,7 +689,7 @@ fn function_touches_only_arg_and_stack_memory(
         if let Some(meta) = func.temps.get(p.as_usize())
             && matches!(
                 interner.resolve(meta.ty),
-                ArType::Ref(_) | ArType::RefMut(_)
+                ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_)
             )
         {
             arg_ref_temps[p.as_usize()] = true;
@@ -490,6 +730,20 @@ fn function_touches_only_arg_and_stack_memory(
                                 *slot = Some(*src);
                             }
                         }
+                        AmirRvalue::Binary {
+                            op: BinaryOp::Add | BinaryOp::Sub,
+                            left: AmirOperand::Copy(src) | AmirOperand::Move(src),
+                            right,
+                        } if func
+                            .temps
+                            .get(src.as_usize())
+                            .is_some_and(|m| matches!(interner.resolve(m.ty), ArType::Ptr(_)))
+                            && !operand_is_pointer_like(right, func, interner) =>
+                        {
+                            if let Some(slot) = ptr_arith_sources.get_mut(lhs.as_usize()) {
+                                *slot = Some(*src);
+                            }
+                        }
                         AmirRvalue::Borrow(place) | AmirRvalue::BorrowMut(place) => {
                             if let Some(slot) = borrow_sources.get_mut(lhs.as_usize()) {
                                 *slot = Some(place.clone());
@@ -523,10 +777,20 @@ fn function_touches_only_arg_and_stack_memory(
         }
     }
 
-    // Propagate single-def `Use` copies from direct Ref/RefMut parameters.
+    // Propagate single-def `Use` copies and integer offsets from direct Ref/RefMut/Ptr parameters.
     loop {
         let mut changed = false;
         for (idx, src_opt) in use_sources.iter().enumerate() {
+            if !arg_ref_temps[idx]
+                && temp_defs[idx] == 1
+                && let Some(src) = src_opt
+                && *arg_ref_temps.get(src.as_usize()).unwrap_or(&false)
+            {
+                arg_ref_temps[idx] = true;
+                changed = true;
+            }
+        }
+        for (idx, src_opt) in ptr_arith_sources.iter().enumerate() {
             if !arg_ref_temps[idx]
                 && temp_defs[idx] == 1
                 && let Some(src) = src_opt
@@ -547,7 +811,7 @@ fn function_touches_only_arg_and_stack_memory(
             && !aa.is_address_taken(LocalId::from_usize(li))
             && matches!(
                 interner.resolve(func.locals[li].ty),
-                ArType::Ref(_) | ArType::RefMut(_)
+                ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_)
             )
             && local_init_temp[li]
                 .is_some_and(|t| *arg_ref_temps.get(t.as_usize()).unwrap_or(&false))
@@ -567,6 +831,28 @@ fn function_touches_only_arg_and_stack_memory(
             .count();
         match deref_count {
             0 => {
+                if let ArType::Ptr(inner) = interner.resolve(local_meta.ty)
+                    && !place.projections.is_empty()
+                {
+                    if !*arg_ref_locals.get(place.local.as_usize()).unwrap_or(&false)
+                        || !matches!(
+                            place.projections.first(),
+                            Some(AmirProjection::Index { .. } | AmirProjection::IndexConstant(_))
+                        )
+                    {
+                        return false;
+                    }
+                    let mut cur_ty = Some(inner);
+                    for proj in &place.projections[1..] {
+                        let Some(next) =
+                            step_projection_type(cur_ty, proj, interner, symbols, types)
+                        else {
+                            return false;
+                        };
+                        cur_ty = next;
+                    }
+                    return true;
+                }
                 let mut cur_ty = Some(local_meta.ty);
                 for proj in &place.projections {
                     let Some(next) = step_projection_type(cur_ty, proj, interner, symbols, types)
@@ -584,7 +870,7 @@ fn function_touches_only_arg_and_stack_memory(
                     return false;
                 }
                 let mut cur_ty = match interner.resolve(local_meta.ty) {
-                    ArType::Ref(inner) | ArType::RefMut(inner) => Some(inner),
+                    ArType::Ref(inner) | ArType::RefMut(inner) | ArType::Ptr(inner) => Some(inner),
                     _ => return false,
                 };
                 for proj in &place.projections[1..] {
@@ -600,7 +886,7 @@ fn function_touches_only_arg_and_stack_memory(
         }
     };
 
-    // Track temps whose pointer value is directly derived from `Ref`/`RefMut` args or stack slots.
+    // Track temps whose pointer value is directly derived from `Ref`/`RefMut`/`Ptr` args or stack slots.
     let mut safe_ptr_temps = arg_ref_temps.clone();
     loop {
         let mut changed = false;
@@ -610,6 +896,8 @@ fn function_touches_only_arg_and_stack_memory(
             }
             let safe = use_sources[idx]
                 .is_some_and(|src| *safe_ptr_temps.get(src.as_usize()).unwrap_or(&false))
+                || ptr_arith_sources[idx]
+                    .is_some_and(|src| *safe_ptr_temps.get(src.as_usize()).unwrap_or(&false))
                 || borrow_sources[idx]
                     .as_ref()
                     .is_some_and(&place_is_arg_or_stack)
@@ -649,7 +937,7 @@ fn function_touches_only_arg_and_stack_memory(
                 if callee_attrs.read_none {
                     continue;
                 }
-                if callee_attrs.arg_mem_read_write {
+                if callee_attrs.arg_mem_read_only || callee_attrs.arg_mem_read_write {
                     let all_args_safe = args.iter().all(|arg| {
                         if !operand_is_pointer_like(arg, func, interner) {
                             return true;
@@ -669,12 +957,29 @@ fn function_touches_only_arg_and_stack_memory(
             }
 
             let eff = stmt_memory_effects(stmt, Some(symbols));
-            if eff.may_trap
-                || eff.may_diverge
-                || eff.allocates
-                || eff.frees
-                || eff.touches_gen_arena
-            {
+            let non_trapping_binary = matches!(
+                stmt,
+                AmirStmt::Assign {
+                    rhs: AmirRvalue::Binary { op, left, right },
+                    ..
+                } if eff.may_trap
+                    && binary_op_cannot_trap(
+                        *op,
+                        left,
+                        right,
+                        def_info,
+                        func,
+                        interner,
+                        literal_pool,
+                    )
+            );
+            let non_trapping_ptr_index = matches!(
+                stmt,
+                AmirStmt::Assign { rhs, .. }
+                    if eff.may_trap && is_non_trapping_ptr_index(rhs, func, interner)
+            );
+            let may_trap = eff.may_trap && !non_trapping_binary && !non_trapping_ptr_index;
+            if may_trap || eff.may_diverge || eff.allocates || eff.frees || eff.touches_gen_arena {
                 return false;
             }
             match stmt {
@@ -724,6 +1029,25 @@ fn function_touches_only_arg_and_stack_memory(
                             return false;
                         }
                     }
+                    AmirRvalue::IndexAccess {
+                        base, in_bounds, ..
+                    } => {
+                        let (AmirOperand::Copy(t) | AmirOperand::Move(t)) = base else {
+                            return false;
+                        };
+                        let Some(meta) = func.temps.get(t.as_usize()) else {
+                            return false;
+                        };
+                        match interner.resolve(meta.ty) {
+                            ArType::Ptr(_) => {
+                                if !*safe_ptr_temps.get(t.as_usize()).unwrap_or(&false) {
+                                    return false;
+                                }
+                            }
+                            ArType::Array(_, _) | ArType::ConstArray(_, _) if *in_bounds => {}
+                            _ => return false,
+                        }
+                    }
                     _ => return false,
                 },
                 AmirStmt::Call { .. }
@@ -741,10 +1065,12 @@ fn compute_func_alias_metadata(
     symbols: &SymbolTable,
     interner: &TypeInterner,
     types: Option<&dyn StructLayoutProvider>,
+    literal_pool: &AmirLiteralPool,
     known_attrs: &BTreeMap<SymbolId, FuncMemoryAttrs>,
 ) -> FuncAliasMetadata {
     let aa = PlaceAliasAnalysis::analyze_with_types(func, interner);
     let facts = analyze_borrow_facts_with_types(func, interner);
+    let (single_temp_defs, single_rvalue_defs) = build_single_def_map(func);
 
     // --- 1. Whole-function memory attributes & noalias/readonly params ------
     let exported = symbols.is_exported(func.symbol);
@@ -788,7 +1114,12 @@ fn compute_func_alias_metadata(
                 AmirStmt::Store { lhs, .. } => {
                     if !place_is_pure_stack_slot(lhs, func, interner, symbols, types, &aa) {
                         has_write_or_effect = true;
-                        if lhs.projections.contains(&AmirProjection::Deref) {
+                        if lhs.projections.contains(&AmirProjection::Deref)
+                            || (!lhs.projections.is_empty()
+                                && func.locals.get(lhs.local.as_usize()).is_some_and(|l| {
+                                    matches!(interner.resolve(l.ty), ArType::Ptr(_))
+                                }))
+                        {
                             writes_caller_memory = true;
                         }
                     }
@@ -799,7 +1130,27 @@ fn compute_func_alias_metadata(
                 }
                 AmirStmt::Assign { rhs, .. } => {
                     let eff = stmt_memory_effects(stmt, Some(symbols));
-                    if eff.may_trap || eff.may_diverge || eff.allocates || eff.frees {
+                    let non_trapping_binary = matches!(
+                        rhs,
+                        AmirRvalue::Binary { op, left, right }
+                            if eff.may_trap
+                                && binary_op_cannot_trap(
+                                    *op,
+                                    left,
+                                    right,
+                                    (&single_temp_defs, &single_rvalue_defs),
+                                    func,
+                                    interner,
+                                    literal_pool,
+                                )
+                    );
+                    let non_trapping_ptr_index =
+                        eff.may_trap && is_non_trapping_ptr_index(rhs, func, interner);
+                    if (eff.may_trap && !non_trapping_binary && !non_trapping_ptr_index)
+                        || eff.may_diverge
+                        || eff.allocates
+                        || eff.frees
+                    {
                         has_write_or_effect = true;
                     }
                     match rhs {
@@ -844,7 +1195,7 @@ fn compute_func_alias_metadata(
                     let callee_attrs = &known_attrs[callee_sym];
                     if callee_attrs.read_none {
                         // Zero observable memory effects.
-                    } else if callee_attrs.read_only {
+                    } else if callee_attrs.read_only || callee_attrs.arg_mem_read_only {
                         has_memory_read = true;
                     } else if callee_attrs.arg_mem_read_write {
                         has_memory_read = true;
@@ -879,18 +1230,21 @@ fn compute_func_alias_metadata(
     let pure_mem = !has_trap_or_suspend && !has_write_or_effect;
     let read_none = pure_mem && !has_memory_read;
     let read_only = pure_mem && has_memory_read;
-    let arg_mem_read_write = !has_trap_or_suspend
+    let arg_mem_only = !has_trap_or_suspend
         && !read_none
-        && !read_only
-        && writes_caller_memory
-        && function_touches_only_arg_and_stack_memory(
+        && (read_only || writes_caller_memory)
+        && function_touches_only_arg_and_stack_memory(&ArgStackMemCtx {
             func,
             symbols,
             interner,
             types,
-            &aa,
+            literal_pool,
+            aa: &aa,
             known_attrs,
-        );
+            def_info: (&single_temp_defs, &single_rvalue_defs),
+        });
+    let arg_mem_read_only = read_only && arg_mem_only;
+    let arg_mem_read_write = !read_none && !read_only && writes_caller_memory && arg_mem_only;
     if !writes_caller_memory {
         for &p in &read_only_params {
             if !no_alias_params.contains(&p) {
@@ -901,6 +1255,7 @@ fn compute_func_alias_metadata(
     let memory_attrs = FuncMemoryAttrs {
         read_none,
         read_only,
+        arg_mem_read_only,
         arg_mem_read_write,
         no_alias_params,
         read_only_params,
@@ -2248,5 +2603,526 @@ mod tests {
                 .memory_attrs
                 .arg_mem_read_write
         );
+    }
+
+    #[test]
+    fn range_proven_shifts_and_divs_preserve_read_none_while_unsafe_reject() {
+        let interner = TypeInterner::new();
+        let u32_ty = interner.intern(ArType::Primitive(Primitive::U32));
+        let i32_ty = interner.intern(ArType::Primitive(Primitive::I32));
+        let span = Span::new(0, 0, 0);
+
+        let mut pool = AmirLiteralPool::default();
+        let c4 = AmirOperand::Constant(crate::amir::AmirConstant::Pool(pool.intern_int("4")));
+        let c31 = AmirOperand::Constant(crate::amir::AmirConstant::Pool(pool.intern_int("31")));
+        let c32 = AmirOperand::Constant(crate::amir::AmirConstant::Pool(pool.intern_int("32")));
+        let c2 = AmirOperand::Constant(crate::amir::AmirConstant::Pool(pool.intern_int("2")));
+        let cm1 = AmirOperand::Constant(crate::amir::AmirConstant::Pool(pool.intern_int("-1")));
+
+        let mut symbols = SymbolTable::new(0);
+        let root = symbols.global_scope();
+        let f_const_shift = symbols
+            .define(root, "const_shift", SymbolKind::Func, span)
+            .unwrap();
+        let f_mask_shift = symbols
+            .define(root, "mask_shift", SymbolKind::Func, span)
+            .unwrap();
+        let f_dyn_shift = symbols
+            .define(root, "dyn_shift", SymbolKind::Func, span)
+            .unwrap();
+        let f_oob_shift = symbols
+            .define(root, "oob_shift", SymbolKind::Func, span)
+            .unwrap();
+        let f_const_div = symbols
+            .define(root, "const_div", SymbolKind::Func, span)
+            .unwrap();
+        let f_signed_m1_div = symbols
+            .define(root, "signed_m1_div", SymbolKind::Func, span)
+            .unwrap();
+
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_fn = |sym, params, temps, ret_ty, stmts, r| AmirFunc {
+            symbol: sym,
+            return_type: ret_ty,
+            receiver: None,
+            params,
+            locals: Vec::new(),
+            temps,
+            cfg: compute_cfg_edges(&[AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r,
+                terminator: AmirTerminator::Return,
+            }]),
+            blocks: vec![AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r,
+                terminator: AmirTerminator::Return,
+            }],
+            block_params: Vec::new(),
+            stmts,
+        };
+
+        // 1. x << 4 on u32 -> read_none == true
+        let mut s1 = AmirStmtTable::new();
+        let mut r1 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r1,
+            s1.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(1),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::ShiftLeft,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: c4,
+                },
+            }),
+        );
+        let fn1 = mk_fn(
+            f_const_shift,
+            vec![TempId::from_usize(0)],
+            vec![mk_t(0, u32_ty), mk_t(1, u32_ty)],
+            u32_ty,
+            s1,
+            r1,
+        );
+
+        // 2. 1 << (idx & 31) on u32 -> read_none == true
+        let mut s2 = AmirStmtTable::new();
+        let mut r2 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(1),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::BitAnd,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: c31,
+                },
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(2),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::ShiftLeft,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: AmirOperand::Copy(TempId::from_usize(1)),
+                },
+            }),
+        );
+        let fn2 = mk_fn(
+            f_mask_shift,
+            vec![TempId::from_usize(0)],
+            vec![mk_t(0, u32_ty), mk_t(1, u32_ty), mk_t(2, u32_ty)],
+            u32_ty,
+            s2,
+            r2,
+        );
+
+        // 3. Dynamic unmasked shift (x << y) -> read_none == false
+        let mut s3 = AmirStmtTable::new();
+        let mut r3 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r3,
+            s3.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(2),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::ShiftLeft,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: AmirOperand::Copy(TempId::from_usize(1)),
+                },
+            }),
+        );
+        let fn3 = mk_fn(
+            f_dyn_shift,
+            vec![TempId::from_usize(0), TempId::from_usize(1)],
+            vec![mk_t(0, u32_ty), mk_t(1, u32_ty), mk_t(2, u32_ty)],
+            u32_ty,
+            s3,
+            r3,
+        );
+
+        // 4. Out-of-range shift (x << 32 on u32) -> read_none == false
+        let mut s4 = AmirStmtTable::new();
+        let mut r4 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r4,
+            s4.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(1),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::ShiftLeft,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: c32,
+                },
+            }),
+        );
+        let fn4 = mk_fn(
+            f_oob_shift,
+            vec![TempId::from_usize(0)],
+            vec![mk_t(0, u32_ty), mk_t(1, u32_ty)],
+            u32_ty,
+            s4,
+            r4,
+        );
+
+        // 5. Constant div (x / 2) -> read_none == true
+        let mut s5 = AmirStmtTable::new();
+        let mut r5 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r5,
+            s5.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(1),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Div,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: c2,
+                },
+            }),
+        );
+        let fn5 = mk_fn(
+            f_const_div,
+            vec![TempId::from_usize(0)],
+            vec![mk_t(0, i32_ty), mk_t(1, i32_ty)],
+            i32_ty,
+            s5,
+            r5,
+        );
+
+        // 6. Signed div by -1 (x / -1 on i32) -> read_none == false (INT_MIN / -1 overflows)
+        let mut s6 = AmirStmtTable::new();
+        let mut r6 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r6,
+            s6.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(1),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Div,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: cm1,
+                },
+            }),
+        );
+        let fn6 = mk_fn(
+            f_signed_m1_div,
+            vec![TempId::from_usize(0)],
+            vec![mk_t(0, i32_ty), mk_t(1, i32_ty)],
+            i32_ty,
+            s6,
+            r6,
+        );
+
+        let prog = AmirProgram {
+            funcs: vec![fn1, fn2, fn3, fn4, fn5, fn6],
+            literal_pool: pool,
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let meta = compute_program_alias_metadata(&prog, &symbols, &interner);
+        assert!(meta.for_func(f_const_shift).unwrap().memory_attrs.read_none);
+        assert!(meta.for_func(f_mask_shift).unwrap().memory_attrs.read_none);
+        assert!(!meta.for_func(f_dyn_shift).unwrap().memory_attrs.read_none);
+        assert!(!meta.for_func(f_oob_shift).unwrap().memory_attrs.read_none);
+        assert!(meta.for_func(f_const_div).unwrap().memory_attrs.read_none);
+        assert!(
+            !meta
+                .for_func(f_signed_m1_div)
+                .unwrap()
+                .memory_attrs
+                .read_none
+        );
+    }
+
+    #[test]
+    fn arg_mem_read_only_tracks_direct_ptr_and_ref_helpers_and_rejects_indirect() {
+        let interner = TypeInterner::new();
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let u32_ty = interner.intern(ArType::Primitive(Primitive::U32));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let ptr_u8_ty = interner.intern(ArType::Ptr(u8_ty));
+        let ref_u32_ty = interner.intern(ArType::Ref(u32_ty));
+        let ref_mut_u32_ty = interner.intern(ArType::RefMut(u32_ty));
+        let void_ty = interner.intern(ArType::Void);
+        let span = Span::new(0, 0, 0);
+
+        let mut pool = AmirLiteralPool::default();
+        let c4 = AmirOperand::Constant(crate::amir::AmirConstant::Pool(pool.intern_int("4")));
+
+        let mut symbols = SymbolTable::new(0);
+        let root = symbols.global_scope();
+        let box_sym = symbols
+            .define(root, "PtrBox", SymbolKind::Struct, span)
+            .unwrap();
+        let p_sym = symbols.define(root, "p", SymbolKind::Field, span).unwrap();
+        let box_ty = interner.intern(ArType::Named(box_sym, crate::hir::IndexRange::empty()));
+        let ref_box_ty = interner.intern(ArType::Ref(box_ty));
+
+        let f_ptr_reader = symbols
+            .define(root, "ptr_reader", SymbolKind::Func, span)
+            .unwrap();
+        let f_ref_reader = symbols
+            .define(root, "ref_reader", SymbolKind::Func, span)
+            .unwrap();
+        let f_caller_rw = symbols
+            .define(root, "caller_rw", SymbolKind::Func, span)
+            .unwrap();
+        let f_indirect_ptr = symbols
+            .define(root, "indirect_ptr", SymbolKind::Func, span)
+            .unwrap();
+
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_l = |id, ty| AmirLocal {
+            id: LocalId::from_usize(id),
+            ty,
+            is_memory: false,
+            symbol: None,
+            span,
+            use_span: None,
+        };
+        let mk_fn = |sym, params, locals, temps, ret_ty, stmts, r| AmirFunc {
+            symbol: sym,
+            return_type: ret_ty,
+            receiver: None,
+            params,
+            locals,
+            temps,
+            cfg: compute_cfg_edges(&[AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r,
+                terminator: AmirTerminator::Return,
+            }]),
+            blocks: vec![AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r,
+                terminator: AmirTerminator::Return,
+            }],
+            block_params: Vec::new(),
+            stmts,
+        };
+
+        // 1. Direct `ptr[u8]` with pointer arithmetic `(data + 4)[idx]` -> `arg_mem_read_only == true`.
+        let mut s1 = AmirStmtTable::new();
+        let mut r1 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r1,
+            s1.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(2),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: c4,
+                },
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r1,
+            s1.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(3),
+                rhs: AmirRvalue::IndexAccess {
+                    base: AmirOperand::Copy(TempId::from_usize(2)),
+                    index: AmirOperand::Copy(TempId::from_usize(1)),
+                    in_bounds: true,
+                },
+            }),
+        );
+        let fn_ptr_reader = mk_fn(
+            f_ptr_reader,
+            vec![TempId::from_usize(0), TempId::from_usize(1)],
+            vec![],
+            vec![
+                mk_t(0, ptr_u8_ty),
+                mk_t(1, usize_ty),
+                mk_t(2, ptr_u8_ty),
+                mk_t(3, u8_ty),
+            ],
+            u8_ty,
+            s1,
+            r1,
+        );
+
+        // 2. Direct `ref u32` read-only helper -> `read_only && arg_mem_read_only`.
+        let mut s2 = AmirStmtTable::new();
+        let mut r2 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::SmallVec::new(),
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(1),
+                rhs: AmirRvalue::Load(AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::smallvec![AmirProjection::Deref],
+                }),
+            }),
+        );
+        let fn_ref_reader = mk_fn(
+            f_ref_reader,
+            vec![TempId::from_usize(0)],
+            vec![mk_l(0, ref_u32_ty)],
+            vec![mk_t(0, ref_u32_ty), mk_t(1, u32_ty)],
+            u32_ty,
+            s2,
+            r2,
+        );
+
+        // 3. Caller writes `mut ref u32` and calls `arg_mem_read_only` helper -> `arg_mem_read_write == true`.
+        let mut s3 = AmirStmtTable::new();
+        let mut r3 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r3,
+            s3.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::SmallVec::new(),
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r3,
+            s3.push(AmirStmt::Call {
+                lhs: Some(TempId::from_usize(3)),
+                callee: AmirOperand::FunctionRef(f_ptr_reader),
+                args: smallvec::smallvec![
+                    AmirOperand::Copy(TempId::from_usize(1)),
+                    AmirOperand::Copy(TempId::from_usize(2)),
+                ],
+                return_borrow: None,
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r3,
+            s3.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::smallvec![AmirProjection::Deref],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(4)),
+            }),
+        );
+        let fn_caller_rw = mk_fn(
+            f_caller_rw,
+            vec![
+                TempId::from_usize(0),
+                TempId::from_usize(1),
+                TempId::from_usize(2),
+            ],
+            vec![mk_l(0, ref_mut_u32_ty)],
+            vec![
+                mk_t(0, ref_mut_u32_ty),
+                mk_t(1, ptr_u8_ty),
+                mk_t(2, usize_ty),
+                mk_t(3, u8_ty),
+                mk_t(4, u32_ty),
+            ],
+            void_ty,
+            s3,
+            r3,
+        );
+
+        // 4. Indirect `ptr[u8]` loaded from `(*box).p[idx]` -> `arg_mem_read_only == false`.
+        let mut s4 = AmirStmtTable::new();
+        let mut r4 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r4,
+            s4.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::SmallVec::new(),
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r4,
+            s4.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(2),
+                rhs: AmirRvalue::Load(AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::smallvec![
+                        AmirProjection::Deref,
+                        AmirProjection::Field(p_sym),
+                    ],
+                }),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r4,
+            s4.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(3),
+                rhs: AmirRvalue::IndexAccess {
+                    base: AmirOperand::Copy(TempId::from_usize(2)),
+                    index: AmirOperand::Copy(TempId::from_usize(1)),
+                    in_bounds: true,
+                },
+            }),
+        );
+        let fn_indirect = mk_fn(
+            f_indirect_ptr,
+            vec![TempId::from_usize(0), TempId::from_usize(1)],
+            vec![mk_l(0, ref_box_ty)],
+            vec![
+                mk_t(0, ref_box_ty),
+                mk_t(1, usize_ty),
+                mk_t(2, ptr_u8_ty),
+                mk_t(3, u8_ty),
+            ],
+            u8_ty,
+            s4,
+            r4,
+        );
+
+        let prog = AmirProgram {
+            funcs: vec![fn_caller_rw, fn_ptr_reader, fn_ref_reader, fn_indirect],
+            literal_pool: pool,
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let meta = compute_program_alias_metadata(&prog, &symbols, &interner);
+        let ptr_attrs = &meta.for_func(f_ptr_reader).unwrap().memory_attrs;
+        assert!(ptr_attrs.read_only);
+        assert!(ptr_attrs.arg_mem_read_only);
+        assert!(!ptr_attrs.arg_mem_read_write);
+
+        let ref_attrs = &meta.for_func(f_ref_reader).unwrap().memory_attrs;
+        assert!(ref_attrs.read_only);
+        assert!(ref_attrs.arg_mem_read_only);
+
+        let caller_attrs = &meta.for_func(f_caller_rw).unwrap().memory_attrs;
+        assert!(!caller_attrs.read_none);
+        assert!(!caller_attrs.read_only);
+        assert!(!caller_attrs.arg_mem_read_only);
+        assert!(caller_attrs.arg_mem_read_write);
+
+        let indirect_attrs = &meta.for_func(f_indirect_ptr).unwrap().memory_attrs;
+        assert!(!indirect_attrs.arg_mem_read_only);
+        assert!(!indirect_attrs.arg_mem_read_write);
     }
 }

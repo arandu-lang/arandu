@@ -248,7 +248,12 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
                                 ) {
                                     proven_places.push((stmt_id, proj_idx));
                                 }
-                                break;
+                                let Some(next) =
+                                    advance_projection_ty(cur_ty_id, proj, interner, types)
+                                else {
+                                    break;
+                                };
+                                cur_ty_id = next;
                             }
                             _ => {
                                 let Some(next) =
@@ -874,6 +879,7 @@ struct Values<'f> {
     func: &'f AmirFunc,
     interner: &'f TypeInterner,
     definition: Vec<Option<&'f AmirRvalue>>,
+    trivial_param: Vec<Option<TempId>>,
     single: Vec<bool>,
     local_def: Vec<Option<AmirOperand>>,
     local_single: Vec<bool>,
@@ -948,12 +954,53 @@ impl<'f> Values<'f> {
                 _ => {}
             }
         }
-        let single = count.iter().map(|&defs| defs == 1).collect();
+        let single: Vec<bool> = count.iter().map(|&defs| defs == 1).collect();
         let local_single = local_count.iter().map(|&defs| defs == 1).collect();
+        let mut trivial_param = vec![None; func.temps.len()];
+        for block in &func.blocks {
+            let params = func.block_params(block.params);
+            if params.is_empty() {
+                continue;
+            }
+            let Some(pred_id) = only_predecessor(func, block.id) else {
+                continue;
+            };
+            let Some(pred) = func.blocks.get(pred_id.as_usize()) else {
+                continue;
+            };
+            let incoming_args: &[AmirOperand] = match &pred.terminator {
+                AmirTerminator::Goto { target, args } if *target == block.id => args,
+                AmirTerminator::Branch {
+                    if_true,
+                    if_false,
+                    true_args,
+                    false_args,
+                    ..
+                } if if_true != if_false => {
+                    if *if_true == block.id {
+                        true_args
+                    } else if *if_false == block.id {
+                        false_args
+                    } else {
+                        continue;
+                    }
+                }
+                _ => continue,
+            };
+            for (idx, bp) in params.iter().enumerate() {
+                if single.get(bp.id.as_usize()).copied() == Some(true)
+                    && let Some(AmirOperand::Copy(src) | AmirOperand::Move(src)) =
+                        incoming_args.get(idx)
+                {
+                    trivial_param[bp.id.as_usize()] = Some(*src);
+                }
+            }
+        }
         Self {
             func,
             interner,
             definition,
+            trivial_param,
             single,
             local_def,
             local_single,
@@ -1009,7 +1056,59 @@ impl<'f> Values<'f> {
                         _ => return None,
                     }
                 }
+                None => {
+                    let Some(source) = self.trivial_param[current.as_usize()] else {
+                        return Some(current);
+                    };
+                    let cur_ty = self.func.temps[current.as_usize()].ty;
+                    let src_ty = self.func.temps[source.as_usize()].ty;
+                    if int_cast_preserves_order(src_ty, cur_ty, self.interner)
+                        || !is_integer(self.func, current, self.interner)
+                    {
+                        current = source;
+                    } else {
+                        return Some(current);
+                    }
+                }
                 _ => return Some(current),
+            }
+        }
+        None
+    }
+
+    fn resolve_rvalue(&self, temp: TempId) -> Option<&'f AmirRvalue> {
+        let mut current = temp;
+        for _ in 0..16 {
+            if !self
+                .single
+                .get(current.as_usize())
+                .copied()
+                .unwrap_or(false)
+            {
+                return None;
+            }
+            match self.definition[current.as_usize()] {
+                Some(AmirRvalue::Use(AmirOperand::Copy(src) | AmirOperand::Move(src)))
+                    if self.func.temps[current.as_usize()].ty
+                        == self.func.temps[src.as_usize()].ty =>
+                {
+                    current = *src;
+                }
+                Some(AmirRvalue::Load(place)) if place.projections.is_empty() => {
+                    if self.local_single.get(place.local.as_usize()).copied() != Some(true) {
+                        return None;
+                    }
+                    match self.local_def[place.local.as_usize()] {
+                        Some(AmirOperand::Copy(src) | AmirOperand::Move(src)) => {
+                            current = src;
+                        }
+                        _ => return None,
+                    }
+                }
+                Some(rvalue) => return Some(rvalue),
+                None => {
+                    current = self.trivial_param[current.as_usize()]?;
+                }
             }
         }
         None
@@ -1043,8 +1142,15 @@ fn const_nonneg_int(op: &AmirOperand, values: &Values<'_>, pool: &AmirLiteralPoo
                 }
                 if let Some(AmirRvalue::Use(inner)) = values.definition[t.as_usize()] {
                     cur = *inner;
+                } else if let Some(AmirRvalue::Load(place)) = values.definition[t.as_usize()]
+                    && place.projections.is_empty()
+                    && values.local_single.get(place.local.as_usize()).copied() == Some(true)
+                    && let Some(inner) = values.local_def[place.local.as_usize()]
+                {
+                    cur = inner;
                 } else {
-                    return None;
+                    let src = values.trivial_param.get(t.as_usize()).copied().flatten()?;
+                    cur = AmirOperand::Copy(src);
                 }
             }
             _ => return None,
@@ -1145,128 +1251,264 @@ fn guard_facts(
         else {
             continue;
         };
-        if if_true == if_false || !values.single[condition.as_usize()] {
+        if if_true == if_false {
             continue;
         }
-        let Some(AmirRvalue::Binary { op, left, right }) = values.definition[condition.as_usize()]
-        else {
-            continue;
-        };
-
-        let left_temp = match left {
-            AmirOperand::Copy(t) | AmirOperand::Move(t) if is_integer(func, *t, interner) => {
-                values.root(*t)
-            }
-            _ => None,
-        };
-        let right_temp = match right {
-            AmirOperand::Copy(t) | AmirOperand::Move(t) if is_integer(func, *t, interner) => {
-                values.root(*t)
-            }
-            _ => None,
-        };
-        let left_const = const_nonneg_int(left, values, pool);
-        let right_const = const_nonneg_int(right, values, pool);
-
-        let push_pair = |facts: &mut Vec<Vec<GuardFact>>, target: BlockId, fact: GuardFact| {
-            if only_predecessor(func, target) == Some(block.id) {
-                facts[target.as_usize()].push(fact);
-            }
-        };
-
-        if let (Some(l), Some(c)) = (left_temp, right_const) {
-            match op {
-                BinaryOp::Lt => {
-                    push_pair(&mut facts, *if_true, GuardFact::LtConst(l, c));
-                    push_pair(&mut facts, *if_false, GuardFact::GeConst(l, c));
-                }
-                BinaryOp::LtEqual => {
-                    if let Some(u) = c.checked_add(1) {
-                        push_pair(&mut facts, *if_true, GuardFact::LtConst(l, u));
-                        push_pair(&mut facts, *if_false, GuardFact::GeConst(l, u));
-                    }
-                }
-                BinaryOp::GtEqual => {
-                    push_pair(&mut facts, *if_true, GuardFact::GeConst(l, c));
-                    push_pair(&mut facts, *if_false, GuardFact::LtConst(l, c));
-                }
-                BinaryOp::Gt => {
-                    if let Some(u) = c.checked_add(1) {
-                        push_pair(&mut facts, *if_true, GuardFact::GeConst(l, u));
-                        push_pair(&mut facts, *if_false, GuardFact::LtConst(l, u));
-                    }
-                }
-                BinaryOp::NotEqual if c == 0 && is_unsigned(func, l, interner) => {
-                    push_pair(&mut facts, *if_true, GuardFact::GeConst(l, 1));
-                }
-                BinaryOp::Equal if c == 0 && is_unsigned(func, l, interner) => {
-                    push_pair(&mut facts, *if_false, GuardFact::GeConst(l, 1));
-                }
-                _ => {}
-            }
-            continue;
-        } else if let (Some(c), Some(r)) = (left_const, right_temp) {
-            match op {
-                BinaryOp::Gt => {
-                    push_pair(&mut facts, *if_true, GuardFact::LtConst(r, c));
-                    push_pair(&mut facts, *if_false, GuardFact::GeConst(r, c));
-                }
-                BinaryOp::GtEqual => {
-                    if let Some(u) = c.checked_add(1) {
-                        push_pair(&mut facts, *if_true, GuardFact::LtConst(r, u));
-                        push_pair(&mut facts, *if_false, GuardFact::GeConst(r, u));
-                    }
-                }
-                BinaryOp::LtEqual => {
-                    push_pair(&mut facts, *if_true, GuardFact::GeConst(r, c));
-                    push_pair(&mut facts, *if_false, GuardFact::LtConst(r, c));
-                }
-                BinaryOp::Lt => {
-                    if let Some(u) = c.checked_add(1) {
-                        push_pair(&mut facts, *if_true, GuardFact::GeConst(r, u));
-                        push_pair(&mut facts, *if_false, GuardFact::LtConst(r, u));
-                    }
-                }
-                BinaryOp::NotEqual if c == 0 && is_unsigned(func, r, interner) => {
-                    push_pair(&mut facts, *if_true, GuardFact::GeConst(r, 1));
-                }
-                BinaryOp::Equal if c == 0 && is_unsigned(func, r, interner) => {
-                    push_pair(&mut facts, *if_false, GuardFact::GeConst(r, 1));
-                }
-                _ => {}
-            }
-            continue;
+        if only_predecessor(func, *if_true) == Some(block.id) {
+            let mut true_facts = Vec::new();
+            collect_branch_facts(
+                *condition,
+                true,
+                0,
+                func,
+                values,
+                pool,
+                interner,
+                &mut true_facts,
+            );
+            facts[if_true.as_usize()].extend(true_facts);
         }
-
-        if let (Some(l), Some(r)) = (left_temp, right_temp) {
-            match op {
-                BinaryOp::Lt => {
-                    push_pair(&mut facts, *if_true, GuardFact::Lt(l, r));
-                    push_pair(&mut facts, *if_false, GuardFact::Le(r, l));
-                }
-                BinaryOp::Gt => {
-                    push_pair(&mut facts, *if_true, GuardFact::Lt(r, l));
-                    push_pair(&mut facts, *if_false, GuardFact::Le(l, r));
-                }
-                BinaryOp::LtEqual => {
-                    push_pair(&mut facts, *if_true, GuardFact::Le(l, r));
-                    push_pair(&mut facts, *if_false, GuardFact::Lt(r, l));
-                }
-                BinaryOp::GtEqual => {
-                    push_pair(&mut facts, *if_true, GuardFact::Le(r, l));
-                    push_pair(&mut facts, *if_false, GuardFact::Lt(l, r));
-                }
-                BinaryOp::Equal => {
-                    push_pair(&mut facts, *if_true, GuardFact::Eq(l, r));
-                }
-                BinaryOp::NotEqual => {
-                    push_pair(&mut facts, *if_false, GuardFact::Eq(l, r));
-                }
-                _ => {}
-            }
+        if only_predecessor(func, *if_false) == Some(block.id) {
+            let mut false_facts = Vec::new();
+            collect_branch_facts(
+                *condition,
+                false,
+                0,
+                func,
+                values,
+                pool,
+                interner,
+                &mut false_facts,
+            );
+            facts[if_false.as_usize()].extend(false_facts);
         }
     }
     facts
+}
+
+fn const_bool(op: &AmirOperand, values: &Values<'_>) -> Option<bool> {
+    let mut cur = *op;
+    for _ in 0..8 {
+        match cur {
+            AmirOperand::Constant(AmirConstant::Bool(b)) => return Some(b),
+            AmirOperand::Copy(t) | AmirOperand::Move(t) => {
+                if values.single.get(t.as_usize()).copied() != Some(true) {
+                    return None;
+                }
+                match values.definition[t.as_usize()] {
+                    Some(AmirRvalue::Use(inner)) => cur = *inner,
+                    Some(AmirRvalue::Load(place))
+                        if place.projections.is_empty()
+                            && values.local_single.get(place.local.as_usize()).copied()
+                                == Some(true) =>
+                    {
+                        cur = values.local_def[place.local.as_usize()]?;
+                    }
+                    None => {
+                        cur = AmirOperand::Copy(values.trivial_param[t.as_usize()]?);
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_branch_facts(
+    cond: TempId,
+    holds_true: bool,
+    depth: usize,
+    func: &AmirFunc,
+    values: &Values<'_>,
+    pool: &AmirLiteralPool,
+    interner: &TypeInterner,
+    out: &mut Vec<GuardFact>,
+) {
+    if depth >= 6 {
+        return;
+    }
+    let Some(rvalue) = values.resolve_rvalue(cond) else {
+        return;
+    };
+    let operand_temp = |op: &AmirOperand| match op {
+        AmirOperand::Copy(t) | AmirOperand::Move(t) => Some(*t),
+        _ => None,
+    };
+    match rvalue {
+        AmirRvalue::Unary {
+            op: crate::ops::UnaryOp::Not,
+            operand,
+        } => {
+            if let Some(inner) = operand_temp(operand) {
+                collect_branch_facts(
+                    inner,
+                    !holds_true,
+                    depth + 1,
+                    func,
+                    values,
+                    pool,
+                    interner,
+                    out,
+                );
+            }
+        }
+        AmirRvalue::Select {
+            condition,
+            if_true,
+            if_false,
+        } => {
+            let t_const = const_bool(if_true, values);
+            let f_const = const_bool(if_false, values);
+            if t_const == Some(true) && !holds_true {
+                // `(c ? true : f) == false`  <=>  `c == false && f == false`
+                if let Some(c) = operand_temp(condition) {
+                    collect_branch_facts(c, false, depth + 1, func, values, pool, interner, out);
+                }
+                if let Some(f) = operand_temp(if_false) {
+                    collect_branch_facts(f, false, depth + 1, func, values, pool, interner, out);
+                }
+            } else if f_const == Some(false) && holds_true {
+                // `(c ? t : false) == true`  <=>  `c == true && t == true`
+                if let Some(c) = operand_temp(condition) {
+                    collect_branch_facts(c, true, depth + 1, func, values, pool, interner, out);
+                }
+                if let Some(t) = operand_temp(if_true) {
+                    collect_branch_facts(t, true, depth + 1, func, values, pool, interner, out);
+                }
+            } else if f_const == Some(true) && !holds_true {
+                // `(c ? t : true) == false`  <=>  `c == true && t == false`
+                if let Some(c) = operand_temp(condition) {
+                    collect_branch_facts(c, true, depth + 1, func, values, pool, interner, out);
+                }
+                if let Some(t) = operand_temp(if_true) {
+                    collect_branch_facts(t, false, depth + 1, func, values, pool, interner, out);
+                }
+            } else if t_const == Some(false) && holds_true {
+                // `(c ? false : f) == true`  <=>  `c == false && f == true`
+                if let Some(c) = operand_temp(condition) {
+                    collect_branch_facts(c, false, depth + 1, func, values, pool, interner, out);
+                }
+                if let Some(f) = operand_temp(if_false) {
+                    collect_branch_facts(f, true, depth + 1, func, values, pool, interner, out);
+                }
+            }
+        }
+        AmirRvalue::Binary {
+            op: BinaryOp::And,
+            left,
+            right,
+        } if holds_true => {
+            if let Some(l) = operand_temp(left) {
+                collect_branch_facts(l, true, depth + 1, func, values, pool, interner, out);
+            }
+            if let Some(r) = operand_temp(right) {
+                collect_branch_facts(r, true, depth + 1, func, values, pool, interner, out);
+            }
+        }
+        AmirRvalue::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } if !holds_true => {
+            if let Some(l) = operand_temp(left) {
+                collect_branch_facts(l, false, depth + 1, func, values, pool, interner, out);
+            }
+            if let Some(r) = operand_temp(right) {
+                collect_branch_facts(r, false, depth + 1, func, values, pool, interner, out);
+            }
+        }
+        AmirRvalue::Binary { op, left, right } => {
+            let left_temp = match left {
+                AmirOperand::Copy(t) | AmirOperand::Move(t) if is_integer(func, *t, interner) => {
+                    values.root(*t)
+                }
+                _ => None,
+            };
+            let right_temp = match right {
+                AmirOperand::Copy(t) | AmirOperand::Move(t) if is_integer(func, *t, interner) => {
+                    values.root(*t)
+                }
+                _ => None,
+            };
+            let left_const = const_nonneg_int(left, values, pool);
+            let right_const = const_nonneg_int(right, values, pool);
+
+            if let (Some(l), Some(c)) = (left_temp, right_const) {
+                match (op, holds_true) {
+                    (BinaryOp::Lt, true) | (BinaryOp::GtEqual, false) => {
+                        out.push(GuardFact::LtConst(l, c));
+                    }
+                    (BinaryOp::Lt, false) | (BinaryOp::GtEqual, true) => {
+                        out.push(GuardFact::GeConst(l, c));
+                    }
+                    (BinaryOp::LtEqual, true) | (BinaryOp::Gt, false) => {
+                        if let Some(u) = c.checked_add(1) {
+                            out.push(GuardFact::LtConst(l, u));
+                        }
+                    }
+                    (BinaryOp::LtEqual, false) | (BinaryOp::Gt, true) => {
+                        if let Some(u) = c.checked_add(1) {
+                            out.push(GuardFact::GeConst(l, u));
+                        }
+                    }
+                    (BinaryOp::NotEqual, true) | (BinaryOp::Equal, false)
+                        if c == 0 && is_unsigned(func, l, interner) =>
+                    {
+                        out.push(GuardFact::GeConst(l, 1));
+                    }
+                    _ => {}
+                }
+            } else if let (Some(c), Some(r)) = (left_const, right_temp) {
+                match (op, holds_true) {
+                    (BinaryOp::Gt, true) | (BinaryOp::LtEqual, false) => {
+                        out.push(GuardFact::LtConst(r, c));
+                    }
+                    (BinaryOp::Gt, false) | (BinaryOp::LtEqual, true) => {
+                        out.push(GuardFact::GeConst(r, c));
+                    }
+                    (BinaryOp::GtEqual, true) | (BinaryOp::Lt, false) => {
+                        if let Some(u) = c.checked_add(1) {
+                            out.push(GuardFact::LtConst(r, u));
+                        }
+                    }
+                    (BinaryOp::GtEqual, false) | (BinaryOp::Lt, true) => {
+                        if let Some(u) = c.checked_add(1) {
+                            out.push(GuardFact::GeConst(r, u));
+                        }
+                    }
+                    (BinaryOp::NotEqual, true) | (BinaryOp::Equal, false)
+                        if c == 0 && is_unsigned(func, r, interner) =>
+                    {
+                        out.push(GuardFact::GeConst(r, 1));
+                    }
+                    _ => {}
+                }
+            } else if let (Some(l), Some(r)) = (left_temp, right_temp) {
+                match (op, holds_true) {
+                    (BinaryOp::Lt, true) | (BinaryOp::GtEqual, false) => {
+                        out.push(GuardFact::Lt(l, r));
+                    }
+                    (BinaryOp::Lt, false) | (BinaryOp::GtEqual, true) => {
+                        out.push(GuardFact::Le(r, l));
+                    }
+                    (BinaryOp::Gt, true) | (BinaryOp::LtEqual, false) => {
+                        out.push(GuardFact::Lt(r, l));
+                    }
+                    (BinaryOp::Gt, false) | (BinaryOp::LtEqual, true) => {
+                        out.push(GuardFact::Le(l, r));
+                    }
+                    (BinaryOp::Equal, true) | (BinaryOp::NotEqual, false) => {
+                        out.push(GuardFact::Eq(l, r));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn only_predecessor(func: &AmirFunc, block: BlockId) -> Option<BlockId> {
@@ -2749,6 +2991,352 @@ mod tests {
             AmirStmt::Assign {
                 rhs: AmirRvalue::IndexAccess {
                     in_bounds: false,
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn compound_select_or_and_trivial_block_param_discharge_and_reject_unsafe_or() {
+        let interner = TypeInterner::new();
+        let u64_ty = interner.intern(ArType::Primitive(Primitive::U64));
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let arr8_ty = interner.intern(ArType::Array(8, u8_ty));
+        let slice_ty = interner.intern(ArType::Slice(u8_ty));
+
+        let mut pool = AmirLiteralPool::default();
+        let c8 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("8")));
+
+        // Part 1: `(count > 8) || (active >= count)` lowered via `Select(a, true, b)`
+        // + 1-pred `BlockParam` (`bb1` passes `t4` to `t5`). On `if_false`, `count <= 8` holds!
+        // Under `p < count` (`bb3`), `arr8[p]` MUST discharge!
+        // On `if_true` (`bb4`), `(a || b) == true` MUST NOT discharge `arr8[p]`!
+        let mut stmts = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        // t4 = count > 8, t5 = trivial_param(t4), t6 = active >= count, t7 = Select(t5, true, t6)
+        crate::amir::program::extend_block_range(
+            &mut r0,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(4),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Gt,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: c8,
+                },
+            }),
+        );
+        let mut r1 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r1,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(6),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::GtEqual,
+                    left: AmirOperand::Copy(TempId::from_usize(1)),
+                    right: AmirOperand::Copy(TempId::from_usize(0)),
+                },
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r1,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(7),
+                rhs: AmirRvalue::Select {
+                    condition: AmirOperand::Copy(TempId::from_usize(5)),
+                    if_true: AmirOperand::Constant(AmirConstant::Bool(true)),
+                    if_false: AmirOperand::Copy(TempId::from_usize(6)),
+                },
+            }),
+        );
+        let mut r2 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(8),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Lt,
+                    left: AmirOperand::Copy(TempId::from_usize(2)),
+                    right: AmirOperand::Copy(TempId::from_usize(0)),
+                },
+            }),
+        );
+        let mut r3 = DenseRange::empty();
+        let s_safe = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(9),
+            rhs: AmirRvalue::IndexAccess {
+                base: AmirOperand::Copy(TempId::from_usize(3)),
+                index: AmirOperand::Copy(TempId::from_usize(2)),
+                in_bounds: false,
+            },
+        });
+        crate::amir::program::extend_block_range(&mut r3, s_safe);
+
+        let mut r4 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r4,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(10),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Lt,
+                    left: AmirOperand::Copy(TempId::from_usize(2)),
+                    right: AmirOperand::Copy(TempId::from_usize(0)),
+                },
+            }),
+        );
+        let mut r5 = DenseRange::empty();
+        let s_unsafe = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(11),
+            rhs: AmirRvalue::IndexAccess {
+                base: AmirOperand::Copy(TempId::from_usize(3)),
+                index: AmirOperand::Copy(TempId::from_usize(2)),
+                in_bounds: false,
+            },
+        });
+        crate::amir::program::extend_block_range(&mut r5, s_unsafe);
+
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: r0,
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![AmirOperand::Copy(TempId::from_usize(4))],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::new(0, 1),
+                statements: r1,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(7)),
+                    if_true: BlockId::from_usize(4),
+                    if_false: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: r2,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(8)),
+                    if_true: BlockId::from_usize(3),
+                    if_false: BlockId::from_usize(6),
+                    true_args: Vec::new(),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange::empty(),
+                statements: r3,
+                terminator: AmirTerminator::Return,
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(4),
+                params: DenseRange::empty(),
+                statements: r4,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(10)),
+                    if_true: BlockId::from_usize(5),
+                    if_false: BlockId::from_usize(6),
+                    true_args: Vec::new(),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(5),
+                params: DenseRange::empty(),
+                statements: r5,
+                terminator: AmirTerminator::Return,
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(6),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let mut func = AmirFunc {
+            symbol: SymbolId::new(0, 88),
+            return_type: u8_ty,
+            receiver: None,
+            params: vec![
+                TempId::from_usize(0),
+                TempId::from_usize(1),
+                TempId::from_usize(2),
+                TempId::from_usize(3),
+            ],
+            locals: Vec::new(),
+            temps: vec![
+                mk_temp(0, u64_ty),
+                mk_temp(1, u64_ty),
+                mk_temp(2, u64_ty),
+                mk_temp(3, arr8_ty),
+                mk_temp(4, bool_ty),
+                mk_temp(5, bool_ty),
+                mk_temp(6, bool_ty),
+                mk_temp(7, bool_ty),
+                mk_temp(8, bool_ty),
+                mk_temp(9, u8_ty),
+                mk_temp(10, bool_ty),
+                mk_temp(11, u8_ty),
+            ],
+            cfg: compute_cfg_edges(&blocks),
+            blocks,
+            block_params: vec![crate::amir::BlockParam {
+                id: TempId::from_usize(5),
+                local: LocalId::from_usize(0),
+                ty: bool_ty,
+                from: None,
+                moved: false,
+            }],
+            stmts,
+        };
+        let mut am = crate::pass_manager::AnalysisManager::new();
+        assert_eq!(
+            eliminate_bounds_checks_with_analyses_and_types(
+                &mut func, &interner, &pool, None, &mut am
+            ),
+            1
+        );
+        assert!(matches!(
+            func.stmt(s_safe),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess {
+                    in_bounds: true,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            func.stmt(s_unsafe),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess {
+                    in_bounds: false,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // Part 2: `Select(i < len, len > 0, false)` on `if_true` discharges `slice[i]`.
+        let mut s2 = AmirStmtTable::new();
+        let mut b2_r0 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut b2_r0,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(2),
+                rhs: AmirRvalue::Len(AmirOperand::Copy(TempId::from_usize(0))),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut b2_r0,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(3),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Lt,
+                    left: AmirOperand::Copy(TempId::from_usize(1)),
+                    right: AmirOperand::Copy(TempId::from_usize(2)),
+                },
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut b2_r0,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(4),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Gt,
+                    left: AmirOperand::Copy(TempId::from_usize(2)),
+                    right: AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("0"))),
+                },
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut b2_r0,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(5),
+                rhs: AmirRvalue::Select {
+                    condition: AmirOperand::Copy(TempId::from_usize(3)),
+                    if_true: AmirOperand::Copy(TempId::from_usize(4)),
+                    if_false: AmirOperand::Constant(AmirConstant::Bool(false)),
+                },
+            }),
+        );
+        let mut b2_r1 = DenseRange::empty();
+        let s_and_slice = s2.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(6),
+            rhs: AmirRvalue::IndexAccess {
+                base: AmirOperand::Copy(TempId::from_usize(0)),
+                index: AmirOperand::Copy(TempId::from_usize(1)),
+                in_bounds: false,
+            },
+        });
+        crate::amir::program::extend_block_range(&mut b2_r1, s_and_slice);
+        let blocks2 = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: b2_r0,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(5)),
+                    if_true: BlockId::from_usize(1),
+                    if_false: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: b2_r1,
+                terminator: AmirTerminator::Return,
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let mut func2 = AmirFunc {
+            symbol: SymbolId::new(0, 89),
+            return_type: u8_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(0), TempId::from_usize(1)],
+            locals: Vec::new(),
+            temps: vec![
+                mk_temp(0, slice_ty),
+                mk_temp(1, u64_ty),
+                mk_temp(2, u64_ty),
+                mk_temp(3, bool_ty),
+                mk_temp(4, bool_ty),
+                mk_temp(5, bool_ty),
+                mk_temp(6, u8_ty),
+            ],
+            cfg: compute_cfg_edges(&blocks2),
+            blocks: blocks2,
+            block_params: Vec::new(),
+            stmts: s2,
+        };
+        let mut am2 = crate::pass_manager::AnalysisManager::new();
+        assert_eq!(
+            eliminate_bounds_checks_with_analyses_and_types(
+                &mut func2, &interner, &pool, None, &mut am2
+            ),
+            1
+        );
+        assert!(matches!(
+            func2.stmt(s_and_slice),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess {
+                    in_bounds: true,
                     ..
                 },
                 ..

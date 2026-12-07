@@ -176,6 +176,8 @@ pub enum IntrinsicKind {
     SizeOf,
     /// Alignment of type in bytes (`alignOf` / `align_of`).
     AlignOf,
+    /// Whether type `T` requires drop elaboration (`needsDrop` / `needs_drop`).
+    NeedsDrop,
     /// Compile-time description of a type (`info`, `std.core.types`).
     TypeInfo,
     /// Abort execution (`abort`).
@@ -333,6 +335,7 @@ impl IntrinsicKind {
                 | Self::PtrOffset
                 | Self::SizeOf
                 | Self::AlignOf
+                | Self::NeedsDrop
                 | Self::TypeInfo
                 | Self::SliceLen
                 | Self::SliceData
@@ -363,6 +366,7 @@ impl IntrinsicKind {
             Self::SliceLen
                 | Self::SizeOf
                 | Self::AlignOf
+                | Self::NeedsDrop
                 | Self::TypeInfo
                 | Self::StrBytes
                 | Self::CountOnes
@@ -502,6 +506,7 @@ impl IntrinsicKind {
             "ptrOffset" | "ptr_offset" => Some(Self::PtrOffset),
             "sizeOf" | "size_of" => Some(Self::SizeOf),
             "alignOf" | "align_of" => Some(Self::AlignOf),
+            "needsDrop" | "needs_drop" => Some(Self::NeedsDrop),
             "info" => Some(Self::TypeInfo),
             "abort" | "abort_generational_mismatch" | "abortGenerationalMismatch" => {
                 Some(Self::Abort)

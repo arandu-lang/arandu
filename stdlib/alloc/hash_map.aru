@@ -281,12 +281,14 @@ func clear<K: hash.Hash, V>(self: mut ref HashMap<K, V>): void {
     }
     let mut i: usize = 0 as usize
     unsafe {
-        while i < cap {
-            let tag = mem.ptrRead<u8>(mem.ptrOffset<u8>(self.ctrl, i as isize))
-            if isOccupied(tag) {
-                mem.dropInPlace<Slot<K, V>>(mem.ptrOffset<Slot<K, V>>(self.slots, i as isize))
+        if mem.needsDrop<K>() || mem.needsDrop<V>() {
+            while i < cap {
+                let tag = mem.ptrRead<u8>(mem.ptrOffset<u8>(self.ctrl, i as isize))
+                if isOccupied(tag) {
+                    mem.dropInPlace<Slot<K, V>>(mem.ptrOffset<Slot<K, V>>(self.slots, i as isize))
+                }
+                i = i + (1 as usize)
             }
-            i = i + (1 as usize)
         }
         mem.writeBytes<u8>(self.ctrl, CTRL_EMPTY, cap + GROUP_WIDTH)
     }

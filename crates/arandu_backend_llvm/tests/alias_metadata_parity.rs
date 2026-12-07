@@ -124,11 +124,16 @@ func add_into(dst: mut ref int, src: int): int {
     return *dst
 }
 
+func read_ref(src: ref int): int {
+    return *src
+}
+
 func main(): int {
     let mut v: int = 10
     let a = pure_add(5, 7)
     let b = bump(a, 8)
-    return add_into(mut ref v, b)
+    let r = add_into(mut ref v, b)
+    return r + (read_ref(ref v) - v)
 }
 "#;
     let (amir, tc) = compile_src(src);
@@ -139,6 +144,10 @@ func main(): int {
         let mut f_meta = FuncAliasMetadata::default();
         if name == "pure_add" {
             f_meta.memory_attrs.read_none = true;
+        }
+        if name == "read_ref" {
+            f_meta.memory_attrs.read_only = true;
+            f_meta.memory_attrs.arg_mem_read_only = true;
         }
         if name == "add_into" {
             f_meta.memory_attrs.arg_mem_read_write = true;
@@ -197,6 +206,10 @@ func main(): int {
     assert!(
         ir.contains("memory(none) nounwind"),
         "missing memory(none):\n{ir}"
+    );
+    assert!(
+        ir.contains("memory(argmem: read) nounwind"),
+        "missing memory(argmem: read):\n{ir}"
     );
     assert!(
         ir.contains("memory(argmem: readwrite) nounwind"),

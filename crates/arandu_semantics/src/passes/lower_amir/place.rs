@@ -140,7 +140,7 @@ impl LowerCtx<'_> {
                     let index = self.lower_expr(*index, None, symbols)?;
                     place.projections.push(AmirProjection::Index {
                         index,
-                        in_bounds: false,
+                        in_bounds: true,
                     });
                     self.mark_local_materialized(place.local);
                     return Ok(place);
@@ -568,13 +568,14 @@ impl LowerCtx<'_> {
             self.emit_assign_temp(dest, AmirRvalue::Load(place));
             return Ok(AmirOperand::Copy(dest));
         }
+        let is_ptr = matches!(base_ty, ArType::Ptr(_));
         let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
         self.emit_assign_temp(
             dest,
             AmirRvalue::IndexAccess {
                 base: base_op,
                 index: idx_op,
-                in_bounds: false,
+                in_bounds: is_ptr,
             },
         );
         Ok(AmirOperand::Copy(dest))

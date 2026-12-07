@@ -46,6 +46,12 @@ extern "arandu-intrinsic" {
     /// ```
     func alignOf<T>() : usize
 
+    /// Returns `true` if values of type `T` require destructor execution on drop.
+    ///
+    /// Folded to a compile-time constant during AMIR lowering so trivial types
+    /// incur zero runtime overhead in container cleanup loops.
+    func needsDrop<T>() : bool
+
     /// Computes a pointer offset by `offset` elements of type `T` from `base`.
     ///
     /// # Safety

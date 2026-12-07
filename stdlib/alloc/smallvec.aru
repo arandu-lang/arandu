@@ -314,16 +314,18 @@ public func SmallVec4.clear<T>(self: mut ref SmallVec4<T>): void {
     if count == (0 as usize) {
         return
     }
-    unsafe {
-        let mut base = self.data
-        if base == (nil as ptr[T]) {
-            base = intrinsics.addressOf<InlineSlot<T>>(mut ref self.inline_buf[0]) as ptr[T]
-        }
-        let mut i: usize = 0 as usize
-        while i < count {
-            let p = mem.ptrOffset<T>(base, i as isize)
-            mem.dropInPlace<T>(p)
-            i = i + (1 as usize)
+    if mem.needsDrop<T>() {
+        unsafe {
+            let mut base = self.data
+            if base == (nil as ptr[T]) {
+                base = intrinsics.addressOf<InlineSlot<T>>(mut ref self.inline_buf[0]) as ptr[T]
+            }
+            let mut i: usize = 0 as usize
+            while i < count {
+                let p = mem.ptrOffset<T>(base, i as isize)
+                mem.dropInPlace<T>(p)
+                i = i + (1 as usize)
+            }
         }
     }
     self.len = 0 as usize

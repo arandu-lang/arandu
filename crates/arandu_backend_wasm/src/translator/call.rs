@@ -906,7 +906,10 @@ impl<'a> FuncTranslator<'a> {
                 true
             }
             // Built as a value when AMIR is lowered; no call remains.
-            IntrinsicKind::DropInPlace | IntrinsicKind::Forget | IntrinsicKind::TypeInfo => false,
+            IntrinsicKind::NeedsDrop
+            | IntrinsicKind::DropInPlace
+            | IntrinsicKind::Forget
+            | IntrinsicKind::TypeInfo => false,
         }
     }
 

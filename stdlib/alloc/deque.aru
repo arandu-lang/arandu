@@ -367,14 +367,16 @@ public func VecDeque.clear<T>(self: mut ref VecDeque<T>): void {
         self.head = 0 as usize
         return
     }
-    unsafe {
-        let mask = self.capacity - (1 as usize)
-        let mut i = 0 as usize
-        while i < self.len {
-            let phys = (self.head + i) & mask
-            let p = mem.ptrOffset<T>(self.data, phys as isize)
-            mem.dropInPlace<T>(p)
-            i = i + (1 as usize)
+    if mem.needsDrop<T>() {
+        unsafe {
+            let mask = self.capacity - (1 as usize)
+            let mut i = 0 as usize
+            while i < self.len {
+                let phys = (self.head + i) & mask
+                let p = mem.ptrOffset<T>(self.data, phys as isize)
+                mem.dropInPlace<T>(p)
+                i = i + (1 as usize)
+            }
         }
     }
     self.head = 0 as usize

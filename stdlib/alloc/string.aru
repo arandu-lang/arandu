@@ -589,9 +589,9 @@ public func String.pushStr(self: mut ref String, value: str): Result<void, alloc
         return nil
     }
     if valLen > self.capacity - self.len {
-        match pushStrGrow(self, valLen) {
-            Ok(_) => {}
-            Err(err) => { return Result.Err(err) }
+        let grow = pushStrGrow(self, valLen)
+        if !grow.isOk() {
+            return grow
         }
     }
     unsafe {

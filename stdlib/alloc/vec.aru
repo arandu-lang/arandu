@@ -369,13 +369,15 @@ func Vec.asSliceImpl<T>(v: ref Vec<T>): []T {
 }
 
 func Vec.clearImpl<T>(v: mut ref Vec<T>): void {
-    let mut i: usize = 0
-    while i < v.len {
-        unsafe {
-            let elemPtr = mem.ptrOffset<T>(v.data, i as isize)
-            mem.dropInPlace<T>(elemPtr)
+    if mem.needsDrop<T>() {
+        let mut i: usize = 0
+        while i < v.len {
+            unsafe {
+                let elemPtr = mem.ptrOffset<T>(v.data, i as isize)
+                mem.dropInPlace<T>(elemPtr)
+            }
+            i = i + 1
         }
-        i = i + 1
     }
     v.len = 0
 }
@@ -683,7 +685,7 @@ public func Vec.find<T>(self: ref Vec<T>, f: (ref T) -> bool): Option<ref T> {
 /// this `Vec` value automatically at scope exit.
 @Destructor
 func Vec.destroy<T>(self: own Vec<T>): void {
-    if self.len > 0 {
+    if mem.needsDrop<T>() && self.len > 0 {
         Vec.clearImpl<T>(self)
     }
     if self.capacity > 0 {

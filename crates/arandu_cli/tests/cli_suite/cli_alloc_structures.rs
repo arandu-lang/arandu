@@ -474,3 +474,99 @@ func main(): int {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn needs_drop_intrinsic_and_trivially_droppable_container_guards_runtime() {
+    let source = r#"
+import std.core.mem as mem
+import std.core.hash as hash
+import std.alloc.vec as vec
+import std.alloc.deque as deque
+import std.alloc.smallvec as smallvec
+import std.alloc.hash_map as hash_map
+import std.alloc.string as strings
+
+struct MapKey {
+    id: int,
+}
+
+public func MapKey.eq(self: ref MapKey, other: ref MapKey): bool {
+    return self.id == other.id
+}
+
+public func MapKey.hash<H: hash.Hasher>(self: ref MapKey, state: mut ref H): void {
+    state.writeInt(self.id)
+}
+
+func main(): int {
+    if mem.needsDrop<int>() || mem.needsDrop<u8>() {
+        return 1
+    }
+    if !mem.needsDrop<strings.String>() || !mem.needsDrop<vec.Vec<int>>() {
+        return 2
+    }
+
+    let mut vi = vec.Vec<int>.new()
+    vi.push(10)
+    vi.push(20)
+    vi.clear()
+    if !vi.isEmpty() {
+        return 3
+    }
+
+    let mut vs = vec.Vec<strings.String>.new()
+    let mut s1 = strings.String.new()
+    s1.pushStr("alpha")
+    let mut s2 = strings.String.new()
+    s2.pushStr("beta")
+    vs.push(s1)
+    vs.push(s2)
+    if vs.len() != (2 as usize) {
+        return 4
+    }
+    vs.clear()
+    if !vs.isEmpty() {
+        return 5
+    }
+    let mut s3 = strings.String.new()
+    s3.pushStr("gamma")
+    vs.push(s3)
+
+    let mut dq = deque.VecDeque<int>.new()
+    dq.pushBack(1)
+    dq.pushFront(2)
+    dq.clear()
+    if !dq.isEmpty() {
+        return 6
+    }
+
+    let mut sv = smallvec.SmallVec4<int>.new()
+    sv.push(1)
+    sv.push(2)
+    sv.clear()
+    if !sv.isEmpty() {
+        return 7
+    }
+
+    let mut map = hash_map.HashMap<MapKey, int>.new()
+    map.put(MapKey { id: 1 }, 42)
+    map.put(MapKey { id: 2 }, 99)
+    map.clear()
+    if !map.isEmpty() {
+        return 8
+    }
+    return 0
+}
+"#;
+    let root = common::temp_dir("arandu-needs-drop-rt").expect("temporary directory");
+    let path = root.join("main.aru");
+    fs::write(&path, source).expect("write source");
+    let run = run_with_deadline(common::cli_command().args(["run", &path.to_string_lossy()]));
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "needsDrop runtime test failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = fs::remove_dir_all(root);
+}

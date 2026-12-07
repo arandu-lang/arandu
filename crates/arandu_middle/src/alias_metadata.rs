@@ -34,6 +34,9 @@ pub struct FuncMemoryAttrs {
     pub read_none: bool,
     /// Function may read caller-visible/global memory but never writes it and cannot trap/diverge.
     pub read_only: bool,
+    /// Function reads only memory directly pointed to by pointer/reference parameters
+    /// (plus local stack allocas), never writes caller/global memory, and cannot trap/diverge.
+    pub arg_mem_read_only: bool,
     /// Function may read/write only memory directly pointed to by pointer/reference parameters
     /// (plus local stack allocas) and never calls unknown functions or touches globals/heap.
     pub arg_mem_read_write: bool,

@@ -285,6 +285,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let mem_attr = if let Some(meta) = func_meta {
             if meta.memory_attrs.read_none {
                 "memory(none) "
+            } else if meta.memory_attrs.arg_mem_read_only {
+                "memory(argmem: read) "
             } else if meta.memory_attrs.read_only {
                 "memory(read) "
             } else if meta.memory_attrs.arg_mem_read_write {

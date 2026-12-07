@@ -475,9 +475,12 @@ fn bound_within_target(
             AccessTarget::Array(arr_len) => {
                 const_nonneg_int(&AmirOperand::Copy(node), values, pool)
                     .is_some_and(|c| c <= arr_len)
-                    || facts.iter().any(
-                        |f| matches!(*f, GuardFact::LtConst(t, u) if t == node && u <= arr_len),
-                    )
+                    || facts.iter().any(|f| {
+                        matches!(
+                            *f,
+                            GuardFact::LtConst(t, u) if t == node && u > 0 && u - 1 <= arr_len
+                        )
+                    })
             }
             AccessTarget::Slice(None) => false,
         }
@@ -827,8 +830,16 @@ fn index_proven_in_bounds(
                         }
                     }
                     GuardFact::LtConst(a, limit) if curr == a => {
+                        let strict_upper = if is_strict {
+                            let Some(dec) = limit.checked_sub(1) else {
+                                continue;
+                            };
+                            dec
+                        } else {
+                            limit
+                        };
                         if let AccessTarget::Array(arr_len) = target
-                            && limit <= arr_len
+                            && strict_upper <= arr_len
                         {
                             return true;
                         }
@@ -837,7 +848,8 @@ fn index_proven_in_bounds(
                                 matches!(
                                     *gf,
                                     GuardFact::GeConst(len_t, min_len)
-                                        if limit <= min_len && values.len_of(len_t) == Some(slice)
+                                        if strict_upper <= min_len
+                                            && values.len_of(len_t) == Some(slice)
                                 )
                             })
                         {
@@ -2554,5 +2566,193 @@ mod tests {
             &mut am3,
         );
         assert_eq!(discharged3, 0);
+    }
+
+    #[test]
+    fn strict_lt_const_upper_bound_discharges_and_rejects_boundary() {
+        let interner = TypeInterner::new();
+        let u64_ty = interner.intern(ArType::Primitive(Primitive::U64));
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let arr8_ty = interner.intern(ArType::Array(8, u8_ty));
+
+        let mut pool = AmirLiteralPool::default();
+        let c8 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("8")));
+        let c9 = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("9")));
+
+        let build_func = |use_strict_lt: bool, max_op: AmirOperand| {
+            // t0 = count (u64), t1 = p (u64), t2 = arr ([8]u8)
+            // t3 = (count <= max_op), t4 = (p < count) or (p <= count), t5 = arr[p]
+            let mut stmts = AmirStmtTable::new();
+            let mut r0 = DenseRange::empty();
+            crate::amir::program::extend_block_range(
+                &mut r0,
+                stmts.push(AmirStmt::Assign {
+                    lhs: TempId::from_usize(3),
+                    rhs: AmirRvalue::Binary {
+                        op: BinaryOp::LtEqual,
+                        left: AmirOperand::Copy(TempId::from_usize(0)),
+                        right: max_op,
+                    },
+                }),
+            );
+            let mut r1 = DenseRange::empty();
+            crate::amir::program::extend_block_range(
+                &mut r1,
+                stmts.push(AmirStmt::Assign {
+                    lhs: TempId::from_usize(4),
+                    rhs: AmirRvalue::Binary {
+                        op: if use_strict_lt {
+                            BinaryOp::Lt
+                        } else {
+                            BinaryOp::LtEqual
+                        },
+                        left: AmirOperand::Copy(TempId::from_usize(1)),
+                        right: AmirOperand::Copy(TempId::from_usize(0)),
+                    },
+                }),
+            );
+            let mut r2 = DenseRange::empty();
+            let idx_stmt = stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(5),
+                rhs: AmirRvalue::IndexAccess {
+                    base: AmirOperand::Copy(TempId::from_usize(2)),
+                    index: AmirOperand::Copy(TempId::from_usize(1)),
+                    in_bounds: false,
+                },
+            });
+            crate::amir::program::extend_block_range(&mut r2, idx_stmt);
+
+            let blocks = vec![
+                AmirBasicBlock {
+                    id: BlockId::from_usize(0),
+                    params: DenseRange::empty(),
+                    statements: r0,
+                    terminator: AmirTerminator::Branch {
+                        condition: AmirOperand::Copy(TempId::from_usize(3)),
+                        if_true: BlockId::from_usize(1),
+                        if_false: BlockId::from_usize(3),
+                        true_args: Vec::new(),
+                        false_args: Vec::new(),
+                    },
+                },
+                AmirBasicBlock {
+                    id: BlockId::from_usize(1),
+                    params: DenseRange::empty(),
+                    statements: r1,
+                    terminator: AmirTerminator::Branch {
+                        condition: AmirOperand::Copy(TempId::from_usize(4)),
+                        if_true: BlockId::from_usize(2),
+                        if_false: BlockId::from_usize(3),
+                        true_args: Vec::new(),
+                        false_args: Vec::new(),
+                    },
+                },
+                AmirBasicBlock {
+                    id: BlockId::from_usize(2),
+                    params: DenseRange::empty(),
+                    statements: r2,
+                    terminator: AmirTerminator::Return,
+                },
+                AmirBasicBlock {
+                    id: BlockId::from_usize(3),
+                    params: DenseRange::empty(),
+                    statements: DenseRange::empty(),
+                    terminator: AmirTerminator::Return,
+                },
+            ];
+            let func = AmirFunc {
+                symbol: SymbolId::new(0, 77),
+                return_type: u8_ty,
+                receiver: None,
+                params: vec![
+                    TempId::from_usize(0),
+                    TempId::from_usize(1),
+                    TempId::from_usize(2),
+                ],
+                locals: Vec::new(),
+                temps: vec![
+                    mk_temp(0, u64_ty),
+                    mk_temp(1, u64_ty),
+                    mk_temp(2, arr8_ty),
+                    mk_temp(3, bool_ty),
+                    mk_temp(4, bool_ty),
+                    mk_temp(5, u8_ty),
+                ],
+                cfg: compute_cfg_edges(&blocks),
+                blocks,
+                block_params: Vec::new(),
+                stmts,
+            };
+            (func, idx_stmt)
+        };
+
+        // Case (a): count <= 8 && p < count  =>  p <= 7 < 8  => MUST discharge.
+        let (mut f_ok, s_ok) = build_func(true, c8);
+        let mut am_ok = crate::pass_manager::AnalysisManager::new();
+        assert_eq!(
+            eliminate_bounds_checks_with_analyses_and_types(
+                &mut f_ok, &interner, &pool, None, &mut am_ok
+            ),
+            1
+        );
+        assert!(matches!(
+            f_ok.stmt(s_ok),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess {
+                    in_bounds: true,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // Case (b): count <= 8 && p <= count  =>  p can equal 8 (OOB!) => MUST NOT discharge.
+        let (mut f_non_strict, s_non_strict) = build_func(false, c8);
+        let mut am_ns = crate::pass_manager::AnalysisManager::new();
+        assert_eq!(
+            eliminate_bounds_checks_with_analyses_and_types(
+                &mut f_non_strict,
+                &interner,
+                &pool,
+                None,
+                &mut am_ns
+            ),
+            0
+        );
+        assert!(matches!(
+            f_non_strict.stmt(s_non_strict),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess {
+                    in_bounds: false,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // Case (c): count <= 9 && p < count  =>  p can equal 8 (OOB!) => MUST NOT discharge.
+        let (mut f_oob, s_oob) = build_func(true, c9);
+        let mut am_oob = crate::pass_manager::AnalysisManager::new();
+        assert_eq!(
+            eliminate_bounds_checks_with_analyses_and_types(
+                &mut f_oob,
+                &interner,
+                &pool,
+                None,
+                &mut am_oob
+            ),
+            0
+        );
+        assert!(matches!(
+            f_oob.stmt(s_oob),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess {
+                    in_bounds: false,
+                    ..
+                },
+                ..
+            }
+        ));
     }
 }

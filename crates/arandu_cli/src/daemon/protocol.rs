@@ -13,7 +13,7 @@ use crate::cli_error::{CliFailure, CliResult, CliSuccess};
 use crate::output::{RenderStyle, Stream};
 
 const MAGIC: [u8; 4] = *b"ARDN";
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Diagnostics of a large failed build fit; a corrupt length cannot make
 /// either side allocate without bound.
 const MAX_PAYLOAD: u32 = 64 << 20;
@@ -56,6 +56,13 @@ pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<T> 
 pub enum Request {
     /// One `arandu build`: its arguments, as given, relative to `cwd`.
     Build {
+        identity: String,
+        cwd: PathBuf,
+        args: Vec<String>,
+        style: RenderStyle,
+    },
+    /// One `arandu test`: its arguments, as given, relative to `cwd`.
+    Test {
         identity: String,
         cwd: PathBuf,
         args: Vec<String>,

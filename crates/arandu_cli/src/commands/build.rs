@@ -572,7 +572,7 @@ const STAMP_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// Whether a refresh must read an input: always without a stamp, when its
 /// stamp changed, and when it was touched near or after the previous scan
 /// began, which its stamp cannot tell apart from the version that scan read.
-fn needs_read(
+pub(crate) fn needs_read(
     previous: Option<&artifact::FileStat>,
     current: Option<artifact::FileStat>,
     last_scan: Option<std::time::SystemTime>,
@@ -595,14 +595,14 @@ pub(crate) fn superseded_failure() -> CliFailure {
     )
 }
 
-fn package_sources(ctx: &project::ProjectContext) -> Vec<String> {
+pub(crate) fn package_sources(ctx: &project::ProjectContext) -> Vec<String> {
     ctx.entry_path
         .parent()
         .map(arandu_query::scan_aru_entries)
         .unwrap_or_default()
 }
 
-fn manifest_digest(ctx: &project::ProjectContext) -> Option<blake3::Hash> {
+pub(crate) fn manifest_digest(ctx: &project::ProjectContext) -> Option<blake3::Hash> {
     std::fs::read(&ctx.manifest_path)
         .ok()
         .map(|bytes| blake3::hash(&bytes))

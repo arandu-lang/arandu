@@ -380,18 +380,16 @@ func Vec.clearImpl<T>(v: mut ref Vec<T>): void {
     v.len = 0
 }
 
-/// Deallocates the heap buffer and resets the vector to empty.
-func Vec.destroyImpl<T>(v: mut ref Vec<T>): void {
-    Vec.clearImpl<T>(v)
-    if v.capacity > 0 {
-        let size = v.capacity * mem.sizeOf<T>()
-        unsafe {
-            let allocSize = if size == 0 { 1 } else { size }
-            ar_rt_free_aligned(v.data as ptr[u8], allocSize, vecAllocAlign<T>())
-        }
-        v.data = nil
-        v.capacity = 0
+/// Deallocates the backing heap buffer and resets capacity to zero.
+@Cold
+func Vec.freeBufImpl<T>(v: mut ref Vec<T>): void {
+    let size = v.capacity * mem.sizeOf<T>()
+    unsafe {
+        let allocSize = if size == 0 { 1 } else { size }
+        ar_rt_free_aligned(v.data as ptr[u8], allocSize, vecAllocAlign<T>())
     }
+    v.data = nil
+    v.capacity = 0
 }
 
 // ── Method-style surface ───────────────────────────────────────────────────
@@ -685,5 +683,10 @@ public func Vec.find<T>(self: ref Vec<T>, f: (ref T) -> bool): Option<ref T> {
 /// this `Vec` value automatically at scope exit.
 @Destructor
 func Vec.destroy<T>(self: own Vec<T>): void {
-    Vec.destroyImpl(self)
+    if self.len > 0 {
+        Vec.clearImpl<T>(self)
+    }
+    if self.capacity > 0 {
+        Vec.freeBufImpl<T>(self)
+    }
 }

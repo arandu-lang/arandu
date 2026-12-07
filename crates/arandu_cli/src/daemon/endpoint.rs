@@ -83,10 +83,19 @@ fn private_dir(path: &Path) -> io::Result<()> {
 /// toolchain: a client of another toolchain reaches the running daemon and
 /// the handshake replaces it.
 pub fn socket_path(root: &Path) -> io::Result<PathBuf> {
+    socket_path_with_prefix(root, b"arandu-daemon-endpoint/v1\0", "")
+}
+
+/// The socket of the warm test daemon serving `root`.
+pub fn test_socket_path(root: &Path) -> io::Result<PathBuf> {
+    socket_path_with_prefix(root, b"arandu-test-daemon-endpoint/v1\0", "test-")
+}
+
+fn socket_path_with_prefix(root: &Path, domain: &[u8], file_prefix: &str) -> io::Result<PathBuf> {
     let mut key = blake3::Hasher::new();
-    key.update(b"arandu-daemon-endpoint/v1\0");
+    key.update(domain);
     key.update(root.as_os_str().as_encoded_bytes());
-    let name = format!("{}.sock", &key.finalize().to_hex()[..32]);
+    let name = format!("{file_prefix}{}.sock", &key.finalize().to_hex()[..32]);
     // A runtime directory too deep for `sun_path` gives way to the shorter
     // temporary one.
     for dir in socket_dirs() {
@@ -247,9 +256,28 @@ impl SpawnedDaemon {
 /// Spawns `executable __daemon <root> <socket>` detached from the terminal's
 /// process group with stdio redirected to `/dev/null`.
 pub fn spawn_daemon(executable: &Path, root: &Path, socket: &Path) -> io::Result<SpawnedDaemon> {
+    spawn_service_daemon(executable, "__daemon", root, socket)
+}
+
+/// Spawns `executable __test-daemon <root> <socket>` detached from the terminal's
+/// process group with stdio redirected to `/dev/null`.
+pub fn spawn_test_daemon(
+    executable: &Path,
+    root: &Path,
+    socket: &Path,
+) -> io::Result<SpawnedDaemon> {
+    spawn_service_daemon(executable, "__test-daemon", root, socket)
+}
+
+fn spawn_service_daemon(
+    executable: &Path,
+    subcommand: &str,
+    root: &Path,
+    socket: &Path,
+) -> io::Result<SpawnedDaemon> {
     let mut command = std::process::Command::new(executable);
     command
-        .arg("__daemon")
+        .arg(subcommand)
         .arg(root)
         .arg(socket)
         .stdin(std::process::Stdio::null())

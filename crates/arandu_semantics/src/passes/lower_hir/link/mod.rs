@@ -280,51 +280,76 @@ pub fn link_hir_module(
     dest_ti.merge_from_with_cache(&src_tc.type_info, &mut ty_cache);
 
     // Symbols (params/locals) so AMIR can resolve ids from the imported file.
-    for sym in src_tc.symbols.iter() {
-        if dest_tc.symbols.try_get(sym.id).is_none() {
-            dest_tc.symbols_mut().ensure_visible(sym.clone());
-        }
-    }
-    // Module membership remains available after whole-program linking for
-    // namespace lookup and diagnostics. Keys retain the source SymbolId,
-    // matching the imported symbols registered above.
-    // Writes only what differs, so tables that share the maps keep them.
-    for (key, member_id) in src_tc.symbols.module_members.iter() {
-        if dest_tc.symbols.module_members.get(key) != Some(member_id) {
-            dest_tc
-                .symbols_mut()
-                .module_members_mut()
-                .insert(key.clone(), *member_id);
-        }
-    }
-    // Associated methods (type symbol → member) so method dispatch can resolve
-    // statically across modules (`self.total.add(...)` → `Stats.add`). Without
-    // this map the merged table degrades an `obj.field.method(...)` call to an
-    // indirect function call, which neither backend implements.
-    for (key, member_id) in src_tc.symbols.associated_members.iter() {
-        if dest_tc.symbols.associated_members.get(key) != Some(member_id) {
-            dest_tc
-                .symbols_mut()
-                .associated_members_mut()
-                .insert(key.clone(), *member_id);
-        }
-    }
-    for (symbol, name) in &src_tc.symbols.host_function_names {
-        dest_tc
-            .symbols_mut()
+    // Check immutably first and acquire `dest_tc.symbols_mut()` at most once
+    // across all symbol maps, preserving CoW sharing when maps are already up to date.
+    let needs_symbols = src_tc
+        .symbols
+        .iter()
+        .any(|sym| dest_tc.symbols.try_get(sym.id).is_none())
+        || src_tc
+            .symbols
+            .module_members
+            .iter()
+            .any(|(key, member_id)| dest_tc.symbols.module_members.get(key) != Some(member_id))
+        || src_tc
+            .symbols
+            .associated_members
+            .iter()
+            .any(|(key, member_id)| dest_tc.symbols.associated_members.get(key) != Some(member_id))
+        || src_tc
+            .symbols
             .host_function_names
-            .insert(*symbol, name.clone());
-    }
-    dest_tc
-        .symbols_mut()
-        .tooling_entrypoints
-        .extend(src_tc.symbols.tooling_entrypoints.iter().copied());
-    for (type_id, params) in src_tc.symbols.type_params.iter() {
-        if !dest_tc.symbols.type_params.contains_key(type_id) {
-            dest_tc
-                .symbols_mut()
-                .type_params_mut()
-                .insert(*type_id, params.clone());
+            .iter()
+            .any(|(symbol, name)| dest_tc.symbols.host_function_names.get(symbol) != Some(name))
+        || !src_tc.symbols.tooling_entrypoints.is_empty()
+        || src_tc
+            .symbols
+            .type_params
+            .iter()
+            .any(|(type_id, _)| !dest_tc.symbols.type_params.contains_key(type_id));
+    if needs_symbols {
+        let dest_syms = dest_tc.symbols_mut();
+        for sym in src_tc.symbols.iter() {
+            if dest_syms.try_get(sym.id).is_none() {
+                dest_syms.ensure_visible(sym.clone());
+            }
+        }
+        // Module membership remains available after whole-program linking for
+        // namespace lookup and diagnostics. Keys retain the source SymbolId,
+        // matching the imported symbols registered above.
+        // Writes only what differs, so tables that share the maps keep them.
+        for (key, member_id) in src_tc.symbols.module_members.iter() {
+            if dest_syms.module_members.get(key) != Some(member_id) {
+                dest_syms
+                    .module_members_mut()
+                    .insert(key.clone(), *member_id);
+            }
+        }
+        // Associated methods (type symbol → member) so method dispatch can resolve
+        // statically across modules (`self.total.add(...)` → `Stats.add`). Without
+        // this map the merged table degrades an `obj.field.method(...)` call to an
+        // indirect function call, which neither backend implements.
+        for (key, member_id) in src_tc.symbols.associated_members.iter() {
+            if dest_syms.associated_members.get(key) != Some(member_id) {
+                dest_syms
+                    .associated_members_mut()
+                    .insert(key.clone(), *member_id);
+            }
+        }
+        for (symbol, name) in &src_tc.symbols.host_function_names {
+            if dest_syms.host_function_names.get(symbol) != Some(name) {
+                dest_syms.host_function_names.insert(*symbol, name.clone());
+            }
+        }
+        if !src_tc.symbols.tooling_entrypoints.is_empty() {
+            dest_syms
+                .tooling_entrypoints
+                .extend(src_tc.symbols.tooling_entrypoints.iter().copied());
+        }
+        for (type_id, params) in src_tc.symbols.type_params.iter() {
+            if !dest_syms.type_params.contains_key(type_id) {
+                dest_syms.type_params_mut().insert(*type_id, params.clone());
+            }
         }
     }
 }

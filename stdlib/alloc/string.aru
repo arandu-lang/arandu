@@ -87,27 +87,6 @@ func pushStrGrow(s: mut ref String, valLen: usize): Result<void, alloc.AllocErro
     return tryEnsureCapacity(s, s.len + valLen)
 }
 
-func pushStr(s: mut ref String, value: str): Result<void, alloc.AllocError> {
-    let bytes = core_str.asBytes(ref value)
-    let valLen = bytes.len
-    if valLen == (0 as usize) {
-        return nil
-    }
-    if valLen > s.capacity - s.len {
-        match pushStrGrow(s, valLen) {
-            Ok(_) => {}
-            Err(err) => { return Result.Err(err) }
-        }
-    }
-    unsafe {
-        let src = intrinsics.sliceData<u8>(bytes)
-        let dst = mem.ptrOffset<u8>(s.data, s.len as isize)
-        mem.copyNonOverlapping<u8>(dst, src, valLen)
-    }
-    s.len = s.len + valLen
-    return nil
-}
-
 /// Owned UTF-8 string buffer.
 @UnsafeSend
 @UnsafeSync
@@ -604,7 +583,24 @@ public func String.hash<H: hash.Hasher>(self: ref String, state: mut ref H): voi
 /// Returns `nil` on success and `OutOfMemory` on allocation failure. Successful
 /// growth may reallocate and invalidate borrowed views.
 public func String.pushStr(self: mut ref String, value: str): Result<void, alloc.AllocError> {
-    return pushStr(self, value)
+    let bytes = core_str.asBytes(ref value)
+    let valLen = bytes.len
+    if valLen == (0 as usize) {
+        return nil
+    }
+    if valLen > self.capacity - self.len {
+        match pushStrGrow(self, valLen) {
+            Ok(_) => {}
+            Err(err) => { return Result.Err(err) }
+        }
+    }
+    unsafe {
+        let src = intrinsics.sliceData<u8>(bytes)
+        let dst = mem.ptrOffset<u8>(self.data, self.len as isize)
+        mem.copyNonOverlapping<u8>(dst, src, valLen)
+    }
+    self.len = self.len + valLen
+    return nil
 }
 
 /// Attempts to reserve room for `additional` bytes beyond the length.

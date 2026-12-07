@@ -56,7 +56,7 @@ pub fn report_tests_json(
     if let Some(output) = &options.output {
         atomic_write_file(output, &encoded)?;
     } else {
-        println!("{}", String::from_utf8_lossy(&encoded));
+        crate::output::outln!("{}", String::from_utf8_lossy(&encoded));
     }
     Ok(())
 }

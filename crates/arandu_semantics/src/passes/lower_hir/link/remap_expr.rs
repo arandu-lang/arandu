@@ -3,8 +3,6 @@ use arandu_middle::hir::{
     HirCatchHandler, HirCondition, HirExpr, HirExprKind, HirLambdaBody, HirStringPart,
 };
 use arandu_middle::types::{TypeId, TypeInterner};
-use arandu_typeck::TypeCheckResult;
-use rustc_hash::FxHashMap;
 
 pub(super) fn remap_condition(cond: &HirCondition, offs: &PoolOffsets) -> HirCondition {
     match cond {
@@ -26,15 +24,10 @@ pub(super) fn remap_expr(
     expr: &HirExpr,
     offs: &PoolOffsets,
     from: &TypeInterner,
-    dest_tc: &mut TypeCheckResult,
-    ty_cache: &mut FxHashMap<TypeId, TypeId>,
+    to: &mut TypeInterner,
+    ty_cache: &mut [Option<TypeId>],
 ) -> HirExpr {
-    let ty = map_type(
-        expr.ty,
-        from,
-        &mut dest_tc.type_info_mut().type_interner,
-        ty_cache,
-    );
+    let ty = map_type(expr.ty, from, to, ty_cache);
     let kind = match &expr.kind {
         HirExprKind::Path { symbol } => HirExprKind::Path { symbol: *symbol },
         HirExprKind::TypePath {
@@ -48,14 +41,7 @@ pub(super) fn remap_expr(
             callee: offs.expr_id(*callee),
             args: args
                 .iter()
-                .map(|&a| {
-                    map_type(
-                        a,
-                        from,
-                        &mut dest_tc.type_info_mut().type_interner,
-                        ty_cache,
-                    )
-                })
+                .map(|&a| map_type(a, from, to, ty_cache))
                 .collect(),
         },
         HirExprKind::Field { base, field } => HirExprKind::Field {
@@ -160,24 +146,14 @@ pub(super) fn remap_expr(
         },
         HirExprKind::Layout { query, operand_ty } => HirExprKind::Layout {
             query: *query,
-            operand_ty: map_type(
-                *operand_ty,
-                from,
-                &mut dest_tc.type_info_mut().type_interner,
-                ty_cache,
-            ),
+            operand_ty: map_type(*operand_ty, from, to, ty_cache),
         },
         HirExprKind::Cast {
             expr: inner,
             target_ty,
         } => HirExprKind::Cast {
             expr: offs.expr_id(*inner),
-            target_ty: map_type(
-                *target_ty,
-                from,
-                &mut dest_tc.type_info_mut().type_interner,
-                ty_cache,
-            ),
+            target_ty: map_type(*target_ty, from, to, ty_cache),
         },
         HirExprKind::Unary { op, expr: inner } => HirExprKind::Unary {
             op: *op,

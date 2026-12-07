@@ -8,7 +8,7 @@ use crate::SymbolTable;
 use crate::alias_analysis::PlaceAliasAnalysis;
 use crate::amir::{
     AmirBasicBlock, AmirFunc, AmirOperand, AmirPlace, AmirProjection, AmirRvalue, AmirStmt,
-    AmirStmtTable, BlockId, Dominators, InstrId, TempId,
+    AmirStmtTable, AmirTerminator, BlockId, Dominators, InstrId, TempId,
 };
 use crate::literal_pool::AmirLiteralPool;
 use crate::loop_info::{NaturalLoop, rvalue_can_speculate};
@@ -192,6 +192,7 @@ fn rvalue_operands_invariant(rv: &AmirRvalue, invariant: &FxHashSet<TempId>) -> 
     all_invariant
 }
 
+#[allow(clippy::too_many_arguments)]
 fn can_hoist_memory_load(
     func: &AmirFunc,
     lp: &NaturalLoop,
@@ -200,36 +201,104 @@ fn can_hoist_memory_load(
     doms: &Dominators,
     alias: &PlaceAliasAnalysis,
     symbols: Option<&SymbolTable>,
+    interner: Option<&TypeInterner>,
 ) -> bool {
     let Some(preheader) = lp.dedicated_preheader else {
         return false;
     };
-    if func.locals.get(place.local.as_usize()).is_none() {
+    let Some(local_meta) = func.locals.get(place.local.as_usize()) else {
         return false;
-    }
-    if place
-        .projections
-        .iter()
-        .any(|p| matches!(p, AmirProjection::Deref | AmirProjection::Index { .. }))
-    {
+    };
+    if lp.body.iter().any(|&bid| {
+        matches!(
+            func.blocks[bid.as_usize()].terminator,
+            AmirTerminator::Suspend { .. }
+        )
+    }) {
         return false;
     }
 
-    // Either the load sits at the loop header (executes unconditionally on loop entry)
-    // or a dominating store guarantees the local is already initialized at preheader.
-    let initialized_at_preheader = load_block == lp.header
-        || func.blocks.iter().any(|b| {
-            !lp.body.contains(&b.id)
-                && doms.dominates(b.id, preheader)
-                && func.block_stmts(b.id).any(|stmt| {
-                    matches!(
-                        stmt,
-                        AmirStmt::Store { lhs, .. } if lhs.local == place.local && lhs.projections.is_empty()
-                    )
-                })
-        });
-    if !initialized_at_preheader {
-        return false;
+    let has_deref = place
+        .projections
+        .iter()
+        .any(|p| matches!(p, AmirProjection::Deref));
+    if has_deref {
+        // Sound single-Deref hoisting from Ref/RefMut parameters:
+        // 1. Place shape is strictly `[Deref, (Field | TupleField)*]` on a non-null Ref/RefMut local.
+        if place.projections.first() != Some(&AmirProjection::Deref)
+            || !place.projections[1..]
+                .iter()
+                .all(|p| matches!(p, AmirProjection::Field(_) | AmirProjection::TupleField(_)))
+        {
+            return false;
+        }
+        let Some(ti) = interner else {
+            return false;
+        };
+        if !matches!(
+            ti.resolve(local_meta.ty),
+            crate::types::ArType::Ref(_) | crate::types::ArType::RefMut(_)
+        ) {
+            return false;
+        }
+        if alias.is_address_taken(place.local) {
+            return false;
+        }
+
+        // 2. The local holding the reference has a single direct store in the entire function,
+        //    outside the loop and dominating `preheader`, copying a Ref/RefMut parameter.
+        let mut init_param: Option<(BlockId, TempId)> = None;
+        let mut store_count = 0usize;
+        for b in &func.blocks {
+            for stmt in func.block_stmts(b.id) {
+                if let AmirStmt::Store { lhs, rhs } = stmt
+                    && lhs.local == place.local
+                    && lhs.projections.is_empty()
+                {
+                    store_count += 1;
+                    if let AmirOperand::Copy(t) | AmirOperand::Move(t) = rhs {
+                        init_param = Some((b.id, *t));
+                    }
+                }
+            }
+        }
+        let Some((def_block, param_temp)) = init_param else {
+            return false;
+        };
+        let is_param = func.params.contains(&param_temp)
+            || func.receiver.as_ref().is_some_and(|r| r.temp == param_temp);
+        if store_count != 1
+            || !is_param
+            || lp.body.contains(&def_block)
+            || !doms.dominates(def_block, preheader)
+        {
+            return false;
+        }
+    } else {
+        if place
+            .projections
+            .iter()
+            .any(|p| matches!(p, AmirProjection::Index { .. }))
+        {
+            return false;
+        }
+
+        // Either the load sits at the loop header (executes unconditionally on loop entry)
+        // or a dominating store guarantees the local is already initialized at preheader.
+        let initialized_at_preheader = load_block == lp.header
+            || func.blocks.iter().any(|b| {
+                !lp.body.contains(&b.id)
+                    && doms.dominates(b.id, preheader)
+                    && func.block_stmts(b.id).any(|stmt| {
+                        matches!(
+                            stmt,
+                            AmirStmt::Store { lhs, .. } if lhs.local == place.local && lhs.projections.is_empty()
+                        )
+                    })
+            });
+        if !initialized_at_preheader {
+            return false;
+        }
     }
 
     // No statement inside the loop body may write/clobber this place.
@@ -339,7 +408,7 @@ fn hoist_loop(
                             })
                         }) =>
                     {
-                        can_hoist_memory_load(func, lp, bid, place, doms, alias, symbols)
+                        can_hoist_memory_load(func, lp, bid, place, doms, alias, symbols, interner)
                     }
                     AmirRvalue::GenGet { gen_ref, .. } => can_hoist_header_gen_get(
                         func, lp, bid, stmt_id, gen_ref, &invariant, symbols,
@@ -681,6 +750,298 @@ mod tests {
             ),
             0,
             "GenSet inside loop must block GenGet hoisting"
+        );
+    }
+
+    #[test]
+    fn hoists_single_deref_ref_field_load_but_blocks_aliasing_write_or_opaque_call() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(crate::types::Primitive::Int));
+        let bool_ty = interner.intern(ArType::Primitive(crate::types::Primitive::Bool));
+        let span = crate::Span::new(0, 0, 0);
+        let mut symbols = SymbolTable::new(0);
+        let root = symbols.global_scope();
+        let fn_sym = symbols
+            .define(root, "hoist_ref", crate::SymbolKind::Func, span)
+            .unwrap();
+        let struct_sym = symbols
+            .define(root, "Pair", crate::SymbolKind::Struct, span)
+            .unwrap();
+        let field_sym = symbols
+            .define(root, "len", crate::SymbolKind::Field, span)
+            .unwrap();
+        let pair_ty = interner.intern(ArType::Named(struct_sym, crate::hir::IndexRange::empty()));
+        let ref_pair = interner.intern(ArType::Ref(pair_ty));
+        let ref_mut_pair = interner.intern(ArType::RefMut(pair_ty));
+
+        let mk_temp = |id: usize, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_local = |id: usize, ty| AmirLocal {
+            id: LocalId::from_usize(id),
+            ty,
+            is_memory: false,
+            symbol: None,
+            span,
+            use_span: None,
+        };
+
+        let p_deref_field = AmirPlace {
+            local: LocalId::from_usize(0),
+            projections: smallvec![AmirProjection::Deref, AmirProjection::Field(field_sym)],
+        };
+        let p_other_deref = AmirPlace {
+            local: LocalId::from_usize(1),
+            projections: smallvec![AmirProjection::Deref, AmirProjection::Field(field_sym)],
+        };
+        let p_local_acc = AmirPlace {
+            local: LocalId::from_usize(2),
+            projections: smallvec![],
+        };
+
+        // Case 1: (*p).len loaded in body with only non-aliasing local store -> HOISTED.
+        let mut s1 = AmirStmtTable::new();
+        let mut rb0 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut rb0,
+            s1.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec![],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut rb0,
+            s1.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(1),
+                    projections: smallvec![],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(1)),
+            }),
+        );
+        let rb1 = DenseRange::empty();
+        let mut rb2 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut rb2,
+            s1.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(3),
+                rhs: AmirRvalue::Load(p_deref_field.clone()),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut rb2,
+            s1.push(AmirStmt::Store {
+                lhs: p_local_acc.clone(),
+                rhs: AmirOperand::Copy(TempId::from_usize(3)),
+            }),
+        );
+        let blocks1 = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: rb0,
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: rb1,
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(3),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: rb2,
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let mut func_ok = AmirFunc {
+            symbol: fn_sym,
+            return_type: int_ty,
+            receiver: None,
+            params: vec![
+                TempId::from_usize(0),
+                TempId::from_usize(1),
+                TempId::from_usize(2),
+            ],
+            locals: vec![
+                mk_local(0, ref_pair),
+                mk_local(1, ref_mut_pair),
+                mk_local(2, int_ty),
+            ],
+            temps: vec![
+                mk_temp(0, ref_pair),
+                mk_temp(1, ref_mut_pair),
+                mk_temp(2, bool_ty),
+                mk_temp(3, int_ty),
+            ],
+            cfg: compute_cfg_edges(&blocks1),
+            blocks: blocks1.clone(),
+            block_params: Vec::new(),
+            stmts: s1.clone(),
+        };
+        let mut am_ok = AnalysisManager::new();
+        assert_eq!(
+            licm_with_analyses(
+                &mut func_ok,
+                &mut am_ok,
+                Some(&interner),
+                None,
+                Some(&symbols),
+                None,
+            ),
+            1,
+            "single-Deref Ref field load must hoist when loop has no aliasing write or call"
+        );
+        assert!(
+            func_ok
+                .block_stmts(BlockId::from_usize(0))
+                .any(|s| matches!(
+                    s,
+                    AmirStmt::Assign {
+                        rhs: AmirRvalue::Load(_),
+                        ..
+                    }
+                ))
+        );
+
+        // Case 2: Storing through another RefMut param in loop body MUST block hoisting.
+        let mut s2 = AmirStmtTable::new();
+        let mut r0 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r0,
+            s2.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec![],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r0,
+            s2.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(1),
+                    projections: smallvec![],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(1)),
+            }),
+        );
+        let mut r2 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(3),
+                rhs: AmirRvalue::Load(p_deref_field.clone()),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Store {
+                lhs: p_other_deref,
+                rhs: AmirOperand::Copy(TempId::from_usize(3)),
+            }),
+        );
+        let mut blocks2 = blocks1.clone();
+        blocks2[0].statements = r0;
+        blocks2[2].statements = r2;
+        let mut func_aliased = AmirFunc {
+            stmts: s2,
+            blocks: blocks2,
+            ..func_ok.clone()
+        };
+        func_aliased.cfg = compute_cfg_edges(&func_aliased.blocks);
+        let mut am_aliased = AnalysisManager::new();
+        assert_eq!(
+            licm_with_analyses(
+                &mut func_aliased,
+                &mut am_aliased,
+                Some(&interner),
+                None,
+                Some(&symbols),
+                None,
+            ),
+            0,
+            "potentially aliasing write through RefMut param must block single-Deref hoisting"
+        );
+
+        // Case 3: Opaque Call inside loop MUST block hoisting.
+        let mut s3 = AmirStmtTable::new();
+        let mut r0_3 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r0_3,
+            s3.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec![],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        let mut r2_3 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r2_3,
+            s3.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(3),
+                rhs: AmirRvalue::Load(p_deref_field),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r2_3,
+            s3.push(AmirStmt::Call {
+                lhs: None,
+                callee: AmirOperand::FunctionRef(fn_sym),
+                args: smallvec![],
+                return_borrow: None,
+            }),
+        );
+        let mut blocks3 = blocks1;
+        blocks3[0].statements = r0_3;
+        blocks3[2].statements = r2_3;
+        let mut func_call = AmirFunc {
+            stmts: s3,
+            blocks: blocks3,
+            ..func_ok
+        };
+        func_call.cfg = compute_cfg_edges(&func_call.blocks);
+        let mut am_call = AnalysisManager::new();
+        assert_eq!(
+            licm_with_analyses(
+                &mut func_call,
+                &mut am_call,
+                Some(&interner),
+                None,
+                Some(&symbols),
+                None,
+            ),
+            0,
+            "opaque Call inside loop must block single-Deref hoisting"
         );
     }
 }

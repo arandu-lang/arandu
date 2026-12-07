@@ -55,6 +55,8 @@ pub enum OptLevel {
 pub struct PassResources<'a> {
     /// Canonical type domain. Without it numeric conversions fail closed.
     pub interner: Option<&'a TypeInterner>,
+    /// Optional struct layout provider for field/nominal projections in AMIR passes.
+    pub types: Option<&'a dyn crate::layout::StructLayoutProvider>,
     /// Literal pool shared by the whole program; interning must stay stable.
     pub literal_pool: &'a mut AmirLiteralPool,
     /// Per-function scratch arena, reset between mutating fixpoint rounds.
@@ -204,6 +206,7 @@ impl PassManager {
             literal_pool,
             None,
             None,
+            None,
             &rustc_hash::FxHashSet::default(),
             None,
             fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
@@ -234,6 +237,19 @@ impl PassManager {
         interner: &TypeInterner,
         remarks: Option<&mut RemarkCollector>,
     ) -> Result<PassStats, Diagnostic> {
+        self.run_function_checked_with_context(func, literal_pool, symbols, interner, None, remarks)
+    }
+
+    /// Checked per-function optimization with optional struct layout context and remarks.
+    pub fn run_function_checked_with_context(
+        &self,
+        func: &mut AmirFunc,
+        literal_pool: &mut AmirLiteralPool,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        types: Option<&dyn crate::layout::StructLayoutProvider>,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
         if self.passes.is_empty() {
             return Ok(PassStats::default());
         }
@@ -243,6 +259,7 @@ impl PassManager {
             func,
             literal_pool,
             Some(interner),
+            types,
             Some(symbols),
             &removable,
             remarks,
@@ -291,6 +308,7 @@ impl PassManager {
                 &mut program.literal_pool,
                 Some(interner),
                 None,
+                None,
                 &rustc_hash::FxHashSet::default(),
                 None,
                 fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
@@ -317,15 +335,28 @@ impl PassManager {
         program: &mut AmirProgram,
         symbols: &SymbolTable,
         interner: &TypeInterner,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
+        self.run_program_checked_with_context(program, symbols, interner, None, remarks)
+    }
+
+    /// Checked program optimization with optional struct layout context and remarks.
+    pub fn run_program_checked_with_context(
+        &self,
+        program: &mut AmirProgram,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        types: Option<&dyn crate::layout::StructLayoutProvider>,
         mut remarks: Option<&mut RemarkCollector>,
     ) -> Result<PassStats, Diagnostic> {
         let mut total = PassStats::default();
         for func in &mut program.funcs {
-            let stats = self.run_function_checked_with_remarks(
+            let stats = self.run_function_checked_with_context(
                 func,
                 &mut program.literal_pool,
                 symbols,
                 interner,
+                types,
                 remarks.as_deref_mut(),
             )?;
             total.merge(stats);

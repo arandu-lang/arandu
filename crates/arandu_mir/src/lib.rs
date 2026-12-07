@@ -47,8 +47,8 @@ pub use inlining::inline_leaf_functions;
 pub use licm::licm;
 pub use move_checker::check_moves;
 pub use optimize::{
-    optimize_amir, optimize_amir_checked, optimize_amir_checked_with_level,
-    optimize_amir_checked_with_remarks, optimize_amir_with_level,
+    optimize_amir, optimize_amir_checked, optimize_amir_checked_with_context,
+    optimize_amir_checked_with_level, optimize_amir_checked_with_remarks, optimize_amir_with_level,
 };
 pub use pass_manager::{
     AnalysisCounters, AnalysisId, AnalysisManager, AnalysisStats, FunctionPass, OptLevel,

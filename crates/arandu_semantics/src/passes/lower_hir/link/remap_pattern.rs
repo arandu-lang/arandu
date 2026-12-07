@@ -1,16 +1,7 @@
 use super::PoolOffsets;
 use arandu_middle::hir::HirPattern;
-use arandu_middle::types::{TypeId, TypeInterner};
-use arandu_typeck::TypeCheckResult;
-use rustc_hash::FxHashMap;
 
-pub(super) fn remap_pattern(
-    pat: &HirPattern,
-    offs: &PoolOffsets,
-    _from: &TypeInterner,
-    _dest_tc: &mut TypeCheckResult,
-    _ty_cache: &mut FxHashMap<TypeId, TypeId>,
-) -> HirPattern {
+pub(super) fn remap_pattern(pat: &HirPattern, offs: &PoolOffsets) -> HirPattern {
     match pat {
         HirPattern::Wildcard { span } => HirPattern::Wildcard { span: *span },
         HirPattern::Bind { span, name, symbol } => HirPattern::Bind {

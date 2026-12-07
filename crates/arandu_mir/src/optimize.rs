@@ -38,6 +38,19 @@ pub fn optimize_amir_checked_with_remarks(
     symbols: &SymbolTable,
     interner: &TypeInterner,
     level: OptLevel,
+    remarks: Option<&mut RemarkCollector>,
+) -> Result<(), Diagnostic> {
+    optimize_amir_checked_with_context(program, symbols, interner, None, level, remarks)
+}
+
+/// Validates AMIR before and after running the selected optimization pipeline
+/// with optional struct layout metadata (`types`) and remarks.
+pub fn optimize_amir_checked_with_context(
+    program: &mut AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    types: Option<&dyn arandu_middle::layout::StructLayoutProvider>,
+    level: OptLevel,
     mut remarks: Option<&mut RemarkCollector>,
 ) -> Result<(), Diagnostic> {
     if let Some(issue) = crate::amir_validate::validate_amir_program(program, symbols, interner)
@@ -144,7 +157,7 @@ pub fn optimize_amir_checked_with_remarks(
         }
     }
     PassManager::for_level(level)
-        .run_program_checked_with_remarks(program, symbols, interner, remarks)?;
+        .run_program_checked_with_context(program, symbols, interner, types, remarks)?;
     if let Some(issue) = crate::amir_validate::validate_amir_program(program, symbols, interner)
         .into_iter()
         .next()

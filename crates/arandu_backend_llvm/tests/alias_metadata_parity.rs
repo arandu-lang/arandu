@@ -141,6 +141,7 @@ func main(): int {
             f_meta.memory_attrs.read_none = true;
         }
         if name == "add_into" {
+            f_meta.memory_attrs.arg_mem_read_write = true;
             for &p in &func.params {
                 if matches!(
                     tc.type_info
@@ -196,6 +197,10 @@ func main(): int {
     assert!(
         ir.contains("memory(none) nounwind"),
         "missing memory(none):\n{ir}"
+    );
+    assert!(
+        ir.contains("memory(argmem: readwrite) nounwind"),
+        "missing memory(argmem: readwrite):\n{ir}"
     );
     assert!(
         ir.contains("noalias nonnull align"),

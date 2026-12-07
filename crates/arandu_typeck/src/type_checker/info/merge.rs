@@ -7,11 +7,12 @@ use arandu_middle::layout::{StructFieldInfo, StructFields};
 use arandu_parser::ast_pool::ExprId;
 
 use super::super::types;
-use super::translate::{reintern_type, translate_type};
+use super::translate::reintern_type_cached;
 use super::{
     Adjustment, ClosureCaptureField, ClosureParam, ClosureRecipe, ConcreteHeader, EnumPayloadShape,
     InterfaceConstraint, OwningCode, TypeInfo,
 };
+use arandu_middle::types::TypeId;
 
 /// Where an item-local typing shard sits in its file (RFC 0042): its
 /// expression IDs start at `exprs` in the file arena and its spans in
@@ -102,6 +103,19 @@ impl TypeInfo {
             false,
             true,
             &ItemPlacement::default(),
+        );
+    }
+
+    /// Merge `other` into `self` using a caller-supplied `TypeId` translation
+    /// cache sized to `other.type_interner.len()`.
+    pub fn merge_from_with_cache(&mut self, other: &TypeInfo, cache: &mut [Option<TypeId>]) {
+        self.merge_context_with_cache(
+            other,
+            |symbol| symbol,
+            false,
+            true,
+            &ItemPlacement::default(),
+            cache,
         );
     }
 
@@ -198,9 +212,29 @@ impl TypeInfo {
         include_expressions: bool,
         at: &ItemPlacement,
     ) {
+        let mut cache = vec![None; other.type_interner.len()];
+        self.merge_context_with_cache(
+            other,
+            remap,
+            shared_headers,
+            include_expressions,
+            at,
+            &mut cache,
+        );
+    }
+
+    fn merge_context_with_cache(
+        &mut self,
+        other: &TypeInfo,
+        remap: impl Fn(SymbolId) -> SymbolId,
+        shared_headers: bool,
+        include_expressions: bool,
+        at: &ItemPlacement,
+        cache: &mut [Option<TypeId>],
+    ) {
         self.merge_symbol_contracts(other, &remap, at);
-        self.merge_concrete_headers(other, &remap, shared_headers);
-        self.merge_closures(other, &remap);
+        self.merge_concrete_headers(other, &remap, shared_headers, cache);
+        self.merge_closures(other, &remap, cache);
         for (span, adjustment) in &other.adjustments {
             let kind = match &adjustment.kind {
                 super::AdjustmentKind::Call {
@@ -210,7 +244,14 @@ impl TypeInfo {
                     function: remap(*function),
                     type_args: type_args
                         .iter()
-                        .map(|&ty| reintern_type(self, other, ty))
+                        .map(|&ty| {
+                            reintern_type_cached(
+                                &mut self.type_interner,
+                                &other.type_interner,
+                                ty,
+                                cache,
+                            )
+                        })
                         .collect(),
                 },
                 super::AdjustmentKind::Unsize => super::AdjustmentKind::Unsize,
@@ -219,15 +260,30 @@ impl TypeInfo {
             };
             let adjusted = Adjustment {
                 kind,
-                from: reintern_type(self, other, adjustment.from),
-                to: reintern_type(self, other, adjustment.to),
+                from: reintern_type_cached(
+                    &mut self.type_interner,
+                    &other.type_interner,
+                    adjustment.from,
+                    cache,
+                ),
+                to: reintern_type_cached(
+                    &mut self.type_interner,
+                    &other.type_interner,
+                    adjustment.to,
+                    cache,
+                ),
             };
             self.adjustments.insert(*span, adjusted);
         }
         for (span, temporary) in &other.closure_temporaries {
             let temporary = super::ClosureTemporary {
                 local: remap(temporary.local),
-                ty: reintern_type(self, other, temporary.ty),
+                ty: reintern_type_cached(
+                    &mut self.type_interner,
+                    &other.type_interner,
+                    temporary.ty,
+                    cache,
+                ),
             };
             self.closure_temporaries.insert(*span, temporary);
         }
@@ -235,8 +291,8 @@ impl TypeInfo {
         if context_shard_is_empty(other) {
             return;
         }
-        self.merge_nominal_tables(other, &remap, shared_headers, at);
-        self.merge_expression_tables(other, include_expressions, at);
+        self.merge_nominal_tables(other, &remap, shared_headers, at, cache);
+        self.merge_expression_tables(other, include_expressions, at, cache);
     }
 
     fn merge_symbol_contracts<F>(&mut self, other: &TypeInfo, remap: &F, at: &ItemPlacement)
@@ -266,28 +322,37 @@ impl TypeInfo {
         );
     }
 
-    fn merge_concrete_headers<F>(&mut self, other: &TypeInfo, remap: &F, shared_headers: bool)
-    where
+    fn merge_concrete_headers<F>(
+        &mut self,
+        other: &TypeInfo,
+        remap: &F,
+        shared_headers: bool,
+        cache: &mut [Option<TypeId>],
+    ) where
         F: Fn(SymbolId) -> SymbolId,
     {
         for (key, header) in &other.concrete_headers {
             if shared_headers && self.concrete_headers.contains_key(key) {
                 continue;
             }
-            let translate = |id| {
-                let ty = other.type_interner.resolve(id);
-                let ty = translate_type(&ty, &other.type_interner, &mut self.type_interner);
-                self.type_interner.intern(ty)
-            };
-            let mut translate = translate;
-            let signature = translate(header.signature);
+            let signature = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                header.signature,
+                cache,
+            );
             let fields = header.fields.as_ref().map(|fields| {
                 Arc::new(StructFields::from_entries(fields.iter().map(|field| {
                     StructFieldInfo {
                         name: field.name.clone(),
                         symbol: field.symbol.map(&remap),
                         index: field.index,
-                        ty: translate(field.ty),
+                        ty: reintern_type_cached(
+                            &mut self.type_interner,
+                            &other.type_interner,
+                            field.ty,
+                            cache,
+                        ),
                     }
                 })))
             });
@@ -301,7 +366,17 @@ impl TypeInfo {
                         match payload {
                             EnumPayloadShape::Unit => EnumPayloadShape::Unit,
                             EnumPayloadShape::Tuple(items) => EnumPayloadShape::Tuple(
-                                items.iter().map(|&id| translate(id)).collect(),
+                                items
+                                    .iter()
+                                    .map(|&id| {
+                                        reintern_type_cached(
+                                            &mut self.type_interner,
+                                            &other.type_interner,
+                                            id,
+                                            cache,
+                                        )
+                                    })
+                                    .collect(),
                             ),
                         },
                     )
@@ -320,8 +395,12 @@ impl TypeInfo {
         }
     }
 
-    pub(super) fn merge_closures<F>(&mut self, other: &TypeInfo, remap: &F)
-    where
+    pub(super) fn merge_closures<F>(
+        &mut self,
+        other: &TypeInfo,
+        remap: &F,
+        cache: &mut [Option<TypeId>],
+    ) where
         F: Fn(SymbolId) -> SymbolId,
     {
         for (span, recipe) in &other.closures {
@@ -332,8 +411,18 @@ impl TypeInfo {
                     name: field.name.clone(),
                     symbol: remap(field.symbol),
                     source: remap(field.source),
-                    ty: reintern_type(self, other, field.ty),
-                    field_ty: reintern_type(self, other, field.field_ty),
+                    ty: reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        field.ty,
+                        cache,
+                    ),
+                    field_ty: reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        field.field_ty,
+                        cache,
+                    ),
                     span: field.span,
                     mode: field.mode,
                 })
@@ -343,16 +432,31 @@ impl TypeInfo {
                 .iter()
                 .map(|param| ClosureParam {
                     symbol: remap(param.symbol),
-                    ty: reintern_type(self, other, param.ty),
+                    ty: reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        param.ty,
+                        cache,
+                    ),
                 })
                 .collect();
-            let return_type = reintern_type(self, other, recipe.return_type);
+            let return_type = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                recipe.return_type,
+                cache,
+            );
             let owning = recipe.owning.as_ref().map(|code| OwningCode {
                 symbol: remap(code.symbol),
                 env_param: remap(code.env_param),
                 params: code.params.iter().copied().map(remap).collect(),
                 host_name: code.host_name.clone(),
-                closure_ty: reintern_type(self, other, code.closure_ty),
+                closure_ty: reintern_type_cached(
+                    &mut self.type_interner,
+                    &other.type_interner,
+                    code.closure_ty,
+                    cache,
+                ),
             });
             self.closures.insert(
                 *span,
@@ -380,6 +484,7 @@ impl TypeInfo {
         remap: &F,
         shared_headers: bool,
         at: &ItemPlacement,
+        cache: &mut [Option<TypeId>],
     ) where
         F: Fn(SymbolId) -> SymbolId,
     {
@@ -388,10 +493,12 @@ impl TypeInfo {
             if shared_headers && mapped == symbol && self.decl_types.contains_key(&mapped) {
                 continue;
             }
-            let other_type = other.type_interner.resolve(other_type_id);
-            let translated =
-                translate_type(&other_type, &other.type_interner, &mut self.type_interner);
-            let id = self.type_interner.intern(translated);
+            let id = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                other_type_id,
+                cache,
+            );
             self.record_decl_type(mapped, id);
         }
         self.return_borrow_summaries.extend(
@@ -408,12 +515,12 @@ impl TypeInfo {
                 StructFields::from_entries(fields.iter().map(|f| StructFieldInfo {
                     name: f.name.clone(),
                     symbol: f.symbol,
-                    ty: {
-                        let ty = other.type_interner.resolve(f.ty);
-                        let translated =
-                            translate_type(&ty, &other.type_interner, &mut self.type_interner);
-                        self.type_interner.intern(translated)
-                    },
+                    ty: reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        f.ty,
+                        cache,
+                    ),
                     index: f.index,
                 }));
             self.struct_fields.insert(*symbol, Arc::new(translated));
@@ -429,10 +536,12 @@ impl TypeInfo {
                 EnumPayloadShape::Tuple(tids) => {
                     let mut new_tids = Vec::with_capacity(tids.len());
                     for &tid in tids {
-                        let ty = other.type_interner.resolve(tid);
-                        let translated =
-                            translate_type(&ty, &other.type_interner, &mut self.type_interner);
-                        new_tids.push(self.type_interner.intern(translated));
+                        new_tids.push(reintern_type_cached(
+                            &mut self.type_interner,
+                            &other.type_interner,
+                            tid,
+                            cache,
+                        ));
                     }
                     EnumPayloadShape::Tuple(new_tids)
                 }
@@ -447,9 +556,12 @@ impl TypeInfo {
             self.destructors.insert(type_symbol, destructor);
         }
         for (&other_type, &destructor) in &other.destructor_instances {
-            let ty = other.type_interner.resolve(other_type);
-            let translated = translate_type(&ty, &other.type_interner, &mut self.type_interner);
-            let concrete = self.type_interner.intern(translated);
+            let concrete = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                other_type,
+                cache,
+            );
             self.destructor_instances
                 .insert(concrete, remap(destructor));
         }
@@ -460,19 +572,21 @@ impl TypeInfo {
             if shared_headers && self.generic_defaults.contains_key(symbol) {
                 continue;
             }
-            let ty = other.type_interner.resolve(def_tid);
-            let translated = translate_type(&ty, &other.type_interner, &mut self.type_interner);
-            self.generic_defaults
-                .insert(*symbol, self.type_interner.intern(translated));
+            let id = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                def_tid,
+                cache,
+            );
+            self.generic_defaults.insert(*symbol, id);
         }
         for (symbol, &bound) in &other.callback_bounds {
             if shared_headers && self.callback_bounds.contains_key(symbol) {
                 continue;
             }
-            let ty = other.type_interner.resolve(bound);
-            let translated = translate_type(&ty, &other.type_interner, &mut self.type_interner);
-            self.callback_bounds
-                .insert(*symbol, self.type_interner.intern(translated));
+            let id =
+                reintern_type_cached(&mut self.type_interner, &other.type_interner, bound, cache);
+            self.callback_bounds.insert(*symbol, id);
         }
         for (symbol, constraints) in &other.param_constraints {
             if shared_headers && self.param_constraints.contains_key(symbol) {
@@ -482,10 +596,12 @@ impl TypeInfo {
             for c in constraints.iter() {
                 let mut new_args = SmallVec::with_capacity(c.type_args.len());
                 for &arg in &c.type_args {
-                    let ty = other.type_interner.resolve(arg);
-                    let translated =
-                        translate_type(&ty, &other.type_interner, &mut self.type_interner);
-                    new_args.push(self.type_interner.intern(translated));
+                    new_args.push(reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        arg,
+                        cache,
+                    ));
                 }
                 translated_constraints.push(InterfaceConstraint {
                     iface_sym: c.iface_sym,
@@ -499,13 +615,17 @@ impl TypeInfo {
             if shared_headers && self.interfaces.contains_key(symbol) {
                 continue;
             }
-            let mut translated_methods = Vec::new();
+            let mut translated_methods = Vec::with_capacity(interface_info.methods.len());
             for m in &interface_info.methods {
-                let ty = other.type_interner.resolve(m.sig_id);
-                let translated = translate_type(&ty, &other.type_interner, &mut self.type_interner);
+                let sig_id = reintern_type_cached(
+                    &mut self.type_interner,
+                    &other.type_interner,
+                    m.sig_id,
+                    cache,
+                );
                 translated_methods.push(types::InterfaceMethod {
                     name: m.name.clone(),
-                    sig_id: self.type_interner.intern(translated),
+                    sig_id,
                     generic_params: m.generic_params.clone(),
                 });
             }
@@ -535,22 +655,42 @@ impl TypeInfo {
                     };
                     super::ParamDefault::LocalExpr {
                         expr: ExprId::new(slot),
-                        ty: reintern_type(self, other, *ty),
+                        ty: reintern_type_cached(
+                            &mut self.type_interner,
+                            &other.type_interner,
+                            *ty,
+                            cache,
+                        ),
                     }
                 }
                 super::ParamDefault::Int { raw, ty } => super::ParamDefault::Int {
                     raw: raw.clone(),
-                    ty: reintern_type(self, other, *ty),
+                    ty: reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        *ty,
+                        cache,
+                    ),
                 },
                 super::ParamDefault::Float { raw, ty } => super::ParamDefault::Float {
                     raw: raw.clone(),
-                    ty: reintern_type(self, other, *ty),
+                    ty: reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        *ty,
+                        cache,
+                    ),
                 },
                 super::ParamDefault::Bool(b) => super::ParamDefault::Bool(*b),
                 super::ParamDefault::Str(s) => super::ParamDefault::Str(s.clone()),
                 super::ParamDefault::Char(c) => super::ParamDefault::Char(c.clone()),
                 super::ParamDefault::Nil { ty } => super::ParamDefault::Nil {
-                    ty: reintern_type(self, other, *ty),
+                    ty: reintern_type_cached(
+                        &mut self.type_interner,
+                        &other.type_interner,
+                        *ty,
+                        cache,
+                    ),
                 },
             };
             self.func_param_defaults
@@ -558,13 +698,25 @@ impl TypeInfo {
         }
         for (&sym, recipe) in &other.derived_methods {
             let mapped = remap(sym);
-            let self_param_ty = reintern_type(self, other, recipe.self_param_ty);
+            let self_param_ty = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                recipe.self_param_ty,
+                cache,
+            );
             let explicit_param_tys = recipe
                 .explicit_param_tys
                 .iter()
-                .map(|&ty| reintern_type(self, other, ty))
+                .map(|&ty| {
+                    reintern_type_cached(&mut self.type_interner, &other.type_interner, ty, cache)
+                })
                 .collect();
-            let return_ty = reintern_type(self, other, recipe.return_ty);
+            let return_ty = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                recipe.return_ty,
+                cache,
+            );
             self.derived_methods.insert(
                 mapped,
                 super::DeriveRecipe {
@@ -601,6 +753,7 @@ impl TypeInfo {
         other: &TypeInfo,
         include_expressions: bool,
         at: &ItemPlacement,
+        cache: &mut [Option<TypeId>],
     ) {
         // Expr types (body typeck shards): re-intern TypeIds into `self`.
         if include_expressions {
@@ -646,10 +799,12 @@ impl TypeInfo {
             if self.expr_types[idx].is_some() {
                 continue; // keep first writer (signatures / earlier merge)
             }
-            let other_ty = other.type_interner.resolve(*other_id);
-            let translated =
-                translate_type(&other_ty, &other.type_interner, &mut self.type_interner);
-            let id = self.type_interner.intern(translated);
+            let id = reintern_type_cached(
+                &mut self.type_interner,
+                &other.type_interner,
+                *other_id,
+                cache,
+            );
             self.expr_types[idx] = Some(id);
         }
     }

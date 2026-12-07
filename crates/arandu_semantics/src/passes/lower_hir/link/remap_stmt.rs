@@ -1,9 +1,6 @@
 use super::PoolOffsets;
 use super::remap_expr::remap_condition;
 use arandu_middle::hir::{HirForClause, HirSimpleStmt, HirStmt, HirStmtKind};
-use arandu_middle::types::{TypeId, TypeInterner};
-use arandu_typeck::TypeCheckResult;
-use rustc_hash::FxHashMap;
 
 fn remap_simple_stmt(stmt: &HirSimpleStmt, offs: &PoolOffsets) -> HirSimpleStmt {
     match stmt {
@@ -20,13 +17,7 @@ fn remap_simple_stmt(stmt: &HirSimpleStmt, offs: &PoolOffsets) -> HirSimpleStmt 
     }
 }
 
-pub(super) fn remap_stmt(
-    stmt: &HirStmt,
-    offs: &PoolOffsets,
-    _from: &TypeInterner,
-    _dest_tc: &mut TypeCheckResult,
-    _ty_cache: &mut FxHashMap<TypeId, TypeId>,
-) -> HirStmt {
+pub(super) fn remap_stmt(stmt: &HirStmt, offs: &PoolOffsets) -> HirStmt {
     let kind = match &stmt.kind {
         HirStmtKind::VarDecl { bindings, value } => HirStmtKind::VarDecl {
             bindings: offs.range(*bindings, offs.bindings),

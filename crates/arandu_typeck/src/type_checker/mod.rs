@@ -15,7 +15,9 @@ pub mod solver;
 pub mod synth;
 pub mod types;
 
-pub use info::{DeriveRecipe, EnumPayloadShape, ParamDefault, TypeInfo, translate_type};
+pub use info::{
+    DeriveRecipe, EnumPayloadShape, ParamDefault, TypeInfo, reintern_type_cached, translate_type,
+};
 
 use constraints::{Constraint, ConstraintOrigin};
 use context::TyCtx;

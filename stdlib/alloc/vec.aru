@@ -310,29 +310,6 @@ func Vec.tryPushImpl<T>(v: mut ref Vec<T>, value: T): Result<void, alloc.AllocEr
     return nil
 }
 
-func Vec.pushImpl<T>(v: mut ref Vec<T>, value: T): void {
-    let curLen = v.len
-    if curLen == v.capacity {
-        Vec.growOneImpl<T>(v)
-    }
-    unsafe {
-        let dest = mem.ptrOffset<T>(v.data, curLen as isize)
-        mem.ptrWrite<T>(dest, value)
-    }
-    v.len = curLen + 1
-}
-
-func Vec.popImpl<T>(v: mut ref Vec<T>): Option<T> {
-    if v.len == 0 {
-        return Option.None
-    }
-    v.len = v.len - 1
-    unsafe {
-        let elemPtr = mem.ptrOffset<T>(v.data, v.len as isize)
-        return Option.Some(mem.ptrRead<T>(elemPtr))
-    }
-}
-
 func Vec.getImpl<T>(v: ref Vec<T>, index: usize): Option<ref T> {
     if index >= v.len {
         return Option.None
@@ -423,14 +400,29 @@ func Vec.destroyImpl<T>(v: mut ref Vec<T>): void {
 ///
 /// Allocation failure aborts. Use `tryPush` when the caller must handle failure.
 public func Vec.push<T>(self: mut ref Vec<T>, value: T): void {
-    Vec.pushImpl(self, value)
+    let curLen = self.len
+    if curLen == self.capacity {
+        Vec.growOneImpl<T>(self)
+    }
+    unsafe {
+        let dest = mem.ptrOffset<T>(self.data, curLen as isize)
+        mem.ptrWrite<T>(dest, value)
+    }
+    self.len = curLen + 1
 }
 
 /// Removes and returns the last element, or `None` if empty.
 ///
 /// Capacity remains allocated for reuse; this operation is O(1).
 public func Vec.pop<T>(self: mut ref Vec<T>): Option<T> {
-    return Vec.popImpl(self)
+    if self.len == 0 {
+        return Option.None
+    }
+    self.len = self.len - 1
+    unsafe {
+        let elemPtr = mem.ptrOffset<T>(self.data, self.len as isize)
+        return Option.Some(mem.ptrRead<T>(elemPtr))
+    }
 }
 
 /// Borrows the indexed element as `Some`, or returns `None` out of bounds.

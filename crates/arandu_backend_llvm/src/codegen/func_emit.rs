@@ -287,6 +287,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 "memory(none) "
             } else if meta.memory_attrs.read_only {
                 "memory(read) "
+            } else if meta.memory_attrs.arg_mem_read_write {
+                "memory(argmem: readwrite) "
             } else {
                 ""
             }

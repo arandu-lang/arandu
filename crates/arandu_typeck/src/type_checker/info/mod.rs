@@ -23,7 +23,7 @@ mod query;
 mod translate;
 
 pub use merge::{ItemPlacement, PlacedSegment};
-pub use translate::{import_closures, translate_type};
+pub use translate::{import_closures, reintern_type_cached, translate_type};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EnumPayloadShape {

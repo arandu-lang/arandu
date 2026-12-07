@@ -112,10 +112,11 @@ pub fn optimize_amir_or_exit(
     let mut collector = filter
         .any()
         .then(arandu_middle::remarks::RemarkCollector::new);
-    if let Err(diag) = arandu_mir::optimize_amir_checked_with_remarks(
+    if let Err(diag) = arandu_mir::optimize_amir_checked_with_context(
         amir,
         type_check.symbols.as_ref(),
         &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
         arandu_mir::OptLevel::O1,
         collector.as_mut(),
     ) {
@@ -185,10 +186,11 @@ fn product_amir_impl(
     let mut collector = filter
         .any()
         .then(arandu_middle::remarks::RemarkCollector::new);
-    arandu_mir::optimize_amir_checked_with_remarks(
+    arandu_mir::optimize_amir_checked_with_context(
         &mut amir,
         type_check.symbols.as_ref(),
         &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
         level,
         collector.as_mut(),
     )

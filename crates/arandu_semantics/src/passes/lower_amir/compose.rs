@@ -258,6 +258,17 @@ pub fn compose_function_units(
                 if input.context.symbols.tooling_entrypoints.contains(symbol) {
                     aggregate.symbols_mut().tooling_entrypoints.insert(mapped);
                 }
+                if input.context.symbols.is_cold(*symbol)
+                    || input.context.symbols.is_cold(key.definition)
+                    || input
+                        .context
+                        .type_info
+                        .cold_functions
+                        .contains(&key.definition)
+                {
+                    aggregate.symbols_mut().cold_functions.insert(mapped);
+                    aggregate.type_info_mut().cold_functions.insert(mapped);
+                }
             }
         }
     }

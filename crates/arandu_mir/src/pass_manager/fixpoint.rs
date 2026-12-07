@@ -25,6 +25,7 @@ pub(super) fn run_pipeline_to_fixpoint<F>(
     func: &mut AmirFunc,
     literal_pool: &mut AmirLiteralPool,
     interner: Option<&crate::types::TypeInterner>,
+    types: Option<&dyn crate::layout::StructLayoutProvider>,
     symbols: Option<&SymbolTable>,
     removable_callees: &rustc_hash::FxHashSet<crate::SymbolId>,
     mut remarks: Option<&mut RemarkCollector>,
@@ -47,6 +48,7 @@ where
         {
             let mut resources = PassResources {
                 interner,
+                types,
                 literal_pool: &mut *literal_pool,
                 bump: &mut bump,
                 removable_callees,

@@ -250,6 +250,256 @@ fn ref_param_never_escapes(func: &AmirFunc, param: TempId) -> bool {
     true
 }
 
+/// Returns `true` when every memory access in `func` targets either a local
+/// stack slot (never dereferencing a loaded/indirect pointer) or a single-level
+/// `Deref` of a `Ref`/`RefMut` parameter, with zero calls, traps, or globals.
+///
+/// Crucially, dereferencing a pointer loaded from an argument struct field
+/// (e.g. `v.data[i]`) returns `false` because LLVM's `memory(argmem: readwrite)`
+/// only permits accesses through pointer arguments themselves, not pointers
+/// loaded from their pointees.
+fn function_touches_only_arg_and_stack_memory(
+    func: &AmirFunc,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    aa: &PlaceAliasAnalysis,
+) -> bool {
+    let mut temp_defs = vec![0u32; func.temps.len()];
+    let mut arg_ref_temps = vec![false; func.temps.len()];
+    let mut use_sources: Vec<Option<TempId>> = vec![None; func.temps.len()];
+    let mut local_direct_stores = vec![0u32; func.locals.len()];
+    let mut local_init_temp: Vec<Option<TempId>> = vec![None; func.locals.len()];
+
+    for &p in func
+        .params
+        .iter()
+        .chain(func.receiver.iter().map(|r| &r.temp))
+    {
+        if let Some(meta) = func.temps.get(p.as_usize())
+            && matches!(
+                interner.resolve(meta.ty),
+                ArType::Ref(_) | ArType::RefMut(_)
+            )
+        {
+            arg_ref_temps[p.as_usize()] = true;
+            temp_defs[p.as_usize()] = 1;
+        }
+    }
+
+    for block in &func.blocks {
+        if matches!(
+            block.terminator,
+            AmirTerminator::Suspend { .. } | AmirTerminator::Trap(_)
+        ) {
+            return false;
+        }
+        let mut has_global_ref = false;
+        crate::amir::visit::for_each_terminator_operand(&block.terminator, |op| {
+            if matches!(op, AmirOperand::GlobalRef(_)) {
+                has_global_ref = true;
+            }
+        });
+        if has_global_ref {
+            return false;
+        }
+        for param in func.block_params(block.params) {
+            if let Some(slot) = temp_defs.get_mut(param.id.as_usize()) {
+                *slot += 1;
+            }
+        }
+        for stmt in func.block_stmts(block.id) {
+            match stmt {
+                AmirStmt::Assign { lhs, rhs } => {
+                    if let Some(slot) = temp_defs.get_mut(lhs.as_usize()) {
+                        *slot += 1;
+                    }
+                    if let AmirRvalue::Use(AmirOperand::Copy(src) | AmirOperand::Move(src)) = rhs
+                        && let Some(slot) = use_sources.get_mut(lhs.as_usize())
+                    {
+                        *slot = Some(*src);
+                    }
+                }
+                AmirStmt::Call { lhs: Some(lhs), .. } => {
+                    if let Some(slot) = temp_defs.get_mut(lhs.as_usize()) {
+                        *slot += 1;
+                    }
+                }
+                AmirStmt::Store { lhs, rhs } => {
+                    if let Some(slot) = local_direct_stores.get_mut(lhs.local.as_usize())
+                        && lhs.projections.is_empty()
+                    {
+                        *slot += 1;
+                        if let AmirOperand::Copy(src) | AmirOperand::Move(src) = rhs {
+                            local_init_temp[lhs.local.as_usize()] = Some(*src);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Propagate single-def `Use` copies from direct Ref/RefMut parameters.
+    loop {
+        let mut changed = false;
+        for (idx, src_opt) in use_sources.iter().enumerate() {
+            if !arg_ref_temps[idx]
+                && temp_defs[idx] == 1
+                && let Some(src) = src_opt
+                && *arg_ref_temps.get(src.as_usize()).unwrap_or(&false)
+            {
+                arg_ref_temps[idx] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut arg_ref_locals = vec![false; func.locals.len()];
+    for (li, &stores) in local_direct_stores.iter().enumerate() {
+        if stores == 1
+            && !aa.is_address_taken(LocalId::from_usize(li))
+            && matches!(
+                interner.resolve(func.locals[li].ty),
+                ArType::Ref(_) | ArType::RefMut(_)
+            )
+            && local_init_temp[li]
+                .is_some_and(|t| *arg_ref_temps.get(t.as_usize()).unwrap_or(&false))
+        {
+            arg_ref_locals[li] = true;
+        }
+    }
+
+    let place_is_arg_or_stack = |place: &AmirPlace| -> bool {
+        let Some(local_meta) = func.locals.get(place.local.as_usize()) else {
+            return false;
+        };
+        let deref_count = place
+            .projections
+            .iter()
+            .filter(|p| matches!(p, AmirProjection::Deref))
+            .count();
+        match deref_count {
+            0 => {
+                // Direct stack local: must not index into a slice/mutslice backing buffer
+                // (that loads a pointer from the local and dereferences it).
+                let mut is_slice_like = matches!(
+                    interner.resolve(local_meta.ty),
+                    ArType::Slice(_) | ArType::MutSlice(_) | ArType::Ptr(_)
+                );
+                for proj in &place.projections {
+                    match proj {
+                        AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => {
+                            if is_slice_like {
+                                return false;
+                            }
+                        }
+                        AmirProjection::Field(_)
+                        | AmirProjection::TupleField(_)
+                        | AmirProjection::Variant(_)
+                        | AmirProjection::Payload { .. } => {
+                            // Conservatively disallow Index after fields unless proven fixed array.
+                            is_slice_like = true;
+                        }
+                        AmirProjection::Deref => return false,
+                    }
+                }
+                true
+            }
+            1 => {
+                place.projections.first() == Some(&AmirProjection::Deref)
+                    && *arg_ref_locals.get(place.local.as_usize()).unwrap_or(&false)
+                    && place.projections[1..].iter().all(|p| {
+                        matches!(
+                            p,
+                            AmirProjection::Field(_)
+                                | AmirProjection::TupleField(_)
+                                | AmirProjection::Variant(_)
+                                | AmirProjection::Payload { .. }
+                        )
+                    })
+            }
+            _ => false,
+        }
+    };
+
+    for block in &func.blocks {
+        for stmt in func.block_stmts(block.id) {
+            let eff = stmt_memory_effects(stmt, Some(symbols));
+            if eff.may_trap
+                || eff.may_diverge
+                || eff.allocates
+                || eff.frees
+                || eff.touches_gen_arena
+            {
+                return false;
+            }
+            let mut has_global = false;
+            crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                if matches!(op, AmirOperand::GlobalRef(_)) {
+                    has_global = true;
+                }
+            });
+            if has_global {
+                return false;
+            }
+            match stmt {
+                AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {}
+                AmirStmt::Store { lhs, .. } => {
+                    if !place_is_arg_or_stack(lhs) {
+                        return false;
+                    }
+                }
+                AmirStmt::Assign { rhs, .. } => match rhs {
+                    AmirRvalue::Use(_)
+                    | AmirRvalue::Binary { .. }
+                    | AmirRvalue::Unary { .. }
+                    | AmirRvalue::Select { .. }
+                    | AmirRvalue::VectorOp { .. }
+                    | AmirRvalue::VectorSelect { .. }
+                    | AmirRvalue::VectorCompare { .. }
+                    | AmirRvalue::VectorSplat { .. }
+                    | AmirRvalue::VectorShuffle { .. }
+                    | AmirRvalue::VectorExtractLane { .. }
+                    | AmirRvalue::VectorInsertLane { .. }
+                    | AmirRvalue::VectorBitmask { .. }
+                    | AmirRvalue::FieldAccess { .. }
+                    | AmirRvalue::StructLiteral { .. }
+                    | AmirRvalue::Array { .. }
+                    | AmirRvalue::Tuple { .. }
+                    | AmirRvalue::Discriminant { .. }
+                    | AmirRvalue::EnumPayload { .. }
+                    | AmirRvalue::EnumConstruct { .. }
+                    | AmirRvalue::Len(_)
+                    | AmirRvalue::SliceData(_)
+                    | AmirRvalue::SliceView { .. }
+                    | AmirRvalue::SliceSubslice { .. }
+                    | AmirRvalue::StrBytes { .. }
+                    | AmirRvalue::StrSubslice { .. } => {}
+                    AmirRvalue::Load(place) => {
+                        if !place_is_arg_or_stack(place) {
+                            return false;
+                        }
+                    }
+                    AmirRvalue::Borrow(place) | AmirRvalue::BorrowMut(place) => {
+                        if !place_is_arg_or_stack(place) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                },
+                AmirStmt::Call { .. }
+                | AmirStmt::Destroy(_)
+                | AmirStmt::Free(_)
+                | AmirStmt::ArenaRewind(_) => return false,
+            }
+        }
+    }
+    true
+}
+
 fn compute_func_alias_metadata(
     func: &AmirFunc,
     symbols: &SymbolTable,
@@ -349,6 +599,14 @@ fn compute_func_alias_metadata(
     }
 
     let pure_mem = !has_trap_or_suspend && !has_write_or_effect;
+    let read_none = pure_mem && !has_memory_read;
+    let read_only = pure_mem && has_memory_read;
+    let arg_mem_read_write = !exported
+        && !has_trap_or_suspend
+        && !read_none
+        && !read_only
+        && writes_caller_memory
+        && function_touches_only_arg_and_stack_memory(func, symbols, interner, &aa);
     if !writes_caller_memory {
         for &p in &read_only_params {
             if !no_alias_params.contains(&p) {
@@ -357,8 +615,9 @@ fn compute_func_alias_metadata(
         }
     }
     let memory_attrs = FuncMemoryAttrs {
-        read_none: pure_mem && !has_memory_read,
-        read_only: pure_mem && has_memory_read,
+        read_none,
+        read_only,
+        arg_mem_read_write,
         no_alias_params,
         read_only_params,
     };
@@ -967,6 +1226,242 @@ mod tests {
                 .memory_attrs
                 .read_only_params
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn arg_mem_read_write_accepts_direct_refmut_store_and_rejects_indirect_ptr_or_call() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let ptr_u8_ty = interner.intern(ArType::Ptr(u8_ty));
+        let span = Span::new(0, 0, 0);
+
+        let mut symbols = SymbolTable::new(0);
+        let root = symbols.global_scope();
+        let mut_point_fn = symbols
+            .define(root, "bump_point", SymbolKind::Func, span)
+            .unwrap();
+        let mut_vec_fn = symbols
+            .define(root, "write_vec_buf", SymbolKind::Func, span)
+            .unwrap();
+        let call_fn = symbols
+            .define(root, "calls_other", SymbolKind::Func, span)
+            .unwrap();
+        let point_sym = symbols
+            .define(root, "Point", SymbolKind::Struct, span)
+            .unwrap();
+        let vec_sym = symbols
+            .define(root, "VecLike", SymbolKind::Struct, span)
+            .unwrap();
+        let x_sym = symbols.define(root, "x", SymbolKind::Field, span).unwrap();
+        let data_sym = symbols
+            .define(root, "data", SymbolKind::Field, span)
+            .unwrap();
+
+        let point_ty = interner.intern(ArType::Named(point_sym, crate::hir::IndexRange::empty()));
+        let ref_mut_point = interner.intern(ArType::RefMut(point_ty));
+        let vec_ty = interner.intern(ArType::Named(vec_sym, crate::hir::IndexRange::empty()));
+        let ref_mut_vec = interner.intern(ArType::RefMut(vec_ty));
+
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_l = |id, ty| AmirLocal {
+            id: LocalId::from_usize(id),
+            ty,
+            is_memory: false,
+            symbol: None,
+            span,
+            use_span: None,
+        };
+
+        // 1. Direct `(*p).x = v`: MUST set `arg_mem_read_write = true`.
+        let mut s1 = AmirStmtTable::new();
+        let mut r1 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r1,
+            s1.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::SmallVec::new(),
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r1,
+            s1.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::smallvec![
+                        AmirProjection::Deref,
+                        AmirProjection::Field(x_sym),
+                    ],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(1)),
+            }),
+        );
+        let b1 = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: r1,
+            terminator: AmirTerminator::Return,
+        }];
+        let fn_direct = AmirFunc {
+            symbol: mut_point_fn,
+            return_type: interner.intern(ArType::Void),
+            receiver: None,
+            params: vec![TempId::from_usize(0), TempId::from_usize(1)],
+            locals: vec![mk_l(0, ref_mut_point)],
+            temps: vec![mk_t(0, ref_mut_point), mk_t(1, int_ty)],
+            cfg: compute_cfg_edges(&b1),
+            blocks: b1,
+            block_params: Vec::new(),
+            stmts: s1,
+        };
+
+        // 2. Indirect pointer deref (`tmp = (*v).data; l1 = tmp; *l1 = 1`): MUST be `false`.
+        let mut s2 = AmirStmtTable::new();
+        let mut r2 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::SmallVec::new(),
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(2),
+                rhs: AmirRvalue::Load(AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::smallvec![
+                        AmirProjection::Deref,
+                        AmirProjection::Field(data_sym),
+                    ],
+                }),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(1),
+                    projections: smallvec::SmallVec::new(),
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(2)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r2,
+            s2.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(1),
+                    projections: smallvec::smallvec![AmirProjection::Deref],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(1)),
+            }),
+        );
+        let b2 = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: r2,
+            terminator: AmirTerminator::Return,
+        }];
+        let fn_indirect = AmirFunc {
+            symbol: mut_vec_fn,
+            return_type: interner.intern(ArType::Void),
+            receiver: None,
+            params: vec![TempId::from_usize(0), TempId::from_usize(1)],
+            locals: vec![mk_l(0, ref_mut_vec), mk_l(1, ptr_u8_ty)],
+            temps: vec![mk_t(0, ref_mut_vec), mk_t(1, u8_ty), mk_t(2, ptr_u8_ty)],
+            cfg: compute_cfg_edges(&b2),
+            blocks: b2,
+            block_params: Vec::new(),
+            stmts: s2,
+        };
+
+        // 3. Opaque call: MUST be `false`.
+        let mut s3 = AmirStmtTable::new();
+        let mut r3 = DenseRange::empty();
+        crate::amir::program::extend_block_range(
+            &mut r3,
+            s3.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(0),
+                    projections: smallvec::SmallVec::new(),
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(0)),
+            }),
+        );
+        crate::amir::program::extend_block_range(
+            &mut r3,
+            s3.push(AmirStmt::Call {
+                lhs: None,
+                callee: AmirOperand::FunctionRef(mut_point_fn),
+                args: smallvec::smallvec![
+                    AmirOperand::Copy(TempId::from_usize(0)),
+                    AmirOperand::Copy(TempId::from_usize(1)),
+                ],
+                return_borrow: None,
+            }),
+        );
+        let b3 = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: r3,
+            terminator: AmirTerminator::Return,
+        }];
+        let fn_call = AmirFunc {
+            symbol: call_fn,
+            return_type: interner.intern(ArType::Void),
+            receiver: None,
+            params: vec![TempId::from_usize(0), TempId::from_usize(1)],
+            locals: vec![mk_l(0, ref_mut_point)],
+            temps: vec![mk_t(0, ref_mut_point), mk_t(1, int_ty)],
+            cfg: compute_cfg_edges(&b3),
+            blocks: b3,
+            block_params: Vec::new(),
+            stmts: s3,
+        };
+
+        let prog = AmirProgram {
+            funcs: vec![fn_direct, fn_indirect, fn_call],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let meta = compute_program_alias_metadata(&prog, &symbols, &interner);
+        assert!(
+            meta.for_func(mut_point_fn)
+                .unwrap()
+                .memory_attrs
+                .arg_mem_read_write
+        );
+        assert!(
+            !meta
+                .for_func(mut_vec_fn)
+                .unwrap()
+                .memory_attrs
+                .arg_mem_read_write
+        );
+        assert!(
+            !meta
+                .for_func(call_fn)
+                .unwrap()
+                .memory_attrs
+                .arg_mem_read_write
         );
     }
 }

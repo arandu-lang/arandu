@@ -9,10 +9,11 @@ use super::{
     FunctionPass, OptLevel, PassOutcome, PassResources, PreservedAnalyses, func_remark_name,
     func_remark_span,
 };
+use crate::Diagnostic;
 use crate::amir::AmirFunc;
+use crate::bounds_check_elim::eliminate_bounds_checks_with_analyses_and_types;
 use crate::remarks::MetricValue;
 use crate::{
-    Diagnostic, bounds_check_elim::eliminate_bounds_checks_with_analyses,
     dce::mark_sweep_dce_with_removable_calls, gvn::gvn_with_dominators_counted,
     inst_simplify::inst_simplify, licm::licm_with_analyses,
     loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt,
@@ -387,10 +388,11 @@ impl FunctionPass for BoundsCheckElimPass {
         resources: &mut PassResources<'_>,
     ) -> Result<PassOutcome, Diagnostic> {
         let discharged = resources.interner.map_or(0, |interner| {
-            eliminate_bounds_checks_with_analyses(
+            eliminate_bounds_checks_with_analyses_and_types(
                 func,
                 interner,
                 resources.literal_pool,
+                resources.types,
                 resources.analyses,
             )
         });

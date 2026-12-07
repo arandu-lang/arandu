@@ -1735,3 +1735,57 @@ func main(): int {
         assert_eq!(rc, 42);
     }
 }
+
+#[test]
+fn generic_cold_callee_keeps_cold_noinline_after_monomorphization() {
+    let source = r#"
+@Cold
+func slowPath<T>(x: T, extra: int): int {
+    let mut acc = extra
+    let mut i = 0
+    while i < 8 {
+        acc = acc * 3 + i + 1
+        i = i + 1
+    }
+    return acc
+}
+
+func fastPath<T>(x: T, trigger: bool): int {
+    if trigger {
+        return slowPath<T>(x, 11)
+    }
+    return 42
+}
+
+func main(): int {
+    return fastPath<int>(7, false)
+}
+"#;
+    let program = arandu_parser::parse(source).expect("parse failed");
+    let mut resolution = resolve_for_test(0, &program);
+    std::sync::Arc::make_mut(&mut resolution.symbols).trusted_stdlib = true;
+    let mut tc = type_check(
+        resolution,
+        &program,
+        arandu_semantics::TargetInfo { pointer_width: 64 },
+    );
+    assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
+    let mut hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
+    arandu_semantics::passes::monomorphize::monomorphize_program(&mut tc, &mut hir)
+        .expect("monomorphization failed");
+    let (amir, _) = lower_to_amir_with_interfaces(&mut tc, &hir, 8).expect("AMIR lowering failed");
+    let ir = emit_llvm_ir(&amir, &tc.symbols, &*tc.type_info).expect("LLVM emission failed");
+    assert!(
+        ir.lines().any(|line| {
+            line.starts_with("define ")
+                && line.contains("slowPath")
+                && line.contains("cold")
+                && line.contains("noinline")
+        }),
+        "expected monomorphized slowPath definition to carry `cold noinline`:\n{ir}"
+    );
+    verify(&ir);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
+}

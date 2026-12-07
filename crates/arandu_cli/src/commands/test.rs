@@ -122,8 +122,25 @@ pub fn cmd_project_test_list(
     let sources = project_test_sources(&ctx).map_err(|error| {
         CliFailure::operational("discover test sources", Some(ctx.root.clone()), error)
     })?;
+    let sources: Vec<(PathBuf, String)> = if harness_child && let Some(target_exact) = exact {
+        sources
+            .into_iter()
+            .filter(|(_, module)| {
+                let prefix = format!("{}::{module}::", ctx.name);
+                target_exact
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.contains("::"))
+            })
+            .collect()
+    } else {
+        sources
+    };
     let mut registry = arandu_codegen::testing::TestRegistry::default();
     let mut discovered = Vec::new();
+    let mut case_sources: std::collections::HashMap<
+        String,
+        (PathBuf, arandu_query::SourceFile, String),
+    > = std::collections::HashMap::new();
     for (path, module) in sources {
         let key = path.to_string_lossy().into_owned();
         let file = if let Some(existing) = db.as_source_db().resolve_module_path(&key) {
@@ -155,6 +172,7 @@ pub fn cmd_project_test_list(
                 line,
                 column_utf16,
             });
+            case_sources.insert(id.clone(), (path.clone(), file, case.name.to_string()));
             registry.insert(arandu_codegen::testing::TestEntry {
                 id,
                 function: case.name.to_string(),
@@ -259,6 +277,23 @@ pub fn cmd_project_test_list(
             }
             return Ok(CliSuccess::Done);
         } else {
+            #[cfg(unix)]
+            let passed = if !doc_tests {
+                run_cases_fast_unix(
+                    &db,
+                    &ctx,
+                    vec![exact.to_string()],
+                    &case_sources,
+                    runner,
+                    data_layout,
+                    flags.warnings_as_errors,
+                )
+                .map_err(|error| CliFailure::operational("run tests", None, error))?
+            } else {
+                test_runner::run_cases(&ctx.root, &ctx.stdlib.path, vec![exact.to_string()], runner)
+                    .map_err(|error| CliFailure::operational("run tests", None, error))?
+            };
+            #[cfg(not(unix))]
             let passed = test_runner::run_cases(
                 &ctx.root,
                 &ctx.stdlib.path,
@@ -304,6 +339,23 @@ pub fn cmd_project_test_list(
                 harness_manifest.display(),
             );
         }
+        #[cfg(unix)]
+        let passed = if !doc_tests {
+            run_cases_fast_unix(
+                &db,
+                &ctx,
+                cases,
+                &case_sources,
+                runner,
+                data_layout,
+                flags.warnings_as_errors,
+            )
+            .map_err(|error| CliFailure::operational("run tests", None, error))?
+        } else {
+            test_runner::run_cases(&ctx.root, &ctx.stdlib.path, cases, runner)
+                .map_err(|error| CliFailure::operational("run tests", None, error))?
+        };
+        #[cfg(not(unix))]
         let passed = test_runner::run_cases(&ctx.root, &ctx.stdlib.path, cases, runner)
             .map_err(|error| CliFailure::operational("run tests", None, error))?;
         if !passed {
@@ -485,4 +537,332 @@ pub fn run_exact_test(
         Some(ctx.root.clone()),
         format!("test case `{exact}` could not be compiled"),
     ))
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum CompiledTestFn {
+    Void(unsafe fn()),
+    ResultVoid(unsafe fn() -> *mut u8),
+}
+
+#[cfg(unix)]
+struct CompiledTestFile {
+    _output: <arandu_backend_cranelift::CraneliftBackend as arandu_semantics::CodegenBackend>::CompilationOutput,
+    fns: std::collections::HashMap<String, CompiledTestFn>,
+}
+
+#[cfg(unix)]
+fn compile_test_file(
+    db: &arandu_query::DatabaseImpl,
+    file: arandu_query::SourceFile,
+    data_layout: arandu_middle::layout::DataLayout,
+    warnings_as_errors: bool,
+    function_names: &[&str],
+) -> Result<CompiledTestFile, ()> {
+    let outcome = pipeline_lower_checked(db, file, warnings_as_errors).map_err(|_| ())?;
+    let artifacts = outcome.artifacts;
+    ensure_host_jit_layout(data_layout).map_err(|_| ())?;
+    let backend = arandu_backend_cranelift::CraneliftBackend::try_new().map_err(|_| ())?;
+    let output = arandu_semantics::CodegenBackend::compile(
+        backend,
+        &artifacts.amir,
+        artifacts.type_check.symbols.as_ref(),
+        artifacts.type_check.type_info.as_ref(),
+    )
+    .map_err(|_| ())?;
+
+    let mut fns = std::collections::HashMap::with_capacity(function_names.len());
+    for &function in function_names {
+        let Some(function_def) = artifacts.amir.funcs.iter().find(|func_def| {
+            artifacts
+                .type_check
+                .symbols
+                .get(func_def.symbol)
+                .name
+                .as_str()
+                == function
+        }) else {
+            continue;
+        };
+        let return_type = artifacts
+            .type_check
+            .type_info
+            .type_interner
+            .resolve(function_def.return_type);
+        let symbol = artifacts.type_check.symbols.get(function_def.symbol);
+        let host_name = artifacts.type_check.symbols.host_func_name(symbol);
+        unsafe {
+            if matches!(return_type, arandu_semantics::types::ArType::Void) {
+                if let Some(test_fn) =
+                    arandu_semantics::CompiledCode::get_fn::<unsafe fn()>(&output, host_name)
+                {
+                    fns.insert(function.to_string(), CompiledTestFn::Void(test_fn));
+                }
+            } else if let arandu_semantics::types::ArType::Result(ok, _) = return_type
+                && matches!(
+                    artifacts.type_check.type_info.type_interner.resolve(ok),
+                    arandu_semantics::types::ArType::Void
+                )
+                && let Some(test_fn) = arandu_semantics::CompiledCode::get_fn::<
+                    unsafe fn() -> *mut u8,
+                >(&output, host_name)
+            {
+                fns.insert(function.to_string(), CompiledTestFn::ResultVoid(test_fn));
+            }
+        }
+    }
+
+    Ok(CompiledTestFile {
+        _output: output,
+        fns,
+    })
+}
+
+#[cfg(unix)]
+fn execute_compiled_case(
+    project: &Path,
+    stdlib_root: &Path,
+    id: &str,
+    function_name: &str,
+    sequence: u64,
+    timeout: std::time::Duration,
+    compiled: &Result<CompiledTestFile, ()>,
+) -> arandu_codegen::testing::TestEventV1 {
+    let Ok(compiled_file) = compiled else {
+        // Fallback to child process on compile/lowering failure so diagnostic
+        // formatting and stderr output match `harness_child` identically.
+        return test_runner::process::run_case(project, stdlib_root, id, timeout, sequence, false);
+    };
+    let compiled_fn = compiled_file.fns.get(function_name).copied();
+    test_runner::process::run_forked_case(id, timeout, sequence, move |temp_root| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let started = std::time::Instant::now();
+            arandu_runtime::testing_runtime::init_test_context(id, sequence, Some(temp_root));
+            let exec_res: Result<(), String> = match compiled_fn {
+                Some(CompiledTestFn::Void(test_fn)) => {
+                    unsafe { test_fn() };
+                    Ok(())
+                }
+                Some(CompiledTestFn::ResultVoid(test_fn)) => {
+                    let result = unsafe { test_fn() };
+                    if result.is_null() || unsafe { *(result.cast::<usize>()) } == 0 {
+                        Ok(())
+                    } else {
+                        Err("test returned Result::Err".to_string())
+                    }
+                }
+                None => Err(format!(
+                    "test function `{function_name}` is not callable as `fn() -> void`"
+                )),
+            };
+            let outcome = arandu_runtime::testing_runtime::finish_test_context();
+            let (status, failure) =
+                if outcome.status == arandu_codegen::testing::TestStatus::Skipped {
+                    (
+                        arandu_codegen::testing::TestStatus::Skipped,
+                        outcome.failure,
+                    )
+                } else if outcome.status == arandu_codegen::testing::TestStatus::Failed {
+                    (arandu_codegen::testing::TestStatus::Failed, outcome.failure)
+                } else if let Err(message) = exec_res {
+                    eprintln!("error: {message}");
+                    (
+                        arandu_codegen::testing::TestStatus::Failed,
+                        Some(arandu_codegen::testing::TestFailure::simple(message)),
+                    )
+                } else {
+                    (arandu_codegen::testing::TestStatus::Passed, None)
+                };
+            let event = arandu_codegen::testing::TestEventV1 {
+                sequence,
+                id: id.to_string(),
+                status,
+                duration: started.elapsed(),
+                stdout: arandu_codegen::testing::CapturedOutput {
+                    bytes: Vec::new(),
+                    truncated: false,
+                },
+                stderr: arandu_codegen::testing::CapturedOutput {
+                    bytes: Vec::new(),
+                    truncated: false,
+                },
+                failure,
+                secondary_failures: outcome.secondary_failures,
+                logs: outcome.logs,
+                logs_truncated: outcome.logs_truncated,
+            };
+            let _ = test_runner::send_child_event(sequence, &event);
+            if status == arandu_codegen::testing::TestStatus::Failed {
+                1
+            } else {
+                0
+            }
+        }));
+        result.unwrap_or(101)
+    })
+}
+
+#[cfg(unix)]
+fn run_cases_fast_unix(
+    db: &arandu_query::DatabaseImpl,
+    ctx: &project::ProjectContext,
+    mut cases: Vec<String>,
+    case_sources: &std::collections::HashMap<String, (PathBuf, arandu_query::SourceFile, String)>,
+    options: &test_runner::RunnerOptions,
+    data_layout: arandu_middle::layout::DataLayout,
+    warnings_as_errors: bool,
+) -> Result<bool, String> {
+    use arandu_codegen::testing::TestStatus;
+    use std::sync::atomic::Ordering;
+
+    if cases.is_empty() {
+        if options.format == test_runner::TestOutputFormat::Human {
+            test_runner::reporters::human::report_run_header_human(0);
+        }
+        let empty_events: Vec<arandu_codegen::testing::TestEventV1> = Vec::new();
+        test_runner::reporters::report(&empty_events, options)?;
+        return Ok(true);
+    }
+
+    let total = cases.len();
+    if options.format == test_runner::TestOutputFormat::Human {
+        test_runner::reporters::human::report_run_header_human(total);
+    }
+
+    test_runner::process::deterministic_shuffle(&mut cases, options.seed);
+    let mut events = Vec::with_capacity(total);
+
+    if options.fail_fast {
+        let mut compiled_cache: std::collections::HashMap<PathBuf, Result<CompiledTestFile, ()>> =
+            std::collections::HashMap::new();
+        let mut funcs_by_path: std::collections::HashMap<PathBuf, Vec<&str>> =
+            std::collections::HashMap::new();
+        for id in &cases {
+            if let Some((path, _, func)) = case_sources.get(id) {
+                funcs_by_path
+                    .entry(path.clone())
+                    .or_default()
+                    .push(func.as_str());
+            }
+        }
+        for (index, id) in cases.iter().enumerate() {
+            if test_runner::process::CANCELLED.load(Ordering::Acquire) {
+                break;
+            }
+            let sequence = u64::try_from(index).unwrap_or(u64::MAX);
+            let event = if let Some((path, file, func)) = case_sources.get(id) {
+                let compiled = compiled_cache.entry(path.clone()).or_insert_with(|| {
+                    let fns = funcs_by_path.get(path).map_or(&[][..], Vec::as_slice);
+                    compile_test_file(db, *file, data_layout, warnings_as_errors, fns)
+                });
+                execute_compiled_case(
+                    &ctx.root,
+                    &ctx.stdlib.path,
+                    id,
+                    func,
+                    sequence,
+                    options.timeout,
+                    compiled,
+                )
+            } else {
+                test_runner::process::run_case(
+                    &ctx.root,
+                    &ctx.stdlib.path,
+                    id,
+                    options.timeout,
+                    sequence,
+                    false,
+                )
+            };
+            let is_failure = !matches!(event.status, TestStatus::Passed | TestStatus::Skipped);
+            if options.format == test_runner::TestOutputFormat::Human {
+                test_runner::reporters::human::report_case_human(&event, events.len() + 1, total);
+            }
+            events.push(event);
+            if is_failure {
+                break;
+            }
+        }
+    } else {
+        // Group by file while keeping only one compiled JIT module alive at a time.
+        type FileTestBatch = (arandu_query::SourceFile, Vec<(u64, String, String)>);
+        let mut file_order: Vec<PathBuf> = Vec::new();
+        let mut file_batches: std::collections::HashMap<PathBuf, FileTestBatch> =
+            std::collections::HashMap::new();
+        let mut fallback_cases: Vec<(u64, String)> = Vec::new();
+
+        for (index, id) in cases.into_iter().enumerate() {
+            let sequence = u64::try_from(index).unwrap_or(u64::MAX);
+            if let Some((path, file, func)) = case_sources.get(&id) {
+                if let Some((_, list)) = file_batches.get_mut(path) {
+                    list.push((sequence, id, func.clone()));
+                } else {
+                    file_order.push(path.clone());
+                    file_batches.insert(path.clone(), (*file, vec![(sequence, id, func.clone())]));
+                }
+            } else {
+                fallback_cases.push((sequence, id));
+            }
+        }
+
+        for path in file_order {
+            if test_runner::process::CANCELLED.load(Ordering::Acquire) {
+                break;
+            }
+            let Some((file, batch)) = file_batches.remove(&path) else {
+                continue;
+            };
+            let func_names: Vec<&str> = batch.iter().map(|(_, _, f)| f.as_str()).collect();
+            let compiled =
+                compile_test_file(db, file, data_layout, warnings_as_errors, &func_names);
+            for (sequence, id, func) in batch {
+                if test_runner::process::CANCELLED.load(Ordering::Acquire) {
+                    break;
+                }
+                let event = execute_compiled_case(
+                    &ctx.root,
+                    &ctx.stdlib.path,
+                    &id,
+                    &func,
+                    sequence,
+                    options.timeout,
+                    &compiled,
+                );
+                if options.format == test_runner::TestOutputFormat::Human {
+                    test_runner::reporters::human::report_case_human(
+                        &event,
+                        events.len() + 1,
+                        total,
+                    );
+                }
+                events.push(event);
+            }
+        }
+
+        for (sequence, id) in fallback_cases {
+            if test_runner::process::CANCELLED.load(Ordering::Acquire) {
+                break;
+            }
+            let event = test_runner::process::run_case(
+                &ctx.root,
+                &ctx.stdlib.path,
+                &id,
+                options.timeout,
+                sequence,
+                false,
+            );
+            if options.format == test_runner::TestOutputFormat::Human {
+                test_runner::reporters::human::report_case_human(&event, events.len() + 1, total);
+            }
+            events.push(event);
+        }
+    }
+
+    events.sort_by(|left, right| left.id.cmp(&right.id));
+    test_runner::reporters::report(&events, options)?;
+
+    Ok(events
+        .iter()
+        .all(|event| matches!(event.status, TestStatus::Passed | TestStatus::Skipped)))
 }

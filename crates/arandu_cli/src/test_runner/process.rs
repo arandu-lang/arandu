@@ -2,7 +2,7 @@
 
 use arandu_codegen::testing::{TestEventV1, TestFailure, TestStatus};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -168,7 +168,7 @@ fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> &str {
         .unwrap_or("non-string panic payload")
 }
 
-fn run_case(
+pub(crate) fn run_case(
     project: &Path,
     stdlib_root: &Path,
     id: &str,
@@ -177,27 +177,17 @@ fn run_case(
     doc_tests: bool,
 ) -> TestEventV1 {
     let started = Instant::now();
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp_root = std::env::temp_dir().join(format!(
-        "arandu-test-run-{}-{sequence}-{nonce}",
-        blake3::hash(id.as_bytes()).to_hex()
-    ));
-    if let Err(error) = fs::create_dir(&temp_root) {
-        return failed_event(
-            sequence,
-            id,
-            started,
-            TestStatus::Crashed,
-            format!("failed creating test sandbox: {error}"),
-        );
-    }
+    let temp_root = match create_temp_root(id, sequence) {
+        Ok(path) => path,
+        Err(error) => {
+            return failed_event(sequence, id, started, TestStatus::Crashed, error);
+        }
+    };
 
     let (parent_reader, child_stdio) = match create_ipc_pipe_pair() {
         Ok(pair) => pair,
         Err(error) => {
+            let _ = fs::remove_dir_all(&temp_root);
             return failed_event(
                 sequence,
                 id,
@@ -211,6 +201,7 @@ fn run_case(
     let executable = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
+            let _ = fs::remove_dir_all(&temp_root);
             return failed_event(
                 sequence,
                 id,
@@ -249,6 +240,7 @@ fn run_case(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            let _ = fs::remove_dir_all(&temp_root);
             return failed_event(
                 sequence,
                 id,
@@ -269,6 +261,39 @@ fn run_case(
     let stderr = join_capture(stderr_handle);
     let _ = fs::remove_dir_all(&temp_root);
 
+    assemble_event(
+        sequence,
+        id,
+        started,
+        status_outcome,
+        frame_result,
+        stdout,
+        stderr,
+    )
+}
+
+fn create_temp_root(id: &str, sequence: u64) -> Result<std::path::PathBuf, String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_root = std::env::temp_dir().join(format!(
+        "arandu-test-run-{}-{sequence}-{nonce}",
+        blake3::hash(id.as_bytes()).to_hex()
+    ));
+    fs::create_dir(&temp_root).map_err(|error| format!("failed creating test sandbox: {error}"))?;
+    Ok(temp_root)
+}
+
+fn assemble_event(
+    sequence: u64,
+    id: &str,
+    started: Instant,
+    status_outcome: WaitOutcome,
+    frame_result: Result<TestEventV1, String>,
+    stdout: arandu_codegen::testing::CapturedOutput,
+    stderr: arandu_codegen::testing::CapturedOutput,
+) -> TestEventV1 {
     let (event_status, failure, secondary_failures, logs, logs_truncated) = match status_outcome {
         WaitOutcome::TimedOut => (
             TestStatus::TimedOut,
@@ -318,6 +343,209 @@ fn run_case(
         logs,
         logs_truncated,
     }
+}
+
+/// Runs a single pre-compiled test case in an isolated forked child process.
+///
+/// Precondition: the caller MUST be single-threaded (no concurrent background
+/// threads mutating locks/allocators) at the moment this is called. All reader
+/// threads spawned internally are joined before returning.
+#[cfg(unix)]
+pub(crate) fn run_forked_case<F>(
+    id: &str,
+    timeout: Duration,
+    sequence: u64,
+    child_exec: F,
+) -> TestEventV1
+where
+    F: FnOnce(std::path::PathBuf) -> i32,
+{
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::ExitStatusExt;
+
+    let started = Instant::now();
+    let temp_root = match create_temp_root(id, sequence) {
+        Ok(path) => path,
+        Err(error) => {
+            return failed_event(sequence, id, started, TestStatus::Crashed, error);
+        }
+    };
+
+    let (mut parent_stream, child_stream) = match UnixStream::pair() {
+        Ok(pair) => pair,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp_root);
+            return failed_event(
+                sequence,
+                id,
+                started,
+                TestStatus::Crashed,
+                format!("failed creating IPC socketpair: {error}"),
+            );
+        }
+    };
+
+    let mut stdout_fds = [-1_i32; 2];
+    if unsafe { libc::pipe(stdout_fds.as_mut_ptr()) } != 0 {
+        let err = std::io::Error::last_os_error();
+        let _ = fs::remove_dir_all(&temp_root);
+        return failed_event(
+            sequence,
+            id,
+            started,
+            TestStatus::Crashed,
+            format!("failed creating stdout pipe: {err}"),
+        );
+    }
+
+    let mut stderr_fds = [-1_i32; 2];
+    if unsafe { libc::pipe(stderr_fds.as_mut_ptr()) } != 0 {
+        let err = std::io::Error::last_os_error();
+        unsafe {
+            libc::close(stdout_fds[0]);
+            libc::close(stdout_fds[1]);
+        }
+        let _ = fs::remove_dir_all(&temp_root);
+        return failed_event(
+            sequence,
+            id,
+            started,
+            TestStatus::Crashed,
+            format!("failed creating stderr pipe: {err}"),
+        );
+    }
+
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+    }
+
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        let err = std::io::Error::last_os_error();
+        unsafe {
+            libc::close(stdout_fds[0]);
+            libc::close(stdout_fds[1]);
+            libc::close(stderr_fds[0]);
+            libc::close(stderr_fds[1]);
+        }
+        let _ = fs::remove_dir_all(&temp_root);
+        return failed_event(
+            sequence,
+            id,
+            started,
+            TestStatus::Crashed,
+            format!("failed forking test child: {err}"),
+        );
+    }
+
+    if pid == 0 {
+        unsafe {
+            libc::setpgid(0, 0);
+            libc::close(stdout_fds[0]);
+            libc::close(stderr_fds[0]);
+        }
+        drop(parent_stream);
+
+        let ipc_fd = child_stream.as_raw_fd();
+        unsafe {
+            if ipc_fd != libc::STDIN_FILENO {
+                libc::dup2(ipc_fd, libc::STDIN_FILENO);
+            }
+            if stdout_fds[1] != libc::STDOUT_FILENO {
+                libc::dup2(stdout_fds[1], libc::STDOUT_FILENO);
+                if stdout_fds[1] > 2 {
+                    libc::close(stdout_fds[1]);
+                }
+            }
+            if stderr_fds[1] != libc::STDERR_FILENO {
+                libc::dup2(stderr_fds[1], libc::STDERR_FILENO);
+                if stderr_fds[1] > 2 {
+                    libc::close(stderr_fds[1]);
+                }
+            }
+        }
+        if ipc_fd > 2 {
+            drop(child_stream);
+        } else {
+            std::mem::forget(child_stream);
+        }
+
+        let code = child_exec(temp_root);
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        unsafe {
+            libc::fflush(std::ptr::null_mut());
+            libc::_exit(code);
+        }
+    }
+
+    // Parent process.
+    drop(child_stream);
+    unsafe {
+        libc::close(stdout_fds[1]);
+        libc::close(stderr_fds[1]);
+    }
+    let stdout_file = unsafe { std::fs::File::from_raw_fd(stdout_fds[0]) };
+    let stderr_file = unsafe { std::fs::File::from_raw_fd(stderr_fds[0]) };
+    let stdout_handle = drain(Some(stdout_file));
+    let stderr_handle = drain(Some(stderr_file));
+
+    let (frame_tx, frame_rx) = mpsc::channel::<Result<TestEventV1, String>>();
+    let id_clone = id.to_string();
+    let ipc_handle = thread::spawn(move || {
+        let result = read_ipc_frame(&mut parent_stream, sequence, &id_clone);
+        let _ = frame_tx.send(result);
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status_outcome = loop {
+        if CANCELLED.load(Ordering::Acquire) || Instant::now() >= deadline {
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
+            let mut raw_status: libc::c_int = 0;
+            loop {
+                let res = unsafe { libc::waitpid(pid, &mut raw_status, 0) };
+                if res >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    break;
+                }
+            }
+            break WaitOutcome::TimedOut;
+        }
+        let mut raw_status: libc::c_int = 0;
+        let res = unsafe { libc::waitpid(pid, &mut raw_status, libc::WNOHANG) };
+        if res == pid {
+            break WaitOutcome::Exited(std::process::ExitStatus::from_raw(raw_status));
+        }
+        if res < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            break WaitOutcome::Exited(std::process::ExitStatus::from_raw(0));
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+
+    let frame_result = match status_outcome {
+        WaitOutcome::Exited(_) => frame_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|_| Err("child exited without sending IPC control frame".to_string())),
+        WaitOutcome::TimedOut => frame_rx
+            .recv_timeout(Duration::from_millis(200))
+            .unwrap_or_else(|_| Err("process timed out without IPC frame".to_string())),
+    };
+    let _ = ipc_handle.join();
+    let stdout = join_capture(stdout_handle);
+    let stderr = join_capture(stderr_handle);
+    let _ = fs::remove_dir_all(&temp_root);
+
+    assemble_event(
+        sequence,
+        id,
+        started,
+        status_outcome,
+        frame_result,
+        stdout,
+        stderr,
+    )
 }
 
 enum WaitOutcome {

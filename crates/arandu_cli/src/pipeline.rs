@@ -342,6 +342,39 @@ pub fn handle_accumulated_diags(
     render_nonfatal_diagnostics(db, &deduped, filepath);
 }
 
+fn collect_other_file_parse_errors(
+    db: &dyn arandu_query::db::ArandCompilerDb,
+    entry_file: arandu_query::db::SourceFile,
+) -> Vec<arandu_middle::Diagnostic> {
+    let Some(impl_db) = db.as_db_impl() else {
+        return Vec::new();
+    };
+    let entry_id = *entry_file.file_id(db);
+    let stdlib_root = impl_db.stdlib_root();
+    let mut by_id = std::collections::BTreeMap::new();
+    for (_key, sf) in impl_db.registered_source_files() {
+        let fid = *sf.file_id(db);
+        if fid == entry_id {
+            continue;
+        }
+        if let Some(root) = &stdlib_root
+            && sf.path(db).starts_with(root)
+        {
+            continue;
+        }
+        by_id.entry(fid).or_insert(sf);
+    }
+    let mut errors = Vec::new();
+    for sf in by_id.into_values() {
+        for diag in arandu_query::passes::parse_diagnostics(db, sf).iter() {
+            if matches!(diag.severity, arandu_middle::Severity::Error) && !errors.contains(diag) {
+                errors.push(diag.clone());
+            }
+        }
+    }
+    errors
+}
+
 /// Pure, non-emitting pipeline boundary used by parallel CLI orchestration.
 /// Diagnostics are returned to the caller so observable output can be emitted
 /// later in stable input order.
@@ -375,6 +408,11 @@ pub fn pipeline_lower_checked(
         .iter()
         .any(|diagnostic| matches!(diagnostic.severity, arandu_middle::Severity::Error))
     {
+        let mut parse_errors = collect_other_file_parse_errors(db, file);
+        if !parse_errors.is_empty() {
+            parse_errors.extend(diagnostics);
+            return Err(parse_errors);
+        }
         return Err(diagnostics);
     }
 

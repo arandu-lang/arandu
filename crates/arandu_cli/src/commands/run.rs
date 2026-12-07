@@ -315,11 +315,10 @@ fn tool_available(name: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-pub fn cmd_single_file_dispatch(
+fn validate_dispatch_flags(
     command: &str,
-    target_path: &Path,
     inv: &crate::args::CliInvocation,
-) -> CliResult {
+) -> Result<(), CliFailure> {
     if inv.project_flags.size && inv.debug {
         return Err(CliFailure::usage(
             "`--size` cannot be combined with `--debug`",
@@ -365,6 +364,82 @@ pub fn cmd_single_file_dispatch(
             None => {}
         }
     }
+    Ok(())
+}
+
+/// Inspect AMIR or emit LLVM IR for a whole package rooted at `start`.
+pub fn cmd_project_inspect(
+    command: &str,
+    start: &Path,
+    inv: &crate::args::CliInvocation,
+) -> CliResult {
+    validate_dispatch_flags(command, inv)?;
+    let explain = arandu_base::EXPLAIN_REBUILD.load(std::sync::atomic::Ordering::Relaxed);
+    let want_status = inv.project_flags.verbose || explain;
+    let (mut db, rebuild_log) = if want_status {
+        let (db, log) = arandu_query::db::DatabaseImpl::with_rebuild_log();
+        (db, Some(log))
+    } else {
+        (arandu_query::db::DatabaseImpl::new(), None)
+    };
+    if let Some(triple) = &inv.project_flags.target {
+        let identity = arandu_middle::db::TargetIdentity::from_triple(triple)
+            .unwrap_or_else(|error| fail_usage(error));
+        db.set_target_identity(identity);
+    }
+    db.set_target_config(inv.data_layout);
+    let ctx = match project::load_project(&mut db, start, &inv.project_flags) {
+        Ok(c) => c,
+        Err(e) => {
+            return Err(CliFailure::operational(
+                "load project",
+                Some(start.into()),
+                e,
+            ));
+        }
+    };
+    let mut registry = arandu_base::SourceRegistry::default();
+    let (file, filepath) = open_entry_file(&db, &mut registry, &ctx.entry_path);
+    match command {
+        "amir" => run_dispatch::emit_amir_for_file(
+            &db,
+            file,
+            &filepath,
+            &inv.project_flags,
+            inv.genref_report,
+            inv.debug,
+            inv.cfg,
+            inv.ascii,
+            inv.opt,
+        ),
+        "emit-llvm" => run_dispatch::emit_llvm_for_file(
+            &db,
+            file,
+            &filepath,
+            &inv.project_flags,
+            inv.genref_report,
+            inv.opt,
+        ),
+        _ => unreachable!("cmd_project_inspect called with unexpected command `{command}`"),
+    }
+    if !inv.project_flags.quiet
+        && inv.project_flags.verbose
+        && let Some(log) = &rebuild_log
+    {
+        eprintln!("{}", log.status_line());
+    }
+    if explain && let Some(log) = rebuild_log {
+        eprint!("{}", log.format_summary(true, 12));
+    }
+    Ok(CliSuccess::Done)
+}
+
+pub fn cmd_single_file_dispatch(
+    command: &str,
+    target_path: &Path,
+    inv: &crate::args::CliInvocation,
+) -> CliResult {
+    validate_dispatch_flags(command, inv)?;
     let parallel = inv.parallel;
     let debug = inv.debug;
     let opt = inv.opt;
@@ -602,6 +677,23 @@ pub fn cmd_project_check(
         if let Some(sf) = db.source_file_by_path(&key) {
             module_files.push((sf, key));
         }
+    }
+    module_files[1..].sort_by(|a, b| a.1.cmp(&b.1));
+    // Surface lexical/syntactic parse errors across all package modules before
+    // running type_check on `main.aru` so an imported submodule syntax error
+    // is never hidden behind cascading `M002` errors in the entry point.
+    let mut parse_errors = Vec::new();
+    for (sf, _) in &module_files {
+        for diag in arandu_query::passes::parse_diagnostics(&db, *sf).iter() {
+            if matches!(diag.severity, arandu_middle::Severity::Error)
+                && !parse_errors.contains(diag)
+            {
+                parse_errors.push(diag.clone());
+            }
+        }
+    }
+    if !parse_errors.is_empty() {
+        render_pipeline_failure(&db, parse_errors, &filepath);
     }
     if parallel {
         let db_mutex = std::sync::Mutex::new(db);

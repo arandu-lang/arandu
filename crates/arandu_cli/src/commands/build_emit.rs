@@ -186,8 +186,7 @@ pub(super) fn emit_llvm_artifact(
             format!("failed to write temporary LLVM IR: {error}"),
         ));
     }
-    // Keep a copy under the package target for inspection (`emit-llvm` is
-    // file-scoped and cannot resolve `self.*` package modules).
+    // Keep a copy under the package target for direct inspection.
     let ir_dump = ctx.root.join("target").join("llvm-ir").join(format!(
         "{}-{}.ll",
         ctx.name,

@@ -640,9 +640,24 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                 inv.data_layout,
             );
         }
-        "check" | "run"
+        "check" | "run" | "amir" | "emit-llvm"
             if inv.args.len() == 2 || is_project_target(inv.args.get(2).map(String::as_str)) =>
         {
+            if matches!(command, "amir" | "emit-llvm") {
+                if let Some(option) = inv.args[2..].iter().find(|arg| arg.starts_with('-')) {
+                    fail_usage(unknown_option_error(
+                        option,
+                        Some(command),
+                        &["--stdlib-path", "--cache-dir", "--layout", "--target"],
+                    ));
+                }
+                if inv.args.len() > 3 {
+                    fail_usage(format!("usage: arandu {command} [package-path | file.aru]"));
+                }
+                if inv.parallel {
+                    fail_usage("--parallel is supported only for 'arandu check'");
+                }
+            }
             let start = if inv.args.len() >= 3 {
                 PathBuf::from(&inv.args[2])
             } else {
@@ -661,6 +676,8 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                     inv.genref_report,
                     inv.data_layout,
                 );
+            } else if matches!(command, "amir" | "emit-llvm") {
+                return run::cmd_project_inspect(command, &start, &inv);
             } else {
                 if inv.parallel {
                     fail_usage("--parallel is supported only for 'arandu check'");

@@ -353,31 +353,28 @@ fn index_proven_in_bounds(
         None
     };
 
-    let non_negative = if is_unsigned(func, index_temp, interner) || reverse_pred.is_some() {
-        true
-    } else if facts.iter().any(|f| {
-        matches!(
-            *f,
-            GuardFact::LtConst(t, limit) if t == index && limit <= i64::MAX as u64
-        )
-    }) && matches!(
+    let nonneg_bitand = matches!(
         values.definition[index.as_usize()],
         Some(AmirRvalue::Binary {
             op: BinaryOp::BitAnd,
             ..
         })
-    ) {
-        true
-    } else if is_signed_integer(func, index_temp, interner) {
-        vra.as_ref().is_some_and(|info| {
-            info.is_non_negative(block_id, index_temp)
-                || values
-                    .root(index_temp)
-                    .is_some_and(|root| info.is_non_negative(block_id, root))
-        })
-    } else {
-        false
-    };
+    ) && facts.iter().any(|f| {
+        matches!(
+            *f,
+            GuardFact::LtConst(t, limit) if t == index && limit <= i64::MAX as u64
+        )
+    });
+    let non_negative = is_unsigned(func, index_temp, interner)
+        || reverse_pred.is_some()
+        || nonneg_bitand
+        || (is_signed_integer(func, index_temp, interner)
+            && vra.as_ref().is_some_and(|info| {
+                info.is_non_negative(block_id, index_temp)
+                    || values
+                        .root(index_temp)
+                        .is_some_and(|root| info.is_non_negative(block_id, root))
+            }));
     if !non_negative {
         return false;
     }

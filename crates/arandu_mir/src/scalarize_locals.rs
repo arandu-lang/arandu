@@ -24,7 +24,7 @@ struct Plan {
 fn scalar(ty: TypeId, interner: &TypeInterner) -> bool {
     matches!(
         interner.resolve(ty),
-        ArType::Primitive(Primitive::Bool | Primitive::Char)
+        ArType::Primitive(Primitive::Bool | Primitive::Char) | ArType::Vector(_)
     ) || matches!(interner.resolve(ty), ArType::Primitive(primitive) if primitive.is_numeric())
 }
 fn index(place: &AmirPlace, names: &[smol_str::SmolStr], symbols: &SymbolTable) -> Option<usize> {

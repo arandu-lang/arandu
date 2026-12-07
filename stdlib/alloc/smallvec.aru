@@ -233,10 +233,10 @@ public func SmallVec4.push<T>(self: mut ref SmallVec4<T>, val: T): void {
 }
 
 func get<Element: marker.Copy>(self: ref SmallVec4<Element>, index: usize): Option<Element> {
-    if index >= self.len {
+    let items = self.asSlice()
+    if index >= items.len {
         return Option.None
     }
-    let items = self.asSlice()
     return Option.Some(items[index])
 }
 
@@ -253,10 +253,10 @@ public func SmallVec4.getCopy<Element: marker.Copy>(self: ref SmallVec4<Element>
 }
 
 func getRef<T>(self: ref SmallVec4<T>, index: usize): Option<ref T> {
-    if index >= self.len {
+    let items = self.asSlice()
+    if index >= items.len {
         return Option.None
     }
-    let items = self.asSlice()
     return Option.Some(ref items[index])
 }
 

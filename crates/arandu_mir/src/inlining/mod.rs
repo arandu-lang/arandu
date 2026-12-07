@@ -199,6 +199,30 @@ pub fn inline_leaf_functions_with_budget_and_remarks(
         // where there were 16. Only accept a callee whose every nested target is
         // itself inlinable or lowered inline by codegen; recompute to a fixpoint
         // so a wrapper around a wrapper is admitted once the inner one qualifies.
+        let defined_syms: rustc_hash::FxHashSet<crate::SymbolId> =
+            program.funcs.iter().map(|f| f.symbol).collect();
+        let mut no_opaque: rustc_hash::FxHashSet<crate::SymbolId> = defined_syms.clone();
+        loop {
+            let mut removed = false;
+            for func in &program.funcs {
+                if !no_opaque.contains(&func.symbol) {
+                    continue;
+                }
+                let ok = nested_call_targets(func).iter().all(|sym| {
+                    no_opaque.contains(sym)
+                        || inline_intrinsics.contains(sym)
+                        || cold_functions.contains(sym)
+                });
+                if !ok {
+                    no_opaque.remove(&func.symbol);
+                    removed = true;
+                }
+            }
+            if !removed {
+                break;
+            }
+        }
+
         let mut changed = true;
         while changed {
             changed = false;
@@ -211,10 +235,12 @@ pub fn inline_leaf_functions_with_budget_and_remarks(
                 else {
                     continue;
                 };
+                let thin_wrapper = cost::is_thin_single_call_wrapper(func, inline_intrinsics);
                 let all_nested_inlinable = nested_call_targets(func).iter().all(|sym| {
                     eligible.contains_key(sym)
                         || inline_intrinsics.contains(sym)
                         || cold_functions.contains(sym)
+                        || (thin_wrapper && no_opaque.contains(sym))
                 });
                 if all_nested_inlinable {
                     eligible.insert(func.symbol, (idx, cost));

@@ -400,7 +400,9 @@ impl RangeSolver<'_> {
         let primitive = match self.interner.resolve(ty) {
             ArType::IntLiteral => Primitive::Int,
             ArType::Primitive(Primitive::USize) => return Some((0, i128::from(u32::MAX), false)),
-            ArType::Primitive(Primitive::ISize) => return None,
+            ArType::Primitive(Primitive::ISize) => {
+                return Some((i128::from(i32::MIN), i128::from(i32::MAX), true));
+            }
             ArType::Primitive(p) if p.is_integer() => p,
             _ => return None,
         };
@@ -511,17 +513,38 @@ impl RangeSolver<'_> {
             },
         };
 
+        let lhs_bounds = lhs_ty.and_then(|t| self.type_bounds(t));
         let refined = match (eff_op, rhs_range) {
             (BinaryOp::Lt, RangeLattice::Range(r)) => {
-                let upper = r.max.saturating_sub(1);
+                let mut upper = r.max.saturating_sub(1);
+                if let Some((_, t_max, _)) = lhs_bounds {
+                    upper = upper.min(t_max - 1);
+                }
                 base.intersect(IntRange::from_bounds(base.min, upper))
+            }
+            (BinaryOp::Lt, RangeLattice::Top) => {
+                if let Some((_, t_max, _)) = lhs_bounds {
+                    base.intersect(IntRange::from_bounds(base.min, t_max - 1))
+                } else {
+                    Some(base)
+                }
             }
             (BinaryOp::LtEqual, RangeLattice::Range(r)) => {
                 base.intersect(IntRange::from_bounds(base.min, r.max))
             }
             (BinaryOp::Gt, RangeLattice::Range(r)) => {
-                let lower = r.min.saturating_add(1);
+                let mut lower = r.min.saturating_add(1);
+                if let Some((t_min, _, _)) = lhs_bounds {
+                    lower = lower.max(t_min + 1);
+                }
                 base.intersect(IntRange::from_bounds(lower, base.max))
+            }
+            (BinaryOp::Gt, RangeLattice::Top) => {
+                if let Some((t_min, _, _)) = lhs_bounds {
+                    base.intersect(IntRange::from_bounds(t_min + 1, base.max))
+                } else {
+                    Some(base)
+                }
             }
             (BinaryOp::GtEqual, RangeLattice::Range(r)) => {
                 base.intersect(IntRange::from_bounds(r.min, base.max))

@@ -23,12 +23,12 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 let no = self.translate_operand(if_false, Some(ty));
                 let flags =
                     MemFlagsData::new().with_endianness(cranelift_codegen::ir::Endianness::Little);
-                let yes = self.builder.ins().bitcast(I8X16, flags, yes);
-                let no = self.builder.ins().bitcast(I8X16, flags, no);
-                let yes = self.builder.ins().band(mask, yes);
-                let no = self.builder.ins().band_not(no, mask);
-                let bits = self.builder.ins().bor(yes, no);
-                self.builder.ins().bitcast(ty, flags, bits)
+                let mask = if self.builder.func.dfg.value_type(mask) == ty {
+                    mask
+                } else {
+                    self.builder.ins().bitcast(ty, flags, mask)
+                };
+                self.builder.ins().bitselect(mask, yes, no)
             }
             AmirRvalue::VectorCompare { op, left, right } => {
                 let shape = self.get_operand_ar_type(left);

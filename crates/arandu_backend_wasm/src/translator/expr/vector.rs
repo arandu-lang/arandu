@@ -49,10 +49,12 @@ impl<'a> FuncTranslator<'a> {
                 self.code.push(Instruction::I8x16Bitmask);
             }
             AmirRvalue::VectorLoadUnaligned { source } => {
-                let u8_ty = self
-                    .interner
-                    .intern(ArType::Primitive(arandu_middle::types::Primitive::U8));
-                let slice_ty = self.interner.intern(ArType::Slice(u8_ty));
+                let lane = match self.interner.resolve(result_ty) {
+                    ArType::Vector(shape) => shape.lane(),
+                    _ => arandu_middle::types::Primitive::U8,
+                };
+                let elem_ty = self.interner.intern(ArType::Primitive(lane));
+                let slice_ty = self.interner.intern(ArType::Slice(elem_ty));
                 self.emit_operand(source, slice_ty);
                 self.code.push(Instruction::Drop);
                 self.code.push(Instruction::V128Load(wasm_encoder::MemArg {
@@ -61,6 +63,18 @@ impl<'a> FuncTranslator<'a> {
                     target: wasm_encoder::MemArgTarget::Memory(0),
                     ordering: None,
                 }));
+            }
+            AmirRvalue::VectorUnary { op, operand } => {
+                self.emit_vector_unary(*op, operand, result_ty);
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                self.emit_vector_shift(*op, vector, amount, result_ty);
+            }
+            AmirRvalue::VectorFma { a, b, c } => {
+                self.emit_vector_fma(a, b, c, result_ty);
+            }
+            AmirRvalue::VectorReduce { op, vector } => {
+                self.emit_vector_reduce(*op, vector);
             }
             _ => unreachable!(),
         }

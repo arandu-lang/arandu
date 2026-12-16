@@ -89,8 +89,12 @@ impl LowerCtx<'_> {
                     *arg = Self::resolve_operand(redirected_temps, *arg);
                 }
             }
-            AmirStmt::Free(op) => {
+            AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => {
                 *op = Self::resolve_operand(redirected_temps, *op);
+            }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                *dest = Self::resolve_operand(redirected_temps, *dest);
+                *value = Self::resolve_operand(redirected_temps, *value);
             }
             AmirStmt::Destroy(place) => {
                 Self::resolve_place(redirected_temps, place);

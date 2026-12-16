@@ -66,7 +66,7 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         self.materialize_slice_descriptor(data, len)
     }
 
-    pub(super) fn translate_slice_data(&mut self, slice: &AmirOperand) -> Value {
+    pub(in crate::translator) fn translate_slice_data(&mut self, slice: &AmirOperand) -> Value {
         let descriptor = self.translate_operand(slice, Some(self.ptr_type));
         self.builder.ins().load(
             self.ptr_type,

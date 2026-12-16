@@ -1001,6 +1001,10 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
                     | AmirRvalue::VectorExtractLane { .. }
                     | AmirRvalue::VectorInsertLane { .. }
                     | AmirRvalue::VectorBitmask { .. }
+                    | AmirRvalue::VectorUnary { .. }
+                    | AmirRvalue::VectorShift { .. }
+                    | AmirRvalue::VectorFma { .. }
+                    | AmirRvalue::VectorReduce { .. }
                     | AmirRvalue::FieldAccess { .. }
                     | AmirRvalue::StructLiteral { .. }
                     | AmirRvalue::Array { .. }
@@ -1051,6 +1055,7 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
                     _ => return false,
                 },
                 AmirStmt::Call { .. }
+                | AmirStmt::VectorStoreUnaligned { .. }
                 | AmirStmt::Destroy(_)
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_) => return false,
@@ -1124,7 +1129,10 @@ fn compute_func_alias_metadata(
                         }
                     }
                 }
-                AmirStmt::Destroy(_) | AmirStmt::Free(_) | AmirStmt::ArenaRewind(_) => {
+                AmirStmt::Destroy(_)
+                | AmirStmt::Free(_)
+                | AmirStmt::ArenaRewind(_)
+                | AmirStmt::VectorStoreUnaligned { .. } => {
                     has_write_or_effect = true;
                     writes_caller_memory = true;
                 }

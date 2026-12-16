@@ -227,6 +227,13 @@ impl AmirStmt {
                     op.to_pretty_string(symbols, pool)
                 ));
             }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                out.push_str(&format!(
+                    "vector_store_unaligned({}, {})",
+                    dest.to_pretty_string(symbols, pool),
+                    value.to_pretty_string(symbols, pool)
+                ));
+            }
             AmirStmt::StorageLive(local) => {
                 out.push_str(&format!("StorageLive(v{})", local.0));
             }
@@ -290,6 +297,18 @@ impl AmirRvalue {
             }
             AmirRvalue::VectorLoadUnaligned { source } => {
                 let _ = write!(out, "vector.load_unaligned {source:?}");
+            }
+            AmirRvalue::VectorUnary { op, operand } => {
+                let _ = write!(out, "vector.{op:?} {operand:?}");
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                let _ = write!(out, "vector.{op:?} {vector:?}, {amount:?}");
+            }
+            AmirRvalue::VectorFma { a, b, c } => {
+                let _ = write!(out, "vector.fma {a:?}, {b:?}, {c:?}");
+            }
+            AmirRvalue::VectorReduce { op, vector } => {
+                let _ = write!(out, "vector.reduce.{op:?} {vector:?}");
             }
             AmirRvalue::VectorInsertLane {
                 vector,

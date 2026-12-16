@@ -310,6 +310,10 @@ pub fn implicit_destructors(
                 | AmirRvalue::VectorInsertLane { .. }
                 | AmirRvalue::VectorBitmask { .. }
                 | AmirRvalue::VectorLoadUnaligned { .. }
+                | AmirRvalue::VectorUnary { .. }
+                | AmirRvalue::VectorShift { .. }
+                | AmirRvalue::VectorFma { .. }
+                | AmirRvalue::VectorReduce { .. }
                 | AmirRvalue::Use(_)
                 | AmirRvalue::Binary { .. }
                 | AmirRvalue::Unary { .. }

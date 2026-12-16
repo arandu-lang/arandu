@@ -81,6 +81,7 @@ impl<'a> CEmitter<'a> {
                 | AmirStmt::StorageDead(_)
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_)
+                | AmirStmt::VectorStoreUnaligned { .. }
                 | AmirStmt::Nop => {}
             }
         }

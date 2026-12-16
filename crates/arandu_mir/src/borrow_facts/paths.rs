@@ -375,6 +375,10 @@ fn rvalue_holder_paths(rhs: &AmirRvalue, loan: &Loan) -> BTreeSet<HolderPath> {
         | AmirRvalue::VectorInsertLane { .. }
         | AmirRvalue::VectorBitmask { .. }
         | AmirRvalue::VectorLoadUnaligned { .. }
+        | AmirRvalue::VectorUnary { .. }
+        | AmirRvalue::VectorShift { .. }
+        | AmirRvalue::VectorFma { .. }
+        | AmirRvalue::VectorReduce { .. }
         | AmirRvalue::RelativeBorrow { .. }
         | AmirRvalue::Binary { .. }
         | AmirRvalue::Unary { .. }

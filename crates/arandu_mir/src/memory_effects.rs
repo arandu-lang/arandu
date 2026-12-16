@@ -251,7 +251,7 @@ pub fn stmt_memory_effects(stmt: &AmirStmt, symbols: Option<&SymbolTable>) -> Me
         AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {
             MemoryEffects::pure(0)
         }
-        AmirStmt::Store { .. } => MemoryEffects {
+        AmirStmt::Store { .. } | AmirStmt::VectorStoreUnaligned { .. } => MemoryEffects {
             global: ModRef::Mod,
             arg_effects: SmallVec::new(),
             may_trap: false,
@@ -442,7 +442,7 @@ pub fn stmt_mod_ref_place(
                 ModRef::ModRef
             }
         }
-        AmirStmt::Free(_) | AmirStmt::ArenaRewind(_) => {
+        AmirStmt::Free(_) | AmirStmt::ArenaRewind(_) | AmirStmt::VectorStoreUnaligned { .. } => {
             if place_is_non_escaped_local {
                 ModRef::None
             } else {

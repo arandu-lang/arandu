@@ -176,6 +176,7 @@ pub(crate) fn gen_shutdown_required(
                 | AmirStmt::StorageDead(_)
                 | AmirStmt::Destroy(_)
                 | AmirStmt::ArenaRewind(_)
+                | AmirStmt::VectorStoreUnaligned { .. }
                 | AmirStmt::Nop => false,
             })
         })

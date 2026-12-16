@@ -36,6 +36,8 @@ impl TestSessionKey {
             && self.flags.locked == flags.locked
             && self.flags.offline == flags.offline
             && self.flags.target == flags.target
+            && self.flags.cpu == flags.cpu
+            && self.flags.target_feature == flags.target_feature
     }
 }
 

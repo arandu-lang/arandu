@@ -163,6 +163,7 @@ fn transfer_local_holders(
         | AmirStmt::Call { .. }
         | AmirStmt::Free(_)
         | AmirStmt::ArenaRewind(_)
+        | AmirStmt::VectorStoreUnaligned { .. }
         | AmirStmt::StorageLive(_)
         | AmirStmt::Destroy(_)
         | AmirStmt::Nop => {}

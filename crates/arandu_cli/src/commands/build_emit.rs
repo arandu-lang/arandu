@@ -197,6 +197,15 @@ pub(super) fn emit_llvm_artifact(
         let _ = fs::write(&ir_dump, &ir);
     }
 
+    let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+        flags.cpu.as_deref(),
+        flags.target_feature.as_deref(),
+    )
+    .map_err(CliFailure::usage)?;
+    let clang_cpu_args = cpu_config
+        .clang_args_for_host(std::env::consts::ARCH)
+        .map_err(CliFailure::usage)?;
+
     let mut compile = std::process::Command::new("clang");
     compile.args([
         "-c",
@@ -205,6 +214,7 @@ pub(super) fn emit_llvm_artifact(
         "-fdata-sections",
         "-Wno-override-module",
     ]);
+    compile.args(&clang_cpu_args);
     compile.arg(&temp_ll).arg("-o").arg(&temp_obj);
     let compile_status = compile.status().map_err(|error| {
         let _ = fs::remove_file(&temp_ll);
@@ -367,6 +377,12 @@ pub(super) fn emit_native_artifact(
         (target, optimization)
     };
 
+    let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+        flags.cpu.as_deref(),
+        flags.target_feature.as_deref(),
+    )
+    .map_err(CliFailure::usage)?;
+
     if profile == artifact::NativeProfile::Dev && !debug_info {
         let layout = artifact::layout(&ctx.root, profile.directory());
         let cgu_cache_dir = layout.incremental.join("cgu");
@@ -378,6 +394,7 @@ pub(super) fn emit_native_artifact(
                 type_check.type_info.as_ref(),
                 &target,
                 optimization,
+                &cpu_config,
                 toolchain_fingerprint.as_ref(),
                 &cgu_cache_dir,
                 cgu_trust,
@@ -556,11 +573,11 @@ pub(super) fn emit_native_artifact(
         return Ok(CliSuccess::Done);
     }
 
-    let backend_impl =
-        arandu_backend_cranelift::CraneliftObjectBackend::for_target_with_optimization(
-            target,
-            optimization,
-        );
+    let backend_impl = arandu_backend_cranelift::CraneliftObjectBackend::for_target_with_config(
+        target,
+        optimization,
+        &cpu_config,
+    );
     let backend_impl = match backend_impl {
         Ok(b) => b,
         Err(diag) => return Err(diagnostics_failure(std::iter::once(diag), &filepath)),

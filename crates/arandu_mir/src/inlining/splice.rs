@@ -793,7 +793,11 @@ fn remap_rvalue(rv: &AmirRvalue, temp_map: &[TempId], local_map: &[LocalId]) -> 
         | AmirRvalue::VectorExtractLane { .. }
         | AmirRvalue::VectorInsertLane { .. }
         | AmirRvalue::VectorBitmask { .. }
-        | AmirRvalue::VectorLoadUnaligned { .. } => {
+        | AmirRvalue::VectorLoadUnaligned { .. }
+        | AmirRvalue::VectorUnary { .. }
+        | AmirRvalue::VectorShift { .. }
+        | AmirRvalue::VectorFma { .. }
+        | AmirRvalue::VectorReduce { .. } => {
             let mut mapped = rv.clone();
             crate::amir::visit::for_each_rvalue_operand_mut(&mut mapped, |operand| {
                 *operand = remap_op(operand, temp_map);
@@ -1013,6 +1017,10 @@ fn remap_stmt(stmt: &AmirStmt, temp_map: &[TempId], local_map: &[LocalId]) -> Am
         },
         AmirStmt::Free(op) => AmirStmt::Free(remap_op(op, temp_map)),
         AmirStmt::ArenaRewind(op) => AmirStmt::ArenaRewind(remap_op(op, temp_map)),
+        AmirStmt::VectorStoreUnaligned { dest, value } => AmirStmt::VectorStoreUnaligned {
+            dest: remap_op(dest, temp_map),
+            value: remap_op(value, temp_map),
+        },
         AmirStmt::StorageLive(l) => AmirStmt::StorageLive(local_map[l.as_usize()]),
         AmirStmt::StorageDead(l) => AmirStmt::StorageDead(local_map[l.as_usize()]),
         AmirStmt::Destroy(p) => AmirStmt::Destroy(remap_place(p, temp_map, local_map)),

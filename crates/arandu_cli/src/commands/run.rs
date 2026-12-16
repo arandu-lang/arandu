@@ -86,10 +86,16 @@ pub fn cmd_project_run(
     };
 
     if backend == RunBackend::Llvm {
+        let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+            flags.cpu.as_deref(),
+            flags.target_feature.as_deref(),
+        )
+        .map_err(CliFailure::usage)?;
         return execute_llvm_main(
             amir,
             type_check,
             ctx.entry_path,
+            &cpu_config,
             program_args,
             "run project",
         );
@@ -188,9 +194,13 @@ pub(super) fn execute_llvm_main(
     amir: &arandu_semantics::amir::AmirProgram,
     type_check: &arandu_semantics::TypeCheckResult,
     context_path: PathBuf,
+    cpu_config: &arandu_codegen::TargetCpuConfig,
     program_args: &[String],
     action: &'static str,
 ) -> CliResult {
+    let clang_cpu_args = cpu_config
+        .clang_args_for_host(std::env::consts::ARCH)
+        .map_err(CliFailure::usage)?;
     let has_main = amir
         .funcs
         .iter()
@@ -230,13 +240,20 @@ pub(super) fn execute_llvm_main(
         ));
     }
 
-    let result = run_llvm_ir(&ir_path, program_args, &context_path, action);
+    let result = run_llvm_ir(
+        &ir_path,
+        &clang_cpu_args,
+        program_args,
+        &context_path,
+        action,
+    );
     let _ = fs::remove_file(&ir_path);
     result
 }
 
 fn run_llvm_ir(
     ir_path: &Path,
+    clang_cpu_args: &[String],
     program_args: &[String],
     context_path: &Path,
     action: &'static str,
@@ -258,6 +275,7 @@ fn run_llvm_ir(
             "-fdata-sections",
             "-Wno-override-module",
         ]);
+        command.args(clang_cpu_args);
         command.arg(ir_path).arg(&runtime);
         command.args(crate::linker::host_runtime_link_args());
         #[cfg(target_os = "linux")]

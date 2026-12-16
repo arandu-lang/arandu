@@ -246,6 +246,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 ));
                 Ok(())
             }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                self.emit_vector_store_unaligned(dest, value)
+            }
             AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => Ok(()),
         }
     }

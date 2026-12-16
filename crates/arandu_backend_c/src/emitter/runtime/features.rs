@@ -19,6 +19,7 @@ pub(super) struct RuntimeFeatures {
     pub path: bool,
     pub string_eq: bool,
     pub concat: bool,
+    pub math: bool,
     /// Signed, unsigned, float, bool, char.
     pub formats: [bool; 5],
     pub float_bits: [bool; 2],
@@ -32,6 +33,12 @@ impl CEmitter<'_> {
             if !self.live_functions.contains(&function.symbol) {
                 continue;
             }
+            features.math |= function.temps.iter().any(|temp| {
+                matches!(
+                    self.interner.resolve(temp.ty),
+                    arandu_middle::types::ArType::Vector(v) if v.lane().is_float()
+                )
+            });
             let mut host = |op: &AmirOperand| {
                 if let AmirOperand::FunctionRef(symbol) = op {
                     features.host(self.symbols.host_func_name(self.symbols.get(*symbol)));
@@ -141,7 +148,15 @@ impl CEmitter<'_> {
                         | AmirRvalue::VectorInsertLane { .. }
                         | AmirRvalue::VectorBitmask { .. }
                         | AmirRvalue::VectorLoadUnaligned { .. }
+                        | AmirRvalue::VectorShift { .. }
+                        | AmirRvalue::VectorReduce { .. }
                         | AmirRvalue::RelativeBorrow { .. } => {}
+                        AmirRvalue::VectorUnary { op, .. } => {
+                            if matches!(op, arandu_middle::amir::VectorUnaryOp::Sqrt) {
+                                features.math = true;
+                            }
+                        }
+                        AmirRvalue::VectorFma { .. } => features.math = true,
                     }
                 }
             }

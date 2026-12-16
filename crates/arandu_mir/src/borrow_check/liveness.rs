@@ -74,6 +74,10 @@ fn reverse_transfer_stmt(stmt: &AmirStmt, live: &mut BitSet<TempId>, _num_temps:
             }
         }
         AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => mark_use(op, live),
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            mark_use(dest, live);
+            mark_use(value, live);
+        }
         AmirStmt::Destroy(place) => mark_place_index_uses(place, live),
         AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
     }

@@ -484,7 +484,10 @@ pub(super) fn evaluate_root<P: FunctionProvider, C: FnMut() -> bool>(
                             let mark = frame.index_operand(*operand, &mut meter)?;
                             meter.arena_rewind(mark)?;
                         }
-                        AmirStmt::Call { .. } | AmirStmt::Free(_) | AmirStmt::Destroy(_) => {
+                        AmirStmt::Call { .. }
+                        | AmirStmt::Free(_)
+                        | AmirStmt::Destroy(_)
+                        | AmirStmt::VectorStoreUnaligned { .. } => {
                             return Err(EvalErrorKind::UnsupportedOperation);
                         }
                     }

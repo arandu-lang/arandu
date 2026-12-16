@@ -1,6 +1,8 @@
 use super::super::{FuncEmitter, ice};
 use arandu_middle::Diagnostic;
-use arandu_middle::amir::{AmirOperand, VectorCompareOp, VectorOp};
+use arandu_middle::amir::{
+    AmirOperand, VectorCompareOp, VectorOp, VectorReduceOp, VectorShiftOp, VectorUnaryOp,
+};
 use arandu_middle::types::{ArType, VectorType};
 
 impl<'a, 'm> FuncEmitter<'a, 'm> {
@@ -55,6 +57,46 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             VectorOp::BitAnd => "and",
             VectorOp::BitOr => "or",
             VectorOp::BitXor => "xor",
+            VectorOp::Min | VectorOp::Max => {
+                let is_min = matches!(op, VectorOp::Min);
+                let vec_llvm_ty = self.module.llvm_ty(lhs_ty)?;
+                let (_, lanes, _) = self.module.vector_info(lhs_ty).ok_or_else(|| {
+                    ice(format!("vector min/max requires a vector, got {lhs_ty:?}"))
+                })?;
+                if float {
+                    let pred = if is_min { "olt" } else { "ogt" };
+                    let cmp = self.new_value();
+                    self.writer.line(format!(
+                        "{cmp} = fcmp {pred} {}, {}",
+                        left.render(),
+                        right.value
+                    ));
+                    self.writer.line(format!(
+                        "{result} = select <{lanes} x i1> {cmp}, {}, {}",
+                        left.render(),
+                        right.render()
+                    ));
+                } else {
+                    let intr_op = match (signed, is_min) {
+                        (true, true) => "smin",
+                        (true, false) => "smax",
+                        (false, true) => "umin",
+                        (false, false) => "umax",
+                    };
+                    let suffix = llvm_vec_intrinsic_suffix(lhs_ty, lanes, lane);
+                    let intr = format!("llvm.{intr_op}.{suffix}");
+                    self.module.require_declaration(
+                        &intr,
+                        format!("declare {vec_llvm_ty} @{intr}({vec_llvm_ty}, {vec_llvm_ty})"),
+                    );
+                    self.writer.line(format!(
+                        "{result} = call {vec_llvm_ty} @{intr}({}, {})",
+                        left.render(),
+                        right.render()
+                    ));
+                }
+                return Ok(());
+            }
         };
         self.writer.line(format!(
             "{} = {instruction} {}, {}",
@@ -279,8 +321,16 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
     pub(super) fn emit_vector_load_unaligned(
         &mut self,
         result: &str,
+        lhs_ty: &ArType,
         source: &AmirOperand,
     ) -> Result<(), Diagnostic> {
+        let (_, _, lane) = self.module.vector_info(lhs_ty).ok_or_else(|| {
+            ice(format!(
+                "vector load requires a vector result, got {lhs_ty:?}"
+            ))
+        })?;
+        let vec_llvm_ty = self.module.llvm_ty(lhs_ty)?;
+        let align = self.module.align_of(&ArType::Primitive(lane));
         let slice_ty = self.module.operand_type(source, self.func);
         let slice = self.operand(source, &slice_ty)?;
         let ptr = self.new_value();
@@ -290,8 +340,290 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         ));
         let suffix = self.mem_alias_suffix();
         self.writer.line(format!(
-            "{result} = load <16 x i8>, ptr {ptr}, align 1{suffix}"
+            "{result} = load {vec_llvm_ty}, ptr {ptr}, align {align}{suffix}"
         ));
         Ok(())
+    }
+
+    pub(in crate::codegen) fn emit_vector_store_unaligned(
+        &mut self,
+        dest: &AmirOperand,
+        value: &AmirOperand,
+    ) -> Result<(), Diagnostic> {
+        let val_ty = self.module.operand_type(value, self.func);
+        let (_, _, lane) = self.module.vector_info(&val_ty).ok_or_else(|| {
+            ice(format!(
+                "vector store requires a vector value, got {val_ty:?}"
+            ))
+        })?;
+        let align = self.module.align_of(&ArType::Primitive(lane));
+        let dest_ty = self.module.operand_type(dest, self.func);
+        let slice = self.operand(dest, &dest_ty)?;
+        let vec_val = self.operand(value, &val_ty)?;
+        let ptr = self.new_value();
+        self.writer.line(format!(
+            "{ptr} = extractvalue {} {}, 0",
+            slice.ty, slice.value
+        ));
+        let suffix = self.mem_alias_suffix();
+        self.writer.line(format!(
+            "store {}, ptr {ptr}, align {align}{suffix}",
+            vec_val.render()
+        ));
+        Ok(())
+    }
+
+    pub(super) fn emit_vector_unary(
+        &mut self,
+        result: &str,
+        lhs_ty: &ArType,
+        op: VectorUnaryOp,
+        operand: &AmirOperand,
+    ) -> Result<(), Diagnostic> {
+        let (_, lanes, lane) = self
+            .module
+            .vector_info(lhs_ty)
+            .ok_or_else(|| ice(format!("vector unary requires a vector, got {lhs_ty:?}")))?;
+        let vec_llvm_ty = self.module.llvm_ty(lhs_ty)?;
+        let arg = self.operand(operand, lhs_ty)?;
+        let suffix = llvm_vec_intrinsic_suffix(lhs_ty, lanes, lane);
+        match (op, lane.is_float()) {
+            (VectorUnaryOp::Abs, true) => {
+                let intr = format!("llvm.fabs.{suffix}");
+                self.module.require_declaration(
+                    &intr,
+                    format!("declare {vec_llvm_ty} @{intr}({vec_llvm_ty})"),
+                );
+                self.writer.line(format!(
+                    "{result} = call {vec_llvm_ty} @{intr}({})",
+                    arg.render()
+                ));
+            }
+            (VectorUnaryOp::Abs, false) => {
+                let intr = format!("llvm.abs.{suffix}");
+                self.module.require_declaration(
+                    &intr,
+                    format!("declare {vec_llvm_ty} @{intr}({vec_llvm_ty}, i1)"),
+                );
+                self.writer.line(format!(
+                    "{result} = call {vec_llvm_ty} @{intr}({}, i1 false)",
+                    arg.render()
+                ));
+            }
+            (VectorUnaryOp::Neg, true) => {
+                self.writer
+                    .line(format!("{result} = fneg {}", arg.render()));
+            }
+            (VectorUnaryOp::Neg, false) => {
+                self.writer.line(format!(
+                    "{result} = sub {vec_llvm_ty} zeroinitializer, {}",
+                    arg.value
+                ));
+            }
+            (VectorUnaryOp::Sqrt, true) => {
+                let intr = format!("llvm.sqrt.{suffix}");
+                self.module.require_declaration(
+                    &intr,
+                    format!("declare {vec_llvm_ty} @{intr}({vec_llvm_ty})"),
+                );
+                self.writer.line(format!(
+                    "{result} = call {vec_llvm_ty} @{intr}({})",
+                    arg.render()
+                ));
+            }
+            (VectorUnaryOp::Sqrt, false) => {
+                return Err(ice(format!(
+                    "sqrt unsupported on integer vector {lhs_ty:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_vector_shift(
+        &mut self,
+        result: &str,
+        lhs_ty: &ArType,
+        op: VectorShiftOp,
+        vector: &AmirOperand,
+        amount: &AmirOperand,
+    ) -> Result<(), Diagnostic> {
+        let (_, lanes, lane) = self
+            .module
+            .vector_info(lhs_ty)
+            .ok_or_else(|| ice(format!("vector shift requires a vector, got {lhs_ty:?}")))?;
+        let vec_llvm_ty = self.module.llvm_ty(lhs_ty)?;
+        let lane_llvm_ty = self.module.llvm_ty(&ArType::Primitive(lane))?;
+        let vec = self.operand(vector, lhs_ty)?;
+        let u32_ty = ArType::Primitive(arandu_middle::types::Primitive::U32);
+        let amt = self.operand(amount, &u32_ty)?;
+        let lane_bits = 128u32 / (lanes as u32);
+        let masked = self.new_value();
+        self.writer.line(format!(
+            "{masked} = and i32 {}, {}",
+            amt.value,
+            lane_bits - 1
+        ));
+        let lane_amt = match lane_bits {
+            8 | 16 => {
+                let v = self.new_value();
+                self.writer
+                    .line(format!("{v} = trunc i32 {masked} to {lane_llvm_ty}"));
+                v
+            }
+            32 => masked,
+            64 => {
+                let v = self.new_value();
+                self.writer
+                    .line(format!("{v} = zext i32 {masked} to {lane_llvm_ty}"));
+                v
+            }
+            _ => return Err(ice(format!("invalid vector lane bits {lane_bits}"))),
+        };
+        let inserted = self.new_value();
+        self.writer.line(format!(
+            "{inserted} = insertelement {vec_llvm_ty} poison, {lane_llvm_ty} {lane_amt}, i32 0"
+        ));
+        let splat = self.new_value();
+        self.writer.line(format!(
+            "{splat} = shufflevector {vec_llvm_ty} {inserted}, {vec_llvm_ty} poison, <{lanes} x i32> zeroinitializer"
+        ));
+        let inst = match (op, lane.is_signed()) {
+            (VectorShiftOp::Shl, _) => "shl",
+            (VectorShiftOp::Shr, true) => "ashr",
+            (VectorShiftOp::Shr, false) => "lshr",
+        };
+        self.writer
+            .line(format!("{result} = {inst} {}, {splat}", vec.render()));
+        Ok(())
+    }
+
+    pub(super) fn emit_vector_fma(
+        &mut self,
+        result: &str,
+        lhs_ty: &ArType,
+        a: &AmirOperand,
+        b: &AmirOperand,
+        c: &AmirOperand,
+    ) -> Result<(), Diagnostic> {
+        let (_, lanes, lane) = self
+            .module
+            .vector_info(lhs_ty)
+            .ok_or_else(|| ice(format!("vector fma requires a vector, got {lhs_ty:?}")))?;
+        let vec_llvm_ty = self.module.llvm_ty(lhs_ty)?;
+        let va = self.operand(a, lhs_ty)?;
+        let vb = self.operand(b, lhs_ty)?;
+        let vc = self.operand(c, lhs_ty)?;
+        let suffix = llvm_vec_intrinsic_suffix(lhs_ty, lanes, lane);
+        let intr = format!("llvm.fmuladd.{suffix}");
+        self.module.require_declaration(
+            &intr,
+            format!("declare {vec_llvm_ty} @{intr}({vec_llvm_ty}, {vec_llvm_ty}, {vec_llvm_ty})"),
+        );
+        self.writer.line(format!(
+            "{result} = call {vec_llvm_ty} @{intr}({}, {}, {})",
+            va.render(),
+            vb.render(),
+            vc.render()
+        ));
+        Ok(())
+    }
+
+    pub(super) fn emit_vector_reduce(
+        &mut self,
+        result: &str,
+        op: VectorReduceOp,
+        vector: &AmirOperand,
+    ) -> Result<(), Diagnostic> {
+        let vec_ty = self.module.operand_type(vector, self.func);
+        let (_, lanes, lane) = self
+            .module
+            .vector_info(&vec_ty)
+            .ok_or_else(|| ice(format!("vector reduce requires a vector, got {vec_ty:?}")))?;
+        let vec_llvm_ty = self.module.llvm_ty(&vec_ty)?;
+        let lane_llvm_ty = self.module.llvm_ty(&ArType::Primitive(lane))?;
+        let arg = self.operand(vector, &vec_ty)?;
+        if lane.is_float() {
+            let mut cur = arg.value;
+            let combine_pair = |this: &mut Self, lhs: &str, rhs: &str| -> String {
+                match op {
+                    VectorReduceOp::Add => {
+                        let out = this.new_value();
+                        this.writer
+                            .line(format!("{out} = fadd {vec_llvm_ty} {lhs}, {rhs}"));
+                        out
+                    }
+                    VectorReduceOp::Min | VectorReduceOp::Max => {
+                        let pred = if matches!(op, VectorReduceOp::Min) {
+                            "olt"
+                        } else {
+                            "ogt"
+                        };
+                        let cmp = this.new_value();
+                        this.writer
+                            .line(format!("{cmp} = fcmp {pred} {vec_llvm_ty} {lhs}, {rhs}"));
+                        let out = this.new_value();
+                        this.writer.line(format!(
+                            "{out} = select <{lanes} x i1> {cmp}, {vec_llvm_ty} {lhs}, {vec_llvm_ty} {rhs}"
+                        ));
+                        out
+                    }
+                }
+            };
+            if lanes == 4 {
+                let s1 = self.new_value();
+                self.writer.line(format!(
+                    "{s1} = shufflevector {vec_llvm_ty} {cur}, {vec_llvm_ty} poison, <4 x i32> <i32 2, i32 3, i32 0, i32 1>"
+                ));
+                let p1 = combine_pair(self, &cur, &s1);
+                let s2 = self.new_value();
+                self.writer.line(format!(
+                    "{s2} = shufflevector {vec_llvm_ty} {p1}, {vec_llvm_ty} poison, <4 x i32> <i32 1, i32 0, i32 3, i32 2>"
+                ));
+                cur = combine_pair(self, &p1, &s2);
+            } else {
+                let s1 = self.new_value();
+                self.writer.line(format!(
+                    "{s1} = shufflevector {vec_llvm_ty} {cur}, {vec_llvm_ty} poison, <2 x i32> <i32 1, i32 0>"
+                ));
+                cur = combine_pair(self, &cur, &s1);
+            }
+            self.writer.line(format!(
+                "{result} = extractelement {vec_llvm_ty} {cur}, i32 0"
+            ));
+            return Ok(());
+        }
+        let reduce_kind = match (op, lane.is_signed()) {
+            (VectorReduceOp::Add, _) => "add",
+            (VectorReduceOp::Min, true) => "smin",
+            (VectorReduceOp::Min, false) => "umin",
+            (VectorReduceOp::Max, true) => "smax",
+            (VectorReduceOp::Max, false) => "umax",
+        };
+        let suffix = llvm_vec_intrinsic_suffix(&vec_ty, lanes, lane);
+        let intr = format!("llvm.vector.reduce.{reduce_kind}.{suffix}");
+        self.module.require_declaration(
+            &intr,
+            format!("declare {lane_llvm_ty} @{intr}({vec_llvm_ty})"),
+        );
+        self.writer.line(format!(
+            "{result} = call {lane_llvm_ty} @{intr}({})",
+            arg.render()
+        ));
+        Ok(())
+    }
+}
+
+fn llvm_vec_intrinsic_suffix(
+    ty: &ArType,
+    lanes: u64,
+    lane: arandu_middle::types::Primitive,
+) -> String {
+    let _ = ty;
+    let lane_bits = 128u64 / lanes;
+    if lane.is_float() {
+        format!("v{lanes}f{lane_bits}")
+    } else {
+        format!("v{lanes}i{lane_bits}")
     }
 }

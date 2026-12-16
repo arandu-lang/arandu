@@ -536,6 +536,14 @@ impl Frame {
             AmirRvalue::VectorLoadUnaligned { source } => {
                 self.rvalue_vector_load_unaligned(source, ty, meter)
             }
+            AmirRvalue::VectorUnary { op, operand } => {
+                self.rvalue_vector_unary(op, operand, ty, meter)
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                self.rvalue_vector_shift(op, vector, amount, ty, meter)
+            }
+            AmirRvalue::VectorFma { a, b, c } => self.rvalue_vector_fma(a, b, c, ty, meter),
+            AmirRvalue::VectorReduce { op, vector } => self.rvalue_vector_reduce(op, vector, meter),
             AmirRvalue::ArenaAlloc { .. } => {
                 let handle = meter.arena_alloc()?;
                 let layout = self.unit.layout;

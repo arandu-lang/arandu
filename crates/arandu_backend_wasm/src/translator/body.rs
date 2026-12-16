@@ -80,6 +80,29 @@ impl FuncTranslator<'_> {
                 // iteration. Keep rewind a no-op until Wasm has a disjoint
                 // task-arena region.
             }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                let value_ty = self.operand_arity_ty(value);
+                let lane = match self.interner.resolve(value_ty) {
+                    arandu_middle::types::ArType::Vector(shape) => shape.lane(),
+                    _ => arandu_middle::types::Primitive::U8,
+                };
+                let elem_ty = self
+                    .interner
+                    .intern(arandu_middle::types::ArType::Primitive(lane));
+                let slice_ty = self
+                    .interner
+                    .intern(arandu_middle::types::ArType::MutSlice(elem_ty));
+                self.emit_operand(dest, slice_ty);
+                self.code.push(wasm_encoder::Instruction::Drop);
+                self.emit_operand(value, value_ty);
+                self.code
+                    .push(wasm_encoder::Instruction::V128Store(wasm_encoder::MemArg {
+                        offset: 0,
+                        align: 0,
+                        target: wasm_encoder::MemArgTarget::Memory(0),
+                        ordering: None,
+                    }));
+            }
             AmirStmt::Nop => {}
         }
     }

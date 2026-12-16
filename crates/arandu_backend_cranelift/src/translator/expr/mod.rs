@@ -64,7 +64,11 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
             | AmirRvalue::VectorExtractLane { .. }
             | AmirRvalue::VectorInsertLane { .. }
             | AmirRvalue::VectorBitmask { .. }
-            | AmirRvalue::VectorLoadUnaligned { .. } => self.translate_vector(rvalue, expected_ty),
+            | AmirRvalue::VectorLoadUnaligned { .. }
+            | AmirRvalue::VectorUnary { .. }
+            | AmirRvalue::VectorShift { .. }
+            | AmirRvalue::VectorFma { .. }
+            | AmirRvalue::VectorReduce { .. } => self.translate_vector(rvalue, expected_ty),
             AmirRvalue::Select {
                 condition,
                 if_true,

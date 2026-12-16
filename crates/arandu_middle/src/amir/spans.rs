@@ -52,6 +52,7 @@ impl AmirFunc {
                 | AmirStmt::Call { .. }
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_)
+                | AmirStmt::VectorStoreUnaligned { .. }
                 | AmirStmt::StorageLive(_)
                 | AmirStmt::StorageDead(_)
                 | AmirStmt::Destroy(_)
@@ -79,6 +80,10 @@ fn rvalue_spans(rvalue: &mut AmirRvalue, f: &mut impl FnMut(Span) -> Span) {
         | AmirRvalue::VectorInsertLane { .. }
         | AmirRvalue::VectorBitmask { .. }
         | AmirRvalue::VectorLoadUnaligned { .. }
+        | AmirRvalue::VectorUnary { .. }
+        | AmirRvalue::VectorShift { .. }
+        | AmirRvalue::VectorFma { .. }
+        | AmirRvalue::VectorReduce { .. }
         | AmirRvalue::Binary { .. }
         | AmirRvalue::Unary { .. }
         | AmirRvalue::FieldAccess { .. }

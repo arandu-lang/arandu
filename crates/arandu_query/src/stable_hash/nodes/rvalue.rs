@@ -70,6 +70,25 @@ pub(in crate::stable_hash) fn hash_rvalue(
             hasher.update(&[40]);
             hash_amir_operand(hasher, source);
         }
+        R::VectorUnary { op, operand } => {
+            hasher.update(&[41, op.stable_tag()]);
+            hash_amir_operand(hasher, operand);
+        }
+        R::VectorShift { op, vector, amount } => {
+            hasher.update(&[42, op.stable_tag()]);
+            hash_amir_operand(hasher, vector);
+            hash_amir_operand(hasher, amount);
+        }
+        R::VectorFma { a, b, c } => {
+            hasher.update(&[43]);
+            hash_amir_operand(hasher, a);
+            hash_amir_operand(hasher, b);
+            hash_amir_operand(hasher, c);
+        }
+        R::VectorReduce { op, vector } => {
+            hasher.update(&[44, op.stable_tag()]);
+            hash_amir_operand(hasher, vector);
+        }
         R::Use(op) => {
             hasher.update(&[0]);
             hash_amir_operand(hasher, op);

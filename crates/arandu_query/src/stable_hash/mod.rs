@@ -438,6 +438,44 @@ mod vector_hash_tests {
             AmirRvalue::VectorBitmask { vector: b },
             AmirRvalue::VectorLoadUnaligned { source: a },
             AmirRvalue::VectorLoadUnaligned { source: b },
+            AmirRvalue::VectorOp {
+                op: VectorOp::Min,
+                left: a,
+                right: b,
+            },
+            AmirRvalue::VectorOp {
+                op: VectorOp::Max,
+                left: a,
+                right: b,
+            },
+            AmirRvalue::VectorUnary {
+                op: arandu_middle::amir::VectorUnaryOp::Abs,
+                operand: a,
+            },
+            AmirRvalue::VectorUnary {
+                op: arandu_middle::amir::VectorUnaryOp::Neg,
+                operand: a,
+            },
+            AmirRvalue::VectorShift {
+                op: arandu_middle::amir::VectorShiftOp::Shl,
+                vector: a,
+                amount: b,
+            },
+            AmirRvalue::VectorShift {
+                op: arandu_middle::amir::VectorShiftOp::Shr,
+                vector: a,
+                amount: b,
+            },
+            AmirRvalue::VectorFma { a, b, c: a },
+            AmirRvalue::VectorFma { a: b, b: a, c: a },
+            AmirRvalue::VectorReduce {
+                op: arandu_middle::amir::VectorReduceOp::Add,
+                vector: a,
+            },
+            AmirRvalue::VectorReduce {
+                op: arandu_middle::amir::VectorReduceOp::Min,
+                vector: a,
+            },
         ];
         let mut hashes = std::collections::HashSet::new();
         for value in cases {

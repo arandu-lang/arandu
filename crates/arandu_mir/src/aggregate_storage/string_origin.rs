@@ -171,6 +171,10 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
                         | AmirRvalue::VectorInsertLane { .. }
                         | AmirRvalue::VectorBitmask { .. }
                         | AmirRvalue::VectorLoadUnaligned { .. }
+                        | AmirRvalue::VectorUnary { .. }
+                        | AmirRvalue::VectorShift { .. }
+                        | AmirRvalue::VectorFma { .. }
+                        | AmirRvalue::VectorReduce { .. }
                         | AmirRvalue::Binary { .. }
                         | AmirRvalue::Unary { .. }
                         | AmirRvalue::FieldAccess { .. }
@@ -236,6 +240,7 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
                     | AmirStmt::ArenaRewind(_)
                     | AmirStmt::StorageLive(_)
                     | AmirStmt::StorageDead(_)
+                    | AmirStmt::VectorStoreUnaligned { .. }
                     | AmirStmt::Nop,
                 ) => {}
                 None => return false,

@@ -26,7 +26,11 @@ impl<'a> CEmitter<'a> {
             | AmirRvalue::VectorExtractLane { .. }
             | AmirRvalue::VectorInsertLane { .. }
             | AmirRvalue::VectorBitmask { .. }
-            | AmirRvalue::VectorLoadUnaligned { .. } => {
+            | AmirRvalue::VectorLoadUnaligned { .. }
+            | AmirRvalue::VectorUnary { .. }
+            | AmirRvalue::VectorShift { .. }
+            | AmirRvalue::VectorFma { .. }
+            | AmirRvalue::VectorReduce { .. } => {
                 self.emit_vector_rvalue(rvalue, func, expected_ar_type)
             }
             AmirRvalue::Use(op) => {

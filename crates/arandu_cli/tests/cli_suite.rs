@@ -178,3 +178,6 @@ mod cli_big_simd;
 
 #[path = "cli_suite/cli_bigint_oracle.rs"]
 mod cli_bigint_oracle;
+
+#[path = "cli_suite/cli_simd_v2.rs"]
+mod cli_simd_v2;

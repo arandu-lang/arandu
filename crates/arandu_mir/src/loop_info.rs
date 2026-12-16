@@ -416,7 +416,11 @@ pub fn rvalue_can_speculate(
         | AmirRvalue::VectorShuffle { .. }
         | AmirRvalue::VectorExtractLane { .. }
         | AmirRvalue::VectorInsertLane { .. }
-        | AmirRvalue::VectorBitmask { .. } => true,
+        | AmirRvalue::VectorBitmask { .. }
+        | AmirRvalue::VectorUnary { .. }
+        | AmirRvalue::VectorShift { .. }
+        | AmirRvalue::VectorFma { .. }
+        | AmirRvalue::VectorReduce { .. } => true,
         AmirRvalue::VectorLoadUnaligned { .. }
         | AmirRvalue::FieldAccess { .. }
         | AmirRvalue::StructLiteral { .. }

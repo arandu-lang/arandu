@@ -328,6 +328,27 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
             {
                 raw_project_flags.push(arg.clone());
             }
+            "--cpu" => {
+                raw_project_flags.push(arg.clone());
+                i += 1;
+                if let Some(value) = raw_args_vec.get(i).filter(|value| !value.starts_with('-')) {
+                    raw_project_flags.push(value.clone());
+                } else {
+                    fail_usage("--cpu requires a CPU or ISA level argument");
+                }
+            }
+            "--target-feature" => {
+                raw_project_flags.push(arg.clone());
+                i += 1;
+                if let Some(value) = raw_args_vec.get(i).filter(|value| !value.is_empty()) {
+                    raw_project_flags.push(value.clone());
+                } else {
+                    fail_usage("--target-feature requires a comma-separated feature list");
+                }
+            }
+            s if s.starts_with("--cpu=") || s.starts_with("--target-feature=") => {
+                raw_project_flags.push(arg.clone());
+            }
             // Collect project flags even before we know the subcommand.
             s if s.starts_with("--stdlib-path")
                 || s.starts_with("--cache-dir")
@@ -589,10 +610,10 @@ pub fn global_help() -> &'static str {
 pub fn command_help(command: &str) -> Option<&'static str> {
     match command {
         "run" => Some(
-            "Usage: arandu run [path] [-- program-args...]\n\nCompile and execute a package or .aru file. Cranelift JIT is the default; LLVM\nIR execution is experimental and requires `lli` or `clang` on PATH.\n\nOptions:\n  --opt             Optimize AMIR before execution\n  -b, --backend B   Select cranelift (default) or llvm\n  --stdlib-path DIR Override the standard library path\n  -v, --verbose     Show progress and incremental status\n  -q, --quiet       Suppress non-error status output\n\nExamples:\n  arandu run\n  arandu run -b llvm src/main.aru -- hello\n",
+            "Usage: arandu run [path] [-- program-args...]\n\nCompile and execute a package or .aru file. Cranelift JIT is the default; LLVM\nIR execution is experimental and requires `lli` or `clang` on PATH.\n\nOptions:\n  --opt             Optimize AMIR before execution\n  -b, --backend B   Select cranelift (default) or llvm\n  --cpu CPU         LLVM execution CPU/ISA preset (baseline|native|x86-64-v3|...)\n  --target-feature F Comma-separated ISA features (+avx2,+fma)\n  --stdlib-path DIR Override the standard library path\n  -v, --verbose     Show progress and incremental status\n  -q, --quiet       Suppress non-error status output\n\nExamples:\n  arandu run\n  arandu run -b llvm src/main.aru -- hello\n",
         ),
         "build" => Some(
-            "Usage: arandu build [path] [options]\n\nCompile a package to a native executable, or to a freestanding object.\n\nOptions:\n  --release            Build with speed optimizations\n  -b, --backend B      Select cranelift (default) or llvm (release)\n  --size, -Oz          Optimize for size and strip native symbols\n  --target TRIPLE      Host, wasm32, thumbv6m-none-eabi, thumbv7em-none-eabihf, or riscv32imc-unknown-none-elf\n  --emit obj|llvm-ir|header  Write an object, LLVM IR, or a C header instead of linking\n  --crate-type staticlib  Archive a bare-metal object (`llvm-ar` or `ar`)\n  --linker-script FILE Link an ELF only with this user-supplied script\n  -o FILE              Write the selected artifact to FILE\n  --layout LAYOUT      Select host, ptr4, ptr8, or i686 layout\n  --locked             Require the lockfile to be current\n  --offline            Resolve from the local cache only\n  -v, --verbose        Show detailed build progress\n  -q, --quiet          Suppress non-error status output\n  --no-daemon          Build in this process, not in the project's daemon\n\nOn Unix, native builds run in a daemon kept per project so the next build\nstarts warm. It stops after 15 idle minutes (ARANDU_DAEMON_IDLE_SECS) or past\nARANDU_DAEMON_MAX_RSS_MB (4096). ARANDU_DAEMON=0 or a CI environment build\nin batch; ARANDU_DAEMON=1 uses the daemon under CI too.\n\nBare-metal LLVM builds publish a relocatable object. The compiler does not\ninvent Flash, RAM, or a vector table. A final ELF requires --linker-script.\n",
+            "Usage: arandu build [path] [options]\n\nCompile a package to a native executable, or to a freestanding object.\n\nOptions:\n  --release            Build with speed optimizations\n  -b, --backend B      Select cranelift (default) or llvm (release)\n  --size, -Oz          Optimize for size and strip native symbols\n  --target TRIPLE      Host, wasm32, thumbv6m-none-eabi, thumbv7em-none-eabihf, or riscv32imc-unknown-none-elf\n  --cpu CPU            Target CPU/ISA preset (baseline, native, x86-64-v2, x86-64-v3, x86-64-v4, ...)\n  --target-feature F   Comma-separated ISA feature overrides (+avx2,+fma,-bmi1)\n  --emit obj|llvm-ir|header  Write an object, LLVM IR, or a C header instead of linking\n  --crate-type staticlib  Archive a bare-metal object (`llvm-ar` or `ar`)\n  --linker-script FILE Link an ELF only with this user-supplied script\n  -o FILE              Write the selected artifact to FILE\n  --layout LAYOUT      Select host, ptr4, ptr8, or i686 layout\n  --locked             Require the lockfile to be current\n  --offline            Resolve from the local cache only\n  -v, --verbose        Show detailed build progress\n  -q, --quiet          Suppress non-error status output\n  --no-daemon          Build in this process, not in the project's daemon\n\nOn Unix, native builds run in a daemon kept per project so the next build\nstarts warm. It stops after 15 idle minutes (ARANDU_DAEMON_IDLE_SECS) or past\nARANDU_DAEMON_MAX_RSS_MB (4096). ARANDU_DAEMON=0 or a CI environment build\nin batch; ARANDU_DAEMON=1 uses the daemon under CI too.\n\nBare-metal LLVM builds publish a relocatable object. The compiler does not\ninvent Flash, RAM, or a vector table. A final ELF requires --linker-script.\n",
         ),
         "check" => Some(
             "Usage: arandu check [path] [options]\n\nType-check a package or source file without code generation.\n\nOptions:\n  --parallel       Check source files in parallel\n  --target TRIPLE  Select a compilation target\n  --watch          Repeat checks after source changes\n  -v, --verbose    Show progress and incremental status\n  -q, --quiet      Suppress success and status output\n",

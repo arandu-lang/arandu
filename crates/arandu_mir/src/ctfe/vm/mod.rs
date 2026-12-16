@@ -266,6 +266,7 @@ impl CtfeFunction {
             AmirStmt::Call { lhs: None, .. }
             | AmirStmt::Free(_)
             | AmirStmt::ArenaRewind(_)
+            | AmirStmt::VectorStoreUnaligned { .. }
             | AmirStmt::Nop => None,
         };
         if let Some(span) = span {
@@ -561,6 +562,10 @@ fn admitted_rvalue(rhs: &AmirRvalue) -> Result<(), EvalErrorKind> {
         | AmirRvalue::VectorInsertLane { .. }
         | AmirRvalue::VectorBitmask { .. }
         | AmirRvalue::VectorLoadUnaligned { .. }
+        | AmirRvalue::VectorUnary { .. }
+        | AmirRvalue::VectorShift { .. }
+        | AmirRvalue::VectorFma { .. }
+        | AmirRvalue::VectorReduce { .. }
         | AmirRvalue::ArenaAlloc { .. }
         | AmirRvalue::ArenaCheckpoint
         | AmirRvalue::Borrow(_)

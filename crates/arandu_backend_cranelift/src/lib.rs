@@ -30,8 +30,8 @@ pub use crate::aot::{
 };
 pub use crate::cgu::{
     CguProgramIndex, CodegenUnit, STATICS_UNIT, SlotPadding, codegen_unit, codegen_unit_indexed,
-    compile_cgu, compile_cgu_indexed_measured, compile_cgu_measured, compute_cgu_hash,
-    partition_program, statics_unit,
+    compile_cgu, compile_cgu_indexed_measured, compile_cgu_indexed_measured_with_config,
+    compile_cgu_measured, compute_cgu_hash, partition_program, statics_unit,
 };
 pub use crate::debug::DebugSource;
 pub use crate::jit::CompiledModule;

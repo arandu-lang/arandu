@@ -54,6 +54,17 @@ extern "arandu-intrinsic" {
     func simdF32x4Insert2(vector: F32x4, value: f32): F32x4
     func simdF32x4Extract3(vector: F32x4): f32
     func simdF32x4Insert3(vector: F32x4, value: f32): F32x4
+    func simdF32x4LoadUnaligned(source: []f32): F32x4
+    func simdF32x4StoreUnaligned(destination: mut []f32, value: F32x4): void
+    func simdF32x4Min(left: F32x4, right: F32x4): F32x4
+    func simdF32x4Max(left: F32x4, right: F32x4): F32x4
+    func simdF32x4Abs(value: F32x4): F32x4
+    func simdF32x4Neg(value: F32x4): F32x4
+    func simdF32x4Sqrt(value: F32x4): F32x4
+    func simdF32x4MulAdd(a: F32x4, b: F32x4, c: F32x4): F32x4
+    func simdF32x4ReduceAdd(vector: F32x4): f32
+    func simdF32x4ReduceMin(vector: F32x4): f32
+    func simdF32x4ReduceMax(vector: F32x4): f32
     func simdF64x2Splat(value: f64): F64x2
     func simdF64x2Add(left: F64x2, right: F64x2): F64x2
     func simdF64x2Sub(left: F64x2, right: F64x2): F64x2
@@ -70,6 +81,17 @@ extern "arandu-intrinsic" {
     func simdF64x2Insert0(vector: F64x2, value: f64): F64x2
     func simdF64x2Extract1(vector: F64x2): f64
     func simdF64x2Insert1(vector: F64x2, value: f64): F64x2
+    func simdF64x2LoadUnaligned(source: []f64): F64x2
+    func simdF64x2StoreUnaligned(destination: mut []f64, value: F64x2): void
+    func simdF64x2Min(left: F64x2, right: F64x2): F64x2
+    func simdF64x2Max(left: F64x2, right: F64x2): F64x2
+    func simdF64x2Abs(value: F64x2): F64x2
+    func simdF64x2Neg(value: F64x2): F64x2
+    func simdF64x2Sqrt(value: F64x2): F64x2
+    func simdF64x2MulAdd(a: F64x2, b: F64x2, c: F64x2): F64x2
+    func simdF64x2ReduceAdd(vector: F64x2): f64
+    func simdF64x2ReduceMin(vector: F64x2): f64
+    func simdF64x2ReduceMax(vector: F64x2): f64
     func simdI32x4Splat(value: i32): I32x4
     func simdI32x4Add(left: I32x4, right: I32x4): I32x4
     func simdI32x4Sub(left: I32x4, right: I32x4): I32x4
@@ -92,6 +114,17 @@ extern "arandu-intrinsic" {
     func simdI32x4Insert2(vector: I32x4, value: i32): I32x4
     func simdI32x4Extract3(vector: I32x4): i32
     func simdI32x4Insert3(vector: I32x4, value: i32): I32x4
+    func simdI32x4LoadUnaligned(source: []i32): I32x4
+    func simdI32x4StoreUnaligned(destination: mut []i32, value: I32x4): void
+    func simdI32x4Min(left: I32x4, right: I32x4): I32x4
+    func simdI32x4Max(left: I32x4, right: I32x4): I32x4
+    func simdI32x4Abs(value: I32x4): I32x4
+    func simdI32x4Neg(value: I32x4): I32x4
+    func simdI32x4Shl(vector: I32x4, amount: u32): I32x4
+    func simdI32x4Shr(vector: I32x4, amount: u32): I32x4
+    func simdI32x4ReduceAdd(vector: I32x4): i32
+    func simdI32x4ReduceMin(vector: I32x4): i32
+    func simdI32x4ReduceMax(vector: I32x4): i32
     func simdI16x8Splat(value: i16): I16x8
     func simdI16x8Add(left: I16x8, right: I16x8): I16x8
     func simdI16x8Sub(left: I16x8, right: I16x8): I16x8
@@ -122,6 +155,17 @@ extern "arandu-intrinsic" {
     func simdI16x8Insert6(vector: I16x8, value: i16): I16x8
     func simdI16x8Extract7(vector: I16x8): i16
     func simdI16x8Insert7(vector: I16x8, value: i16): I16x8
+    func simdI16x8LoadUnaligned(source: []i16): I16x8
+    func simdI16x8StoreUnaligned(destination: mut []i16, value: I16x8): void
+    func simdI16x8Min(left: I16x8, right: I16x8): I16x8
+    func simdI16x8Max(left: I16x8, right: I16x8): I16x8
+    func simdI16x8Abs(value: I16x8): I16x8
+    func simdI16x8Neg(value: I16x8): I16x8
+    func simdI16x8Shl(vector: I16x8, amount: u32): I16x8
+    func simdI16x8Shr(vector: I16x8, amount: u32): I16x8
+    func simdI16x8ReduceAdd(vector: I16x8): i16
+    func simdI16x8ReduceMin(vector: I16x8): i16
+    func simdI16x8ReduceMax(vector: I16x8): i16
     func simdU8x16Splat(value: u8): U8x16
     func simdU8x16Add(left: U8x16, right: U8x16): U8x16
     func simdU8x16Sub(left: U8x16, right: U8x16): U8x16
@@ -169,6 +213,14 @@ extern "arandu-intrinsic" {
     func simdU8x16Insert15(vector: U8x16, value: u8): U8x16
     func simdU8x16Bitmask(vector: U8x16): u32
     func simdU8x16LoadUnaligned(source: []u8): U8x16
+    func simdU8x16StoreUnaligned(destination: mut []u8, value: U8x16): void
+    func simdU8x16Min(left: U8x16, right: U8x16): U8x16
+    func simdU8x16Max(left: U8x16, right: U8x16): U8x16
+    func simdU8x16Shl(vector: U8x16, amount: u32): U8x16
+    func simdU8x16Shr(vector: U8x16, amount: u32): U8x16
+    func simdU8x16ReduceAdd(vector: U8x16): u8
+    func simdU8x16ReduceMin(vector: U8x16): u8
+    func simdU8x16ReduceMax(vector: U8x16): u8
     func simdI64x2Splat(value: i64): I64x2
     func simdI64x2Add(left: I64x2, right: I64x2): I64x2
     func simdI64x2Sub(left: I64x2, right: I64x2): I64x2
@@ -187,6 +239,17 @@ extern "arandu-intrinsic" {
     func simdI64x2Insert0(vector: I64x2, value: i64): I64x2
     func simdI64x2Extract1(vector: I64x2): i64
     func simdI64x2Insert1(vector: I64x2, value: i64): I64x2
+    func simdI64x2LoadUnaligned(source: []i64): I64x2
+    func simdI64x2StoreUnaligned(destination: mut []i64, value: I64x2): void
+    func simdI64x2Min(left: I64x2, right: I64x2): I64x2
+    func simdI64x2Max(left: I64x2, right: I64x2): I64x2
+    func simdI64x2Abs(value: I64x2): I64x2
+    func simdI64x2Neg(value: I64x2): I64x2
+    func simdI64x2Shl(vector: I64x2, amount: u32): I64x2
+    func simdI64x2Shr(vector: I64x2, amount: u32): I64x2
+    func simdI64x2ReduceAdd(vector: I64x2): i64
+    func simdI64x2ReduceMin(vector: I64x2): i64
+    func simdI64x2ReduceMax(vector: I64x2): i64
 }
 
 @Cold
@@ -276,22 +339,41 @@ public func F32x4.replaceLane(self: F32x4, index: int, value: f32): F32x4 {
     return self
 }
 /// Reads the first 4 lanes; a short slice returns None without reading data.
-/// Only `f32` alignment is required. Scalar accesses avoid aligned vector UB.
+/// Only `f32` alignment is required.
 public func F32x4.loadUnaligned(source: []f32): Option<F32x4> {
     if intrinsics.sliceLen<f32>(source) < (4 as usize) { return Option.None }
-    return Option.Some(F32x4.new(source[0], source[1], source[2], source[3]))
+    unsafe { return Option.Some(simdF32x4LoadUnaligned(source)) }
 }
 /// Writes the first 4 lanes through an exclusive mutable slice view.
 /// A short destination returns false without writes.
 public func F32x4.storeUnaligned(self: F32x4, destination: mut []f32): bool {
     if intrinsics.mutSliceLen<f32>(destination) < (4 as usize) { return false }
-    unsafe {
-        destination[0] = simdF32x4Extract0(self)
-        destination[1] = simdF32x4Extract1(self)
-        destination[2] = simdF32x4Extract2(self)
-        destination[3] = simdF32x4Extract3(self)
-    }
+    unsafe { simdF32x4StoreUnaligned(destination, self) }
     return true
+}
+/// Absolute value of each lane.
+public func F32x4.abs(self: F32x4): F32x4 {
+    unsafe { return simdF32x4Abs(self) }
+}
+/// Square root of each lane.
+public func F32x4.sqrt(self: F32x4): F32x4 {
+    unsafe { return simdF32x4Sqrt(self) }
+}
+/// Fused multiply-add (`self * b + c`) where hardware FMA is enabled, or `mul + add`.
+public func F32x4.mulAdd(self: F32x4, b: F32x4, c: F32x4): F32x4 {
+    unsafe { return simdF32x4MulAdd(self, b, c) }
+}
+/// Pairwise tree sum reduction across all 4 lanes.
+public func F32x4.reduceAdd(self: F32x4): f32 {
+    unsafe { return simdF32x4ReduceAdd(self) }
+}
+/// Pairwise minimum reduction across all 4 lanes.
+public func F32x4.reduceMin(self: F32x4): f32 {
+    unsafe { return simdF32x4ReduceMin(self) }
+}
+/// Pairwise maximum reduction across all 4 lanes.
+public func F32x4.reduceMax(self: F32x4): f32 {
+    unsafe { return simdF32x4ReduceMax(self) }
 }
 
 /// Constructs lanes in ascending index order.
@@ -370,20 +452,53 @@ public func F64x2.replaceLane(self: F64x2, index: int, value: f64): F64x2 {
     return self
 }
 /// Reads the first 2 lanes; a short slice returns None without reading data.
-/// Only `f64` alignment is required. Scalar accesses avoid aligned vector UB.
+/// Only `f64` alignment is required.
 public func F64x2.loadUnaligned(source: []f64): Option<F64x2> {
     if intrinsics.sliceLen<f64>(source) < (2 as usize) { return Option.None }
-    return Option.Some(F64x2.new(source[0], source[1]))
+    unsafe { return Option.Some(simdF64x2LoadUnaligned(source)) }
 }
 /// Writes the first 2 lanes through an exclusive mutable slice view.
 /// A short destination returns false without writes.
 public func F64x2.storeUnaligned(self: F64x2, destination: mut []f64): bool {
     if intrinsics.mutSliceLen<f64>(destination) < (2 as usize) { return false }
-    unsafe {
-        destination[0] = simdF64x2Extract0(self)
-        destination[1] = simdF64x2Extract1(self)
-    }
+    unsafe { simdF64x2StoreUnaligned(destination, self) }
     return true
+}
+/// Selects self when strictly less; ties and unordered pairs select other.
+public func F64x2.min(self: F64x2, other: F64x2): F64x2 {
+    unsafe { return simdF64x2Min(self, other) }
+}
+/// Selects self when strictly greater; ties and unordered pairs select other.
+public func F64x2.max(self: F64x2, other: F64x2): F64x2 {
+    unsafe { return simdF64x2Max(self, other) }
+}
+/// Absolute value of each lane.
+public func F64x2.abs(self: F64x2): F64x2 {
+    unsafe { return simdF64x2Abs(self) }
+}
+/// Negates each lane (including signed zero).
+public func F64x2.neg(self: F64x2): F64x2 {
+    unsafe { return simdF64x2Neg(self) }
+}
+/// Square root of each lane.
+public func F64x2.sqrt(self: F64x2): F64x2 {
+    unsafe { return simdF64x2Sqrt(self) }
+}
+/// Fused multiply-add (`self * b + c`) where hardware FMA is enabled, or `mul + add`.
+public func F64x2.mulAdd(self: F64x2, b: F64x2, c: F64x2): F64x2 {
+    unsafe { return simdF64x2MulAdd(self, b, c) }
+}
+/// Pairwise tree sum reduction across both lanes.
+public func F64x2.reduceAdd(self: F64x2): f64 {
+    unsafe { return simdF64x2ReduceAdd(self) }
+}
+/// Pairwise minimum reduction across both lanes.
+public func F64x2.reduceMin(self: F64x2): f64 {
+    unsafe { return simdF64x2ReduceMin(self) }
+}
+/// Pairwise maximum reduction across both lanes.
+public func F64x2.reduceMax(self: F64x2): f64 {
+    unsafe { return simdF64x2ReduceMax(self) }
 }
 
 /// Constructs lanes in ascending index order.
@@ -476,22 +591,53 @@ public func I32x4.replaceLane(self: I32x4, index: int, value: i32): I32x4 {
     return self
 }
 /// Reads the first 4 lanes; a short slice returns None without reading data.
-/// Only `i32` alignment is required. Scalar accesses avoid aligned vector UB.
+/// Only `i32` alignment is required.
 public func I32x4.loadUnaligned(source: []i32): Option<I32x4> {
     if intrinsics.sliceLen<i32>(source) < (4 as usize) { return Option.None }
-    return Option.Some(I32x4.new(source[0], source[1], source[2], source[3]))
+    unsafe { return Option.Some(simdI32x4LoadUnaligned(source)) }
 }
 /// Writes the first 4 lanes through an exclusive mutable slice view.
 /// A short destination returns false without writes.
 public func I32x4.storeUnaligned(self: I32x4, destination: mut []i32): bool {
     if intrinsics.mutSliceLen<i32>(destination) < (4 as usize) { return false }
-    unsafe {
-        destination[0] = simdI32x4Extract0(self)
-        destination[1] = simdI32x4Extract1(self)
-        destination[2] = simdI32x4Extract2(self)
-        destination[3] = simdI32x4Extract3(self)
-    }
+    unsafe { simdI32x4StoreUnaligned(destination, self) }
     return true
+}
+/// Signed lane-wise minimum.
+public func I32x4.min(self: I32x4, other: I32x4): I32x4 {
+    unsafe { return simdI32x4Min(self, other) }
+}
+/// Signed lane-wise maximum.
+public func I32x4.max(self: I32x4, other: I32x4): I32x4 {
+    unsafe { return simdI32x4Max(self, other) }
+}
+/// Lane-wise absolute value; wraps on minimum signed integer.
+public func I32x4.abs(self: I32x4): I32x4 {
+    unsafe { return simdI32x4Abs(self) }
+}
+/// Wrapping two's-complement negation of each lane.
+public func I32x4.neg(self: I32x4): I32x4 {
+    unsafe { return simdI32x4Neg(self) }
+}
+/// Shifts each lane left by `amount & 31` bits.
+public func I32x4.shl(self: I32x4, amount: u32): I32x4 {
+    unsafe { return simdI32x4Shl(self, amount) }
+}
+/// Arithmetic right shift of each lane by `amount & 31` bits.
+public func I32x4.shr(self: I32x4, amount: u32): I32x4 {
+    unsafe { return simdI32x4Shr(self, amount) }
+}
+/// Wrapping sum reduction across all 4 lanes.
+public func I32x4.reduceAdd(self: I32x4): i32 {
+    unsafe { return simdI32x4ReduceAdd(self) }
+}
+/// Signed minimum reduction across all 4 lanes.
+public func I32x4.reduceMin(self: I32x4): i32 {
+    unsafe { return simdI32x4ReduceMin(self) }
+}
+/// Signed maximum reduction across all 4 lanes.
+public func I32x4.reduceMax(self: I32x4): i32 {
+    unsafe { return simdI32x4ReduceMax(self) }
 }
 
 /// Constructs lanes in ascending index order.
@@ -596,26 +742,53 @@ public func I16x8.replaceLane(self: I16x8, index: int, value: i16): I16x8 {
     return self
 }
 /// Reads the first 8 lanes; a short slice returns None without reading data.
-/// Only `i16` alignment is required. Scalar accesses avoid aligned vector UB.
+/// Only `i16` alignment is required.
 public func I16x8.loadUnaligned(source: []i16): Option<I16x8> {
     if intrinsics.sliceLen<i16>(source) < (8 as usize) { return Option.None }
-    return Option.Some(I16x8.new(source[0], source[1], source[2], source[3], source[4], source[5], source[6], source[7]))
+    unsafe { return Option.Some(simdI16x8LoadUnaligned(source)) }
 }
 /// Writes the first 8 lanes through an exclusive mutable slice view.
 /// A short destination returns false without writes.
 public func I16x8.storeUnaligned(self: I16x8, destination: mut []i16): bool {
     if intrinsics.mutSliceLen<i16>(destination) < (8 as usize) { return false }
-    unsafe {
-        destination[0] = simdI16x8Extract0(self)
-        destination[1] = simdI16x8Extract1(self)
-        destination[2] = simdI16x8Extract2(self)
-        destination[3] = simdI16x8Extract3(self)
-        destination[4] = simdI16x8Extract4(self)
-        destination[5] = simdI16x8Extract5(self)
-        destination[6] = simdI16x8Extract6(self)
-        destination[7] = simdI16x8Extract7(self)
-    }
+    unsafe { simdI16x8StoreUnaligned(destination, self) }
     return true
+}
+/// Signed lane-wise minimum.
+public func I16x8.min(self: I16x8, other: I16x8): I16x8 {
+    unsafe { return simdI16x8Min(self, other) }
+}
+/// Signed lane-wise maximum.
+public func I16x8.max(self: I16x8, other: I16x8): I16x8 {
+    unsafe { return simdI16x8Max(self, other) }
+}
+/// Lane-wise absolute value; wraps on minimum signed integer.
+public func I16x8.abs(self: I16x8): I16x8 {
+    unsafe { return simdI16x8Abs(self) }
+}
+/// Wrapping two's-complement negation of each lane.
+public func I16x8.neg(self: I16x8): I16x8 {
+    unsafe { return simdI16x8Neg(self) }
+}
+/// Shifts each lane left by `amount & 15` bits.
+public func I16x8.shl(self: I16x8, amount: u32): I16x8 {
+    unsafe { return simdI16x8Shl(self, amount) }
+}
+/// Arithmetic right shift of each lane by `amount & 15` bits.
+public func I16x8.shr(self: I16x8, amount: u32): I16x8 {
+    unsafe { return simdI16x8Shr(self, amount) }
+}
+/// Wrapping sum reduction across all 8 lanes.
+public func I16x8.reduceAdd(self: I16x8): i16 {
+    unsafe { return simdI16x8ReduceAdd(self) }
+}
+/// Signed minimum reduction across all 8 lanes.
+public func I16x8.reduceMin(self: I16x8): i16 {
+    unsafe { return simdI16x8ReduceMin(self) }
+}
+/// Signed maximum reduction across all 8 lanes.
+public func I16x8.reduceMax(self: I16x8): i16 {
+    unsafe { return simdI16x8ReduceMax(self) }
 }
 
 /// Constructs lanes in ascending index order.
@@ -753,25 +926,36 @@ public func U8x16.loadUnaligned(source: []u8): Option<U8x16> {
 /// A short destination returns false without writes.
 public func U8x16.storeUnaligned(self: U8x16, destination: mut []u8): bool {
     if intrinsics.mutSliceLen<u8>(destination) < (16 as usize) { return false }
-    unsafe {
-        destination[0] = simdU8x16Extract0(self)
-        destination[1] = simdU8x16Extract1(self)
-        destination[2] = simdU8x16Extract2(self)
-        destination[3] = simdU8x16Extract3(self)
-        destination[4] = simdU8x16Extract4(self)
-        destination[5] = simdU8x16Extract5(self)
-        destination[6] = simdU8x16Extract6(self)
-        destination[7] = simdU8x16Extract7(self)
-        destination[8] = simdU8x16Extract8(self)
-        destination[9] = simdU8x16Extract9(self)
-        destination[10] = simdU8x16Extract10(self)
-        destination[11] = simdU8x16Extract11(self)
-        destination[12] = simdU8x16Extract12(self)
-        destination[13] = simdU8x16Extract13(self)
-        destination[14] = simdU8x16Extract14(self)
-        destination[15] = simdU8x16Extract15(self)
-    }
+    unsafe { simdU8x16StoreUnaligned(destination, self) }
     return true
+}
+/// Unsigned lane-wise minimum.
+public func U8x16.min(self: U8x16, other: U8x16): U8x16 {
+    unsafe { return simdU8x16Min(self, other) }
+}
+/// Unsigned lane-wise maximum.
+public func U8x16.max(self: U8x16, other: U8x16): U8x16 {
+    unsafe { return simdU8x16Max(self, other) }
+}
+/// Shifts each lane left by `amount & 7` bits.
+public func U8x16.shl(self: U8x16, amount: u32): U8x16 {
+    unsafe { return simdU8x16Shl(self, amount) }
+}
+/// Logical right shift of each lane by `amount & 7` bits.
+public func U8x16.shr(self: U8x16, amount: u32): U8x16 {
+    unsafe { return simdU8x16Shr(self, amount) }
+}
+/// Wrapping sum reduction across all 16 lanes.
+public func U8x16.reduceAdd(self: U8x16): u8 {
+    unsafe { return simdU8x16ReduceAdd(self) }
+}
+/// Unsigned minimum reduction across all 16 lanes.
+public func U8x16.reduceMin(self: U8x16): u8 {
+    unsafe { return simdU8x16ReduceMin(self) }
+}
+/// Unsigned maximum reduction across all 16 lanes.
+public func U8x16.reduceMax(self: U8x16): u8 {
+    unsafe { return simdU8x16ReduceMax(self) }
 }
 
 /// Constructs lanes in ascending index order.
@@ -858,33 +1042,66 @@ public func I64x2.replaceLane(self: I64x2, index: int, value: i64): I64x2 {
     return self
 }
 /// Reads the first 2 lanes; a short slice returns None without reading data.
-/// Only `i64` alignment is required. Scalar accesses avoid aligned vector UB.
+/// Only `i64` alignment is required.
 public func I64x2.loadUnaligned(source: []i64): Option<I64x2> {
     if intrinsics.sliceLen<i64>(source) < (2 as usize) { return Option.None }
-    return Option.Some(I64x2.new(source[0], source[1]))
+    unsafe { return Option.Some(simdI64x2LoadUnaligned(source)) }
 }
 /// Writes the first 2 lanes through an exclusive mutable slice view.
 /// A short destination returns false without writes.
 public func I64x2.storeUnaligned(self: I64x2, destination: mut []i64): bool {
     if intrinsics.mutSliceLen<i64>(destination) < (2 as usize) { return false }
-    unsafe {
-        destination[0] = simdI64x2Extract0(self)
-        destination[1] = simdI64x2Extract1(self)
-    }
+    unsafe { simdI64x2StoreUnaligned(destination, self) }
     return true
+}
+/// Signed lane-wise minimum.
+public func I64x2.min(self: I64x2, other: I64x2): I64x2 {
+    unsafe { return simdI64x2Min(self, other) }
+}
+/// Signed lane-wise maximum.
+public func I64x2.max(self: I64x2, other: I64x2): I64x2 {
+    unsafe { return simdI64x2Max(self, other) }
+}
+/// Lane-wise absolute value; wraps on minimum signed integer.
+public func I64x2.abs(self: I64x2): I64x2 {
+    unsafe { return simdI64x2Abs(self) }
+}
+/// Wrapping two's-complement negation of each lane.
+public func I64x2.neg(self: I64x2): I64x2 {
+    unsafe { return simdI64x2Neg(self) }
+}
+/// Shifts each lane left by `amount & 63` bits.
+public func I64x2.shl(self: I64x2, amount: u32): I64x2 {
+    unsafe { return simdI64x2Shl(self, amount) }
+}
+/// Arithmetic right shift of each lane by `amount & 63` bits.
+public func I64x2.shr(self: I64x2, amount: u32): I64x2 {
+    unsafe { return simdI64x2Shr(self, amount) }
+}
+/// Wrapping sum reduction across both lanes.
+public func I64x2.reduceAdd(self: I64x2): i64 {
+    unsafe { return simdI64x2ReduceAdd(self) }
+}
+/// Signed minimum reduction across both lanes.
+public func I64x2.reduceMin(self: I64x2): i64 {
+    unsafe { return simdI64x2ReduceMin(self) }
+}
+/// Signed maximum reduction across both lanes.
+public func I64x2.reduceMax(self: I64x2): i64 {
+    unsafe { return simdI64x2ReduceMax(self) }
 }
 
 /// Negates each lane (including signed zero).
 public func F32x4.neg(self: F32x4): F32x4 {
-    return F32x4.new(-self.extractLane(0), -self.extractLane(1), -self.extractLane(2), -self.extractLane(3))
+    unsafe { return simdF32x4Neg(self) }
 }
 /// Selects self when strictly less; ties and unordered pairs select other.
 public func F32x4.min(self: F32x4, other: F32x4): F32x4 {
-    return F32x4.select(self.lt(other), self, other)
+    unsafe { return simdF32x4Min(self, other) }
 }
 /// Selects self when strictly greater; ties and unordered pairs select other.
 public func F32x4.max(self: F32x4, other: F32x4): F32x4 {
-    return F32x4.select(self.gt(other), self, other)
+    unsafe { return simdF32x4Max(self, other) }
 }
 /// Multiplies lanes, then sums in ascending order without reassociation.
 public func F32x4.dot(self: F32x4, other: F32x4): f32 {

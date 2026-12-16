@@ -119,6 +119,25 @@ impl<'a> FuncTranslator<'a> {
             self.scratch_f64 = self.next_local;
             self.next_local += 1;
             slot_types.push(ValType::F64);
+            let uses_simd = self.func.temps.iter().any(|t| {
+                matches!(
+                    self.interner.resolve(t.ty),
+                    arandu_middle::types::ArType::Vector(_)
+                )
+            }) || self.func.locals.iter().any(|l| {
+                matches!(
+                    self.interner.resolve(l.ty),
+                    arandu_middle::types::ArType::Vector(_)
+                )
+            });
+            if uses_simd {
+                self.scratch_v128 = self.next_local;
+                self.next_local += 1;
+                slot_types.push(ValType::V128);
+                self.scratch_v128b = self.next_local;
+                self.next_local += 1;
+                slot_types.push(ValType::V128);
+            }
 
             Self::compress_locals(&slot_types)
         } else {
@@ -213,6 +232,25 @@ impl<'a> FuncTranslator<'a> {
             self.scratch_f64 = self.next_local;
             self.next_local += 1;
             slot_types.push(ValType::F64);
+            let uses_simd = self.func.temps.iter().any(|t| {
+                matches!(
+                    self.interner.resolve(t.ty),
+                    arandu_middle::types::ArType::Vector(_)
+                )
+            }) || self.func.locals.iter().any(|l| {
+                matches!(
+                    self.interner.resolve(l.ty),
+                    arandu_middle::types::ArType::Vector(_)
+                )
+            });
+            if uses_simd {
+                self.scratch_v128 = self.next_local;
+                self.next_local += 1;
+                slot_types.push(ValType::V128);
+                self.scratch_v128b = self.next_local;
+                self.next_local += 1;
+                slot_types.push(ValType::V128);
+            }
 
             // Params occupy the first locals; body locals are declared after them.
             Self::compress_locals(&slot_types[param_slots..])

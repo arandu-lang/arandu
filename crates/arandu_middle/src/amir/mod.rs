@@ -22,7 +22,7 @@ pub use stmt::{
 };
 pub use value::{
     AmirConstant, AmirOperand, AmirPlace, AmirProjection, AmirRvalue, GenArenaDomain,
-    VectorCompareOp, VectorOp,
+    VectorCompareOp, VectorOp, VectorReduceOp, VectorShiftOp, VectorUnaryOp,
 };
 pub use visit::{
     for_each_place_operand, for_each_rvalue_operand, for_each_rvalue_place,

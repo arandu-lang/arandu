@@ -477,6 +477,7 @@ fn has_side_effect(stmt: &AmirStmt) -> bool {
         | AmirStmt::Store { .. }
         | AmirStmt::Free(_)
         | AmirStmt::ArenaRewind(_)
+        | AmirStmt::VectorStoreUnaligned { .. }
         | AmirStmt::Destroy(_)
         | AmirStmt::StorageLive(_)
         | AmirStmt::StorageDead(_) => true,
@@ -547,6 +548,11 @@ fn collect_stmt_temps(stmt: &AmirStmt) -> SmallVec<[TempId; 4]> {
             temps
         }
         AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => collect_operand_temps(op),
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            let mut temps = collect_operand_temps(dest);
+            temps.extend(collect_operand_temps(value));
+            temps
+        }
         AmirStmt::Destroy(place) => {
             let mut temps = SmallVec::new();
             for proj in &place.projections {

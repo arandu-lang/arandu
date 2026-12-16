@@ -434,6 +434,24 @@ impl LowerCtx<'_> {
                     left: *left,
                     right: *right,
                 },
+                (SimdOperation::Unary(op), [operand]) => AmirRvalue::VectorUnary {
+                    op,
+                    operand: *operand,
+                },
+                (SimdOperation::Shift(op), [vector, amount]) => AmirRvalue::VectorShift {
+                    op,
+                    vector: *vector,
+                    amount: *amount,
+                },
+                (SimdOperation::Fma, [a, b, c]) => AmirRvalue::VectorFma {
+                    a: *a,
+                    b: *b,
+                    c: *c,
+                },
+                (SimdOperation::Reduce(op), [vector]) => AmirRvalue::VectorReduce {
+                    op,
+                    vector: *vector,
+                },
                 (SimdOperation::Extract(lane), [vector]) => AmirRvalue::VectorExtractLane {
                     vector: *vector,
                     lane,
@@ -456,6 +474,13 @@ impl LowerCtx<'_> {
                 (SimdOperation::Bitmask, [vector]) => AmirRvalue::VectorBitmask { vector: *vector },
                 (SimdOperation::LoadUnaligned, [source]) => {
                     AmirRvalue::VectorLoadUnaligned { source: *source }
+                }
+                (SimdOperation::StoreUnaligned, [dest, value]) => {
+                    self.push_stmt(AmirStmt::VectorStoreUnaligned {
+                        dest: *dest,
+                        value: *value,
+                    });
+                    return Ok(AmirOperand::Constant(AmirConstant::Nil));
                 }
                 _ => {
                     return Err(Diagnostic::ice(

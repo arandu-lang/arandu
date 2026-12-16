@@ -178,9 +178,10 @@ fn evaluate_inlining(
                 }
                 AmirStmt::Assign { .. } => total_cost += 1,
                 AmirStmt::Store { .. } => total_cost += 1,
-                AmirStmt::Free(_) | AmirStmt::ArenaRewind(_) | AmirStmt::Destroy(_) => {
-                    total_cost += 1
-                }
+                AmirStmt::Free(_)
+                | AmirStmt::ArenaRewind(_)
+                | AmirStmt::Destroy(_)
+                | AmirStmt::VectorStoreUnaligned { .. } => total_cost += 1,
                 AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
             }
         }

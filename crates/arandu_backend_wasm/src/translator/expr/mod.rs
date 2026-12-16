@@ -100,7 +100,11 @@ impl<'a> FuncTranslator<'a> {
             | AmirRvalue::VectorExtractLane { .. }
             | AmirRvalue::VectorInsertLane { .. }
             | AmirRvalue::VectorBitmask { .. }
-            | AmirRvalue::VectorLoadUnaligned { .. } => self.emit_vector_rvalue(rvalue, result_ty),
+            | AmirRvalue::VectorLoadUnaligned { .. }
+            | AmirRvalue::VectorUnary { .. }
+            | AmirRvalue::VectorShift { .. }
+            | AmirRvalue::VectorFma { .. }
+            | AmirRvalue::VectorReduce { .. } => self.emit_vector_rvalue(rvalue, result_ty),
             AmirRvalue::Discriminant { .. }
             | AmirRvalue::Len(_)
             | AmirRvalue::SliceData(_)

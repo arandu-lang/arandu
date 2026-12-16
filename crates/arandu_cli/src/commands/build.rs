@@ -121,6 +121,11 @@ impl BuildSession {
         let data_layout = request.data_layout;
         let is_llvm = request.backend_choice == crate::args::RunBackend::Llvm;
         let plan = llvm_product::prepare(is_llvm, flags)?;
+        let _cpu_config = arandu_codegen::TargetCpuConfig::parse(
+            flags.cpu.as_deref(),
+            flags.target_feature.as_deref(),
+        )
+        .map_err(CliFailure::usage)?;
         if flags.size && request.debug_info {
             return Err(CliFailure::usage(
                 "`--size` cannot be combined with `--debug`: size builds strip debug information",
@@ -361,6 +366,12 @@ impl BuildSession {
             semantic_source: false,
         });
 
+        let cpu_config_key = arandu_codegen::TargetCpuConfig::parse(
+            flags.cpu.as_deref(),
+            flags.target_feature.as_deref(),
+        )
+        .map_err(CliFailure::usage)?
+        .fingerprint_key();
         let session_config = crate::incremental::SessionConfig {
             project_root: &ctx.root,
             ctfe_limits: flags.ctfe_limits,
@@ -385,6 +396,7 @@ impl BuildSession {
             },
             opt,
             debug_info,
+            cpu_config: &cpu_config_key,
             toolchain: toolchain_identity,
             manifest_path: &ctx.manifest_path,
             extra_inputs: &build_inputs,

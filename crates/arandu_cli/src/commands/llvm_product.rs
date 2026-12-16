@@ -51,6 +51,11 @@ pub(crate) fn prepare(is_llvm: bool, flags: &ProjectFlags) -> Result<LlvmPlan, C
             ));
         }
     }
+    if (flags.cpu.is_some() || flags.target_feature.is_some()) && (embedded.is_some() || wasm) {
+        return Err(CliFailure::usage(
+            "--cpu and --target-feature are not supported with bare-metal or wasm32 targets",
+        ));
+    }
     if !is_llvm && stop != LlvmStop::Executable && stop != LlvmStop::Header {
         return Err(CliFailure::usage(
             "--emit, --crate-type and --linker-script require -b llvm",
@@ -150,10 +155,22 @@ pub(crate) fn publish(
             format!("failed to write temporary LLVM IR: {error}"),
         )
     })?;
+    let cpu_clang_args = if plan.embedded.is_none() {
+        let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+            flags.cpu.as_deref(),
+            flags.target_feature.as_deref(),
+        )
+        .map_err(CliFailure::usage)?;
+        cpu_config
+            .clang_args_for_host(std::env::consts::ARCH)
+            .map_err(CliFailure::usage)?
+    } else {
+        Vec::new()
+    };
     // clang canonicalizes the public short triple (`thumbv6m-none-eabi`) by
     // inserting the `unknown` vendor. Passing the canonical form keeps the
     // module header and the driver in agreement, avoiding -Woverride-module.
-    if let Err(error) = clang_compile(&temp_ll, &temp_obj, plan.embedded) {
+    if let Err(error) = clang_compile(&temp_ll, &temp_obj, plan.embedded, &cpu_clang_args) {
         let _ = fs::remove_file(&temp_ll);
         let _ = fs::remove_file(&temp_obj);
         return Err(error);
@@ -225,6 +242,7 @@ fn clang_compile(
     ir: &Path,
     object: &Path,
     embedded: Option<&EmbeddedProfile>,
+    host_cpu_args: &[String],
 ) -> Result<(), CliFailure> {
     let mut command = Command::new("clang");
     command.args(["-c", "-O3"]);
@@ -244,6 +262,7 @@ fn clang_compile(
         // Host modules deliberately carry no `target triple` so the artifact is
         // built for the machine compiling it; clang's "override" is the intent.
         command.arg("-Wno-override-module");
+        command.args(host_cpu_args);
     }
     command.arg(ir).arg("-o").arg(object);
     let status = command.status().map_err(|error| {

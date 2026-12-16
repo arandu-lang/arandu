@@ -352,6 +352,25 @@ impl<'a> CEmitter<'a> {
                     "    ar_task_arena_rewind((uint64_t)({checkpoint}));"
                 );
             }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                let val_ty = self.operand_ty(func, value);
+                if let ArType::Vector(vector) = val_ty {
+                    self.ensure_type_emitted(&val_ty);
+                    let val_str = self.format_operand(value, func);
+                    let _ = write!(
+                        &mut self.output,
+                        "    ArVector_{}_store_unaligned(",
+                        vector.name()
+                    );
+                    self.emit_slice_data(dest, func, "void*");
+                    let _ = writeln!(&mut self.output, ", {val_str});");
+                } else {
+                    self.record_codegen_ice(
+                        func,
+                        format!("expected vector value for VectorStoreUnaligned, got {val_ty:?}"),
+                    );
+                }
+            }
             AmirStmt::Destroy(place) => {
                 let local_ty = self.local_ty(func, place.local);
                 let mut current_ty = local_ty;

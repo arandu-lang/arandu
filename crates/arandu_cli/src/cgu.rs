@@ -90,10 +90,12 @@ pub fn compile_partitioned(
     type_info: &TypeInfo,
     target: &Triple,
     optimization: AotOptimization,
+    cpu: &arandu_codegen::TargetCpuConfig,
     toolchain_fingerprint: &str,
     cgu_cache_dir: &Path,
     trust: &mut CguTrust,
 ) -> Result<PartitionedBuildResult, CliFailure> {
+    let effective_toolchain = format!("{toolchain_fingerprint}:{}", cpu.fingerprint_key());
     fs::create_dir_all(cgu_cache_dir).map_err(|error| {
         failure(
             "create CGU cache directory",
@@ -132,7 +134,7 @@ pub fn compile_partitioned(
                     type_info,
                     target,
                     optimization,
-                    toolchain_fingerprint,
+                    &effective_toolchain,
                 )
             })
             .collect::<Vec<_>>()
@@ -143,7 +145,7 @@ pub fn compile_partitioned(
             program,
             type_info,
             target,
-            toolchain_fingerprint,
+            &effective_toolchain,
         ));
     }
     let mut object_files = Vec::with_capacity(units.len());
@@ -169,15 +171,17 @@ pub fn compile_partitioned(
         }
 
         recompiled_count += 1;
-        let (bytes, code_bytes) = arandu_backend_cranelift::compile_cgu_indexed_measured(
-            unit,
-            &index,
-            symbols,
-            type_info,
-            target,
-            optimization,
-        )
-        .map_err(|diagnostic| CliFailure::diagnostics(std::iter::once(diagnostic), None))?;
+        let (bytes, code_bytes) =
+            arandu_backend_cranelift::compile_cgu_indexed_measured_with_config(
+                unit,
+                &index,
+                symbols,
+                type_info,
+                target,
+                optimization,
+                cpu,
+            )
+            .map_err(|diagnostic| CliFailure::diagnostics(std::iter::once(diagnostic), None))?;
         validate_object(&bytes, target).map_err(|reason| {
             failure(
                 "validate emitted CGU object",

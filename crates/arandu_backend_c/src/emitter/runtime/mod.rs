@@ -135,7 +135,7 @@ impl<'a> CEmitter<'a> {
         if features.concat || features.path {
             let _ = writeln!(&mut self.output, "#include <stdarg.h>");
         }
-        if features.formats.iter().any(|&f| f) {
+        if features.math || features.formats.iter().any(|&f| f) {
             let _ = writeln!(&mut self.output, "#include <math.h>");
         }
         let _ = writeln!(
@@ -267,7 +267,7 @@ impl<'a> CEmitter<'a> {
         if features.concat || features.path {
             self.emit_str_concat_runtime();
         }
-        if features.formats.iter().any(|&f| f) {
+        if features.math || features.formats.iter().any(|&f| f) {
             self.emit_str_format_runtime();
         }
     }

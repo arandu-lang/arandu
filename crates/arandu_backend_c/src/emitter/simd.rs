@@ -1,6 +1,8 @@
 //! Native C vectors with an explicitly selectable aligned scalar fallback.
 use super::CEmitter;
-use arandu_middle::amir::{AmirFunc, AmirRvalue, VectorCompareOp, VectorOp};
+use arandu_middle::amir::{
+    AmirFunc, AmirRvalue, VectorCompareOp, VectorOp, VectorReduceOp, VectorShiftOp, VectorUnaryOp,
+};
 use arandu_middle::types::{ArType, VectorType};
 use std::fmt::Write;
 
@@ -86,9 +88,111 @@ impl CEmitter<'_> {
                 self.output,
                 "static inline uint32_t ArVector_U8x16_bitmask(ArVector_U8x16 a) {{ uint32_t m = 0; for (unsigned i = 0; i < 16; ++i) m |= ((uint32_t)(a.lane[i] >> 7)) << i; return m; }}"
             );
+        }
+        let _ = writeln!(
+            self.output,
+            "static inline {name} {name}_load_unaligned(const void *p) {{ {name} r; memcpy(&r, p, 16); return r; }}"
+        );
+        let _ = writeln!(
+            self.output,
+            "static inline void {name}_store_unaligned(void *p, {name} v) {{ memcpy(p, &v, 16); }}"
+        );
+        for (op, spelling, cmp_sym) in [(VectorOp::Min, "min", "<"), (VectorOp::Max, "max", ">")] {
+            if !op.supports(vector) {
+                continue;
+            }
             let _ = writeln!(
                 self.output,
-                "static inline ArVector_U8x16 ArVector_U8x16_load_unaligned(const void *p) {{ ArVector_U8x16 r; memcpy(&r, p, 16); return r; }}"
+                "static inline {name} {name}_{spelling}({name} a, {name} b) {{ {name} r; for (unsigned i=0; i<{lanes}; ++i) r.lane[i] = (a.lane[i] {cmp_sym} b.lane[i]) ? a.lane[i] : b.lane[i]; return r; }}"
+            );
+        }
+        if VectorUnaryOp::Abs.supports(vector) {
+            if vector == VectorType::F32x4 {
+                let _ = writeln!(
+                    self.output,
+                    "static inline {name} {name}_abs({name} a) {{ {name} r; for (unsigned i=0; i<4; ++i) r.lane[i] = fabsf(a.lane[i]); return r; }}"
+                );
+            } else if vector == VectorType::F64x2 {
+                let _ = writeln!(
+                    self.output,
+                    "static inline {name} {name}_abs({name} a) {{ {name} r; for (unsigned i=0; i<2; ++i) r.lane[i] = fabs(a.lane[i]); return r; }}"
+                );
+            } else {
+                let _ = writeln!(
+                    self.output,
+                    "static inline {name} {name}_abs({name} a) {{ {name} r; for (unsigned i=0; i<{lanes}; ++i) {{ {unsigned} u; memcpy(&u,&a.lane[i],sizeof u); if (a.lane[i]<0) u=({unsigned})((uint64_t)0-(uint64_t)u); memcpy(&r.lane[i],&u,sizeof u); }} return r; }}"
+                );
+            }
+        }
+        if VectorUnaryOp::Neg.supports(vector) {
+            if vector.lane().is_float() {
+                let _ = writeln!(
+                    self.output,
+                    "static inline {name} {name}_neg({name} a) {{ {name} r; for (unsigned i=0; i<{lanes}; ++i) r.lane[i] = -a.lane[i]; return r; }}"
+                );
+            } else {
+                let _ = writeln!(
+                    self.output,
+                    "static inline {name} {name}_neg({name} a) {{ {name} r; for (unsigned i=0; i<{lanes}; ++i) {{ {unsigned} u; memcpy(&u,&a.lane[i],sizeof u); u=({unsigned})((uint64_t)0-(uint64_t)u); memcpy(&r.lane[i],&u,sizeof u); }} return r; }}"
+                );
+            }
+        }
+        if VectorUnaryOp::Sqrt.supports(vector) {
+            let sqrt_fn = if vector == VectorType::F32x4 {
+                "sqrtf"
+            } else {
+                "sqrt"
+            };
+            let _ = writeln!(
+                self.output,
+                "static inline {name} {name}_sqrt({name} a) {{ {name} r; for (unsigned i=0; i<{lanes}; ++i) r.lane[i] = {sqrt_fn}(a.lane[i]); return r; }}"
+            );
+        }
+        if !vector.lane().is_float() {
+            let lane_bits = 128u32 / u32::from(lanes);
+            let mask = lane_bits - 1;
+            let _ = writeln!(
+                self.output,
+                "static inline {name} {name}_shl({name} a, uint32_t amt) {{ {name} r; uint32_t s = amt & {mask}u; for (unsigned i=0; i<{lanes}; ++i) {{ {unsigned} u; memcpy(&u,&a.lane[i],sizeof u); u=({unsigned})((uint64_t)u << s); memcpy(&r.lane[i],&u,sizeof u); }} return r; }}"
+            );
+            if vector == VectorType::U8x16 {
+                let _ = writeln!(
+                    self.output,
+                    "static inline {name} {name}_shr({name} a, uint32_t amt) {{ {name} r; uint32_t s = amt & 7u; for (unsigned i=0; i<16; ++i) r.lane[i] = (uint8_t)(a.lane[i] >> s); return r; }}"
+                );
+            } else {
+                let _ = writeln!(
+                    self.output,
+                    "static inline {name} {name}_shr({name} a, uint32_t amt) {{ {name} r; uint32_t s = amt & {mask}u; for (unsigned i=0; i<{lanes}; ++i) {{ {unsigned} u; memcpy(&u,&a.lane[i],sizeof u); uint64_t fill=(s>0u && a.lane[i]<0)?(~0ULL<<({lane_bits}u-s)):0ULL; u=({unsigned})((u>>s)|({unsigned})fill); memcpy(&r.lane[i],&u,sizeof u); }} return r; }}"
+                );
+            }
+        }
+        if vector.lane().is_float() {
+            let fma_fn = if vector == VectorType::F32x4 {
+                "fmaf"
+            } else {
+                "fma"
+            };
+            let _ = writeln!(
+                self.output,
+                "static inline {name} {name}_mul_add({name} a, {name} b, {name} c) {{ {name} r; for (unsigned i=0; i<{lanes}; ++i) r.lane[i] = {fma_fn}(a.lane[i], b.lane[i], c.lane[i]); return r; }}"
+            );
+        }
+        if vector.lane().is_float() {
+            let _ = writeln!(
+                self.output,
+                "static inline {lane} {name}_reduce_add({name} a) {{ {lane} tmp[{lanes}]; for (unsigned i=0;i<{lanes};++i) tmp[i]=a.lane[i]; for (unsigned h={lanes}/2;h>=1;h/=2) for (unsigned i=0;i<h;++i) tmp[i]=tmp[i]+tmp[i+h]; return tmp[0]; }}"
+            );
+        } else {
+            let _ = writeln!(
+                self.output,
+                "static inline {lane} {name}_reduce_add({name} a) {{ {lane} tmp[{lanes}]; for (unsigned i=0;i<{lanes};++i) tmp[i]=a.lane[i]; for (unsigned h={lanes}/2;h>=1;h/=2) for (unsigned i=0;i<h;++i) {{ {unsigned} x,y,z; memcpy(&x,&tmp[i],sizeof x); memcpy(&y,&tmp[i+h],sizeof y); z=({unsigned})((uint64_t)x+(uint64_t)y); memcpy(&tmp[i],&z,sizeof z); }} return tmp[0]; }}"
+            );
+        }
+        for (suffix, cmp_sym) in [("reduce_min", "<"), ("reduce_max", ">")] {
+            let _ = writeln!(
+                self.output,
+                "static inline {lane} {name}_{suffix}({name} a) {{ {lane} tmp[{lanes}]; for (unsigned i=0;i<{lanes};++i) tmp[i]=a.lane[i]; for (unsigned h={lanes}/2;h>=1;h/=2) for (unsigned i=0;i<h;++i) tmp[i]=(tmp[i]{cmp_sym}tmp[i+h])?tmp[i]:tmp[i+h]; return tmp[0]; }}"
             );
         }
         self.emitted_types.insert(name);
@@ -145,6 +249,8 @@ impl CEmitter<'_> {
                     VectorOp::Sub => "sub",
                     VectorOp::Mul => "mul",
                     VectorOp::Div => "div",
+                    VectorOp::Min => "min",
+                    VectorOp::Max => "max",
                     VectorOp::BitAnd => "and",
                     VectorOp::BitOr => "or",
                     VectorOp::BitXor => "xor",
@@ -181,9 +287,44 @@ impl CEmitter<'_> {
                 let _ = write!(self.output, "ArVector_U8x16_bitmask({vector})");
             }
             AmirRvalue::VectorLoadUnaligned { source } => {
-                let _ = write!(self.output, "ArVector_U8x16_load_unaligned(");
+                let _ = write!(self.output, "{name}_load_unaligned(");
                 self.emit_slice_data(source, func, "const void*");
                 let _ = write!(self.output, ")");
+            }
+            AmirRvalue::VectorUnary { op, operand } => {
+                let arg = self.format_operand(operand, func);
+                let suffix = match op {
+                    VectorUnaryOp::Abs => "abs",
+                    VectorUnaryOp::Neg => "neg",
+                    VectorUnaryOp::Sqrt => "sqrt",
+                };
+                let _ = write!(self.output, "{name}_{suffix}({arg})");
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                let vec = self.format_operand(vector, func);
+                let amt = self.format_operand(amount, func);
+                let suffix = match op {
+                    VectorShiftOp::Shl => "shl",
+                    VectorShiftOp::Shr => "shr",
+                };
+                let _ = write!(self.output, "{name}_{suffix}({vec}, {amt})");
+            }
+            AmirRvalue::VectorFma { a, b, c } => {
+                let va = self.format_operand(a, func);
+                let vb = self.format_operand(b, func);
+                let vc = self.format_operand(c, func);
+                let _ = write!(self.output, "{name}_mul_add({va}, {vb}, {vc})");
+            }
+            AmirRvalue::VectorReduce { op, vector } => {
+                let vec_ty = self.operand_ty(func, vector);
+                let vec_name = self.format_type(&vec_ty).into_owned();
+                let vec = self.format_operand(vector, func);
+                let suffix = match op {
+                    VectorReduceOp::Add => "reduce_add",
+                    VectorReduceOp::Min => "reduce_min",
+                    VectorReduceOp::Max => "reduce_max",
+                };
+                let _ = write!(self.output, "{vec_name}_{suffix}({vec})");
             }
             _ => self.record_codegen_ice(func, "expected a vector operation"),
         }

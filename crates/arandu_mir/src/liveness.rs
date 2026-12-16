@@ -448,6 +448,10 @@ fn collect_stmt_temp_uses(
             }
         }
         AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => mark_temp_use(op, defined, uses, block),
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            mark_temp_use(dest, defined, uses, block);
+            mark_temp_use(value, defined, uses, block);
+        }
         AmirStmt::Destroy(place) => {
             for proj in &place.projections {
                 if let AmirProjection::Index { index: op, .. } = proj {
@@ -525,6 +529,10 @@ fn collect_stmt_uses(
         }
         AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => {
             collect_operand_uses(op, defined, uses, block)
+        }
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            collect_operand_uses(dest, defined, uses, block);
+            collect_operand_uses(value, defined, uses, block);
         }
         AmirStmt::Destroy(place) => collect_place_use(place, defined, uses, block),
         AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}

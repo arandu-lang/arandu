@@ -195,6 +195,11 @@ impl HashContext<'_> {
                 self.hash.tag(8);
                 self.operand(operand);
             }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                self.hash.tag(9);
+                self.operand(dest);
+                self.operand(value);
+            }
             AmirStmt::Nop => self.hash.tag(7),
         }
     }

@@ -50,6 +50,7 @@ impl<'a, 'b, M: Module> FunctionTranslator<'a, 'b, M> {
                 .map(|temp| self.temp_span(temp))
                 .unwrap_or_else(|| self.operand_span(callee)),
             AmirStmt::Free(operand) | AmirStmt::ArenaRewind(operand) => self.operand_span(operand),
+            AmirStmt::VectorStoreUnaligned { dest, .. } => self.operand_span(dest),
             AmirStmt::StorageLive(local)
             | AmirStmt::StorageDead(local)
             | AmirStmt::Destroy(arandu_middle::amir::AmirPlace { local, .. }) => {

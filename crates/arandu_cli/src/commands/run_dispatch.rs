@@ -237,10 +237,16 @@ pub(super) fn process_file(
             };
 
             if *backend == RunBackend::Llvm {
+                let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+                    project_flags.cpu.as_deref(),
+                    project_flags.target_feature.as_deref(),
+                )
+                .unwrap_or_else(|msg| crate::pipeline::fail_usage(msg));
                 finish(execute_llvm_main(
                     amir,
                     type_check,
                     PathBuf::from(&filepath),
+                    &cpu_config,
                     &inv.program_args,
                     "run program",
                 ));

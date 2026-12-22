@@ -28,9 +28,14 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       code: ${{ steps.classify.outputs.code }}
-      distribution: ${{ steps.classify.outputs.distribution }}
-      editor: ${{ steps.classify.outputs.editor }}
+      rust_shards: ${{ steps.classify.outputs.rust_shards }}
+      portability: ${{ steps.classify.outputs.portability }}
       host_sensitive: ${{ steps.classify.outputs.host_sensitive }}
+      linker: ${{ steps.classify.outputs.linker }}
+      diag_determinism: ${{ steps.classify.outputs.diag_determinism }}
+      editor: ${{ steps.classify.outputs.editor }}
+      distribution: ${{ steps.classify.outputs.distribution }}
+      version_bump: ${{ steps.classify.outputs.version_bump }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +60,8 @@ jobs:
           cache-key: preflight-rust-1.100.1
           shared-key: core-rust-1.100.1
           save-if: "true"
+      - name: CI classifier self-test
+        run: python3 .github/actions/classify-ci/classify.py --self-test
       - name: Canonical UTF-8/LF repository text
         run: cargo run --locked -p xtask -- check-line-endings
       - name: Compiler architecture boundaries
@@ -65,6 +72,8 @@ jobs:
         run: cargo metadata --manifest-path arandu_fuzz/Cargo.toml --locked --format-version 1 > /dev/null
       - name: Documentation taxonomy
         run: cargo run --locked -p xtask -- check-docs-taxonomy
+      - name: Release version contract
+        run: cargo run --locked -p xtask -- check-release-contract
       - name: Diagnostic documentation bijection
         run: cargo run --locked -p xtask -- check-diag-docs
       - name: Rust formatting
@@ -84,15 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard: frontend
-            crates: -p arandu_base -p arandu_lexer -p arandu_diagnostics -p arandu_parser -p arandu_resolve -p arandu_typeck
-          - shard: middle-end
-            crates: -p arandu_middle -p arandu_mir -p arandu_semantics -p arandu_query
-          - shard: backend-runtime
-            crates: -p arandu_codegen -p arandu_testing_contract -p arandu_backend_c -p arandu_backend_cranelift -p arandu_runtime
-          - shard: tooling
-            crates: -p arandu_cli -p arandu_lsp -p arandu_fmt -p arandu_doc -p arandu_test_support -p arandu_fuzz_support -p xtask
+        include: ${{ fromJSON(needs.scope.outputs.rust_shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,21 +115,21 @@ jobs:
         if: matrix.shard == 'tooling'
         run: cargo run --locked -p xtask -- check-project-corpus
       - name: Node for CLI core-Wasm differential checks
-        if: matrix.shard == 'tooling'
+        if: matrix.shard == 'tooling' && (needs.scope.outputs.host_sensitive == 'true' || needs.scope.outputs.linker == 'true' || github.event_name != 'pull_request')
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - name: Build CLI and native runtime for black-box differential checks
-        if: matrix.shard == 'tooling'
+        if: matrix.shard == 'tooling' && (needs.scope.outputs.host_sensitive == 'true' || needs.scope.outputs.linker == 'true' || github.event_name != 'pull_request')
         run: cargo build --locked -p arandu_cli -p arandu_runtime -p xtask
       - name: CLI JIT, linked native, GCC, Clang and core-Wasm differential matrix
-        if: matrix.shard == 'tooling'
+        if: matrix.shard == 'tooling' && (needs.scope.outputs.host_sensitive == 'true' || needs.scope.outputs.linker == 'true' || github.event_name != 'pull_request')
         run: target/debug/xtask smith-cli --arandu target/debug/arandu_cli --evidence-dir target/smith-cli-${{ github.run_id }}-${{ github.run_attempt }} --seed 256 --iterations 8
       - name: Smith bisect orchestration regressions
         if: matrix.shard == 'tooling'
         run: python3 -m unittest discover -s scripts -p test_bisect_smith.py
       - name: Preserve CLI differential evidence
-        if: matrix.shard == 'tooling' && always()
+        if: matrix.shard == 'tooling' && always() && (needs.scope.outputs.host_sensitive == 'true' || needs.scope.outputs.linker == 'true' || github.event_name != 'pull_request')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smith-cli-${{ runner.os }}-${{ github.sha }}
@@ -149,7 +150,7 @@ jobs:
 
   windows-portability:
     name: Windows portability
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.portability == 'true'
     needs: scope
     runs-on: windows-latest
     # Differential tests spawn compilers/runners; bound contention without
@@ -203,7 +204,7 @@ jobs:
 
   macos-portability:
     name: macOS portability
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.portability == 'true'
     needs: scope
     runs-on: macos-latest
     # Differential tests spawn compilers/runners; bound contention without
@@ -256,7 +257,7 @@ jobs:
 
   linker-smoke:
     name: Linker smoke (${{ matrix.name }})
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.linker == 'true'
     needs: scope
     runs-on: ${{ matrix.os }}
     strategy:
@@ -337,7 +338,7 @@ jobs:
 
   diag-determinism:
     name: Diagnostic determinism
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.diag_determinism == 'true'
     needs: scope
     runs-on: ubuntu-24.04
     steps:
@@ -446,23 +447,30 @@ jobs:
         shell: bash
         env:
           CODE_SCOPE: ${{ needs.scope.outputs.code }}
+          PORTABILITY_SCOPE: ${{ needs.scope.outputs.portability }}
+          DIAG_SCOPE: ${{ needs.scope.outputs.diag_determinism }}
           RUST_RESULT: ${{ needs.rust-core.result }}
           WINDOWS_RESULT: ${{ needs.windows-portability.result }}
           DIAG_RESULT: ${{ needs.diag-determinism.result }}
           EVIDENCE: ${{ matrix.evidence }}
         run: |
           set -euo pipefail
-          if [[ "$CODE_SCOPE" != "true" ]]; then
-            echo "No product code changed; native recovery is not applicable." >>"$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           if [[ "$EVIDENCE" == "rust-core" ]]; then
-            test "$RUST_RESULT" = success
-            test "$DIAG_RESULT" = success
+            if [[ "$CODE_SCOPE" == "true" ]]; then
+              test "$RUST_RESULT" = success
+            fi
+            if [[ "$DIAG_SCOPE" == "true" ]]; then
+              test "$DIAG_RESULT" = success
+            fi
+            echo "Applicable ubuntu recovery contracts passed." >>"$GITHUB_STEP_SUMMARY"
           else
+            if [[ "$PORTABILITY_SCOPE" != "true" ]]; then
+              echo "No host/portability path changed; windows recovery is not applicable." >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             test "$WINDOWS_RESULT" = success
+            echo "$EVIDENCE passed without rerunning covered tests." >>"$GITHUB_STEP_SUMMARY"
           fi
-          echo "$EVIDENCE passed without rerunning covered tests." >>"$GITHUB_STEP_SUMMARY"
 
   # The historical ruleset also requires these names. The PR contract proves
   # that all non-ignored endurance regressions ran in the native workspace
@@ -485,18 +493,23 @@ jobs:
         shell: bash
         env:
           CODE_SCOPE: ${{ needs.scope.outputs.code }}
+          PORTABILITY_SCOPE: ${{ needs.scope.outputs.portability }}
           RUST_RESULT: ${{ needs.rust-core.result }}
           WINDOWS_RESULT: ${{ needs.windows-portability.result }}
           EVIDENCE: ${{ matrix.evidence }}
         run: |
           set -euo pipefail
-          if [[ "$CODE_SCOPE" != "true" ]]; then
-            echo "No product code changed; endurance regressions are not applicable." >>"$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           if [[ "$EVIDENCE" == "rust-core" ]]; then
+            if [[ "$CODE_SCOPE" != "true" ]]; then
+              echo "No affected rust-core shard; endurance regressions are not applicable." >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             test "$RUST_RESULT" = success
           else
+            if [[ "$PORTABILITY_SCOPE" != "true" ]]; then
+              echo "No host/portability path changed; windows endurance is not applicable." >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             test "$WINDOWS_RESULT" = success
           fi
           echo "Non-ignored $EVIDENCE endurance regressions passed; long probes remain scheduled." >>"$GITHUB_STEP_SUMMARY"
@@ -513,6 +526,7 @@ jobs:
       - windows-portability
       - macos-portability
       - diag-determinism
+      - linker-smoke
       - editor
       - distribution
       - s1-recovery-status
@@ -528,11 +542,15 @@ jobs:
           WINDOWS_RESULT: ${{ needs.windows-portability.result }}
           MACOS_RESULT: ${{ needs.macos-portability.result }}
           DIAG_RESULT: ${{ needs.diag-determinism.result }}
+          LINKER_RESULT: ${{ needs.linker-smoke.result }}
           EDITOR_RESULT: ${{ needs.editor.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
           S1_RESULT: ${{ needs.s1-recovery-status.result }}
           S2_RESULT: ${{ needs.s2-pr-status.result }}
           CODE_SCOPE: ${{ needs.scope.outputs.code }}
+          PORTABILITY_SCOPE: ${{ needs.scope.outputs.portability }}
+          LINKER_SCOPE: ${{ needs.scope.outputs.linker }}
+          DIAG_SCOPE: ${{ needs.scope.outputs.diag_determinism }}
           EDITOR_SCOPE: ${{ needs.scope.outputs.editor }}
           DISTRIBUTION_SCOPE: ${{ needs.scope.outputs.distribution }}
         run: |
@@ -557,9 +575,10 @@ jobs:
           require_success scope "$SCOPE_RESULT"
           require_success preflight "$PREFLIGHT_RESULT"
           require_if_selected rust-core "$CODE_SCOPE" "$RUST_RESULT"
-          require_if_selected windows-portability "$CODE_SCOPE" "$WINDOWS_RESULT"
-          require_if_selected macos-portability "$CODE_SCOPE" "$MACOS_RESULT"
-          require_if_selected diagnostic-determinism "$CODE_SCOPE" "$DIAG_RESULT"
+          require_if_selected windows-portability "$PORTABILITY_SCOPE" "$WINDOWS_RESULT"
+          require_if_selected macos-portability "$PORTABILITY_SCOPE" "$MACOS_RESULT"
+          require_if_selected linker-smoke "$LINKER_SCOPE" "$LINKER_RESULT"
+          require_if_selected diagnostic-determinism "$DIAG_SCOPE" "$DIAG_RESULT"
           require_if_selected editor "$EDITOR_SCOPE" "$EDITOR_RESULT"
           require_if_selected distribution "$DISTRIBUTION_SCOPE" "$DISTRIBUTION_RESULT"
           require_success s1-recovery "$S1_RESULT"

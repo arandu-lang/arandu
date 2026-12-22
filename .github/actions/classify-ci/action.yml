@@ -1,5 +1,5 @@
 name: Classify CI change scope
-description: Conservatively map changed repository paths to CI product contracts.
+description: Map changed repository paths to minimal safe CI shards and contracts.
 
 inputs:
   event-name:
@@ -12,22 +12,37 @@ inputs:
 
 outputs:
   code:
-    description: Rust or product code needs validation.
+    description: At least one rust-core shard needs validation.
     value: ${{ steps.classify.outputs.code }}
-  distribution:
-    description: Packaging and installation contracts need validation.
-    value: ${{ steps.classify.outputs.distribution }}
-  editor:
-    description: VS Code and LSP client contracts need validation.
-    value: ${{ steps.classify.outputs.editor }}
+  rust_shards:
+    description: JSON matrix of affected rust-core shards.
+    value: ${{ steps.classify.outputs.rust_shards }}
+  portability:
+    description: Windows and macOS portability suites need validation.
+    value: ${{ steps.classify.outputs.portability }}
   host_sensitive:
     description: Host-dependent paths (runtime, CLI, LSP, packaging, filesystem, stdlib) need validation.
     value: ${{ steps.classify.outputs.host_sensitive }}
+  linker:
+    description: Multi-OS/compiler linker smoke matrix needs validation.
+    value: ${{ steps.classify.outputs.linker }}
+  diag_determinism:
+    description: Diagnostic determinism checks need validation.
+    value: ${{ steps.classify.outputs.diag_determinism }}
+  editor:
+    description: VS Code and LSP client contracts need validation.
+    value: ${{ steps.classify.outputs.editor }}
+  distribution:
+    description: Packaging and installation contracts need validation.
+    value: ${{ steps.classify.outputs.distribution }}
+  version_bump:
+    description: PR changes only version metadata, lockfile versions, release docs, or test toolchain bounds.
+    value: ${{ steps.classify.outputs.version_bump }}
 
 runs:
   using: composite
   steps:
-    - name: Classify changed paths conservatively
+    - name: Classify changed paths into affected shards
       id: classify
       shell: bash
       env:
@@ -35,49 +50,5 @@ runs:
         BASE_SHA: ${{ inputs.base-sha }}
       run: |
         set -euo pipefail
-        code=false
-        distribution=false
-        editor=false
-        host_sensitive=false
-
-        if [[ "$EVENT_NAME" != "pull_request" ]]; then
-          code=true
-          distribution=true
-          editor=true
-          host_sensitive=true
-        else
-          mapfile -t files < <(
-            git diff --name-only --diff-filter=ACMRD "$BASE_SHA" "$GITHUB_SHA"
-          )
-          printf 'changed: %s\n' "${files[@]}"
-          for file in "${files[@]}"; do
-            case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|crates/*|xtask/*|tests/*|examples/*|stdlib/*|scripts/*|editors/vscode/*|.github/actions/*|.github/workflows/*)
-                code=true
-                ;;
-            esac
-            case "$file" in
-              editors/vscode/*|crates/arandu_lsp/*|crates/arandu_cli/*|crates/arandu_fmt/*|crates/arandu_diagnostics/*|.github/workflows/ci.yml|.github/workflows/sl-t-harness.yml)
-                editor=true
-                ;;
-            esac
-            case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|crates/arandu_cli/*|crates/arandu_lsp/*|crates/arandu_runtime/*|crates/arandu_testing_contract/*|editors/vscode/*|stdlib/*|scripts/package-release.*|scripts/install-from-*|scripts/smoke-install.*|scripts/smoke_distribution.py|scripts/check-package-reproducibility.sh|xtask/*|.github/actions/*|.github/workflows/ci.yml|.github/workflows/sl-t-harness.yml|.github/workflows/release.yml)
-                distribution=true
-                ;;
-            esac
-            case "$file" in
-              Cargo.toml|Cargo.lock|rust-toolchain.toml|crates/arandu_cli/*|crates/arandu_lsp/*|crates/arandu_runtime/*|crates/arandu_testing_contract/*|crates/arandu_backend_c/*|crates/arandu_backend_cranelift/*|stdlib/*|scripts/*|xtask/*|.github/*)
-                host_sensitive=true
-                ;;
-            esac
-          done
-        fi
-
-        {
-          echo "code=$code"
-          echo "distribution=$distribution"
-          echo "editor=$editor"
-          echo "host_sensitive=$host_sensitive"
-        } | tee -a "$GITHUB_OUTPUT" >>"$GITHUB_STEP_SUMMARY"
+        python3 "$GITHUB_ACTION_PATH/classify.py" "$EVENT_NAME" "$BASE_SHA" "$GITHUB_SHA"
 

@@ -950,21 +950,33 @@ pub fn atomic_write_file(path: &Path, content: &[u8]) -> Result<(), String> {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let res = unsafe {
-            windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                src.as_ptr(),
-                dst.as_ptr(),
-                windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
-                    | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if res == 0 {
-            // Fallback if target file replace failed
-            let _ = fs::remove_file(path);
-            let _ = fs::rename(&staging, path);
+        let mut last_error = None;
+        for attempt in 0..8 {
+            let res = unsafe {
+                windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+                    src.as_ptr(),
+                    dst.as_ptr(),
+                    windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING
+                        | windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if res != 0 {
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            let transient = matches!(error.raw_os_error(), Some(5 | 32 | 33));
+            last_error = Some(error);
+            if !transient || attempt == 7 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5 << attempt.min(3)));
         }
         let _ = fs::remove_file(&staging);
-        Ok(())
+        Err(format!(
+            "replace {}: {}",
+            path.display(),
+            last_error.unwrap_or_else(|| std::io::Error::other("MoveFileExW failed"))
+        ))
     }
 
     #[cfg(not(windows))]

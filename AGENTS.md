@@ -143,11 +143,28 @@ camadas é uma regressão arquitetural.
 - A `main` recebe mudanças apenas por PR com `S0 / Gate`; não tente contornar o
   ruleset com push direto. O gate completo roda no PR, e workflows de tag devem
   provar que o commit veio de PR verde sem repetir toda a suíte sem necessidade.
-- Tags e releases são imutáveis. Toda correção de candidata usa um novo número
-  `rc.N`; nunca mova uma tag publicada nem sobrescreva seus artefatos.
+- Tags com **GitHub Release publicada** são imutáveis: toda correção após
+  publicação usa uma nova versão (`vX.Y.(Z+1)` ou `rc.N`); nunca mova uma tag
+  publicada nem sobrescreva seus artefatos. Uma tag **sem GitHub Release
+  publicada** (cujo workflow falhou antes de publicar artefatos) pode ser
+  movida ou recriada somente com confirmação explícita do usuário, quando o
+  novo commit na `main` já tiver `S0 / Gate` verde e os manifests coincidirem
+  com a tag.
 - O contrato de release mantém tag, versões dos crates, CLI, LSP, extensão,
-  manifest e stdlib alinhados. Use `xtask prepare-release` e
-  `check-release-contract`, não atualizações manuais parciais.
+  manifest, stdlib e bounds `[toolchain].arandu` em `tests/projects/**/arandu.toml`
+  alinhados. Use `xtask prepare-release` e `check-release-contract`, não
+  atualizações manuais parciais.
+- PRs que alterem **apenas** metadados de versão/release (`Cargo.toml` apenas
+  em `version`, `Cargo.lock`, `editors/vscode/package*.json`, `docs/*`,
+  `CHANGELOG.md` e `[toolchain].arandu` em `tests/projects/**/arandu.toml`)
+  usam o fast path `version_bump` em `.github/actions/classify-ci`, validando
+  `Policy and architecture` + `check-release-contract` sem disparar a matriz
+  completa de portabilidade.
+- Para mudanças de código, `.github/actions/classify-ci/classify.py` seleciona
+  apenas os shards `rust-core` e contratos afetados pelo grafo de dependências
+  (`portability`, `linker`, `diag_determinism`, `editor`, `distribution`).
+  Mudanças globais (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+  `.github/*`) e execuções agendadas/manuais preservam a matriz completa.
 - Bootstrap de integridade não pode depender de uma instalação prévia do
   Arandu: o archive externo usa SHA-256; depois da extração em staging, o
   próprio binário valida o `BLAKE3SUMS` interno antes da publicação atômica.

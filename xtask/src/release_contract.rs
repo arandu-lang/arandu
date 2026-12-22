@@ -107,6 +107,24 @@ fn validate(root: &Path, tag: Option<&str>) -> Result<Summary, String> {
         }
     }
 
+    let mut project_manifests = Vec::new();
+    let projects_dir = root.join("tests/projects");
+    if projects_dir.is_dir() {
+        collect_named_files(&projects_dir, "arandu.toml", &mut project_manifests)?;
+        project_manifests.sort();
+        project_manifests.dedup();
+    }
+    for manifest in &project_manifests {
+        if let Some(range) = project_toolchain_range(manifest)? {
+            if !toolchain_range_matches(&range, &canonical)? {
+                return Err(format!(
+                    "{} requires Arandu \"{range}\", which does not match {canonical}",
+                    display_relative(root, manifest)
+                ));
+            }
+        }
+    }
+
     Ok(Summary {
         version: canonical,
         components: manifests.len() + 1,
@@ -127,8 +145,17 @@ fn prepare_workspace(root: &Path, version: &str) -> Result<usize, String> {
     manifests.sort();
     manifests.dedup();
 
+    let mut project_manifests = Vec::new();
+    let projects_dir = root.join("tests/projects");
+    if projects_dir.is_dir() {
+        collect_named_files(&projects_dir, "arandu.toml", &mut project_manifests)?;
+        project_manifests.sort();
+        project_manifests.dedup();
+    }
+
     let report = root.join(format!("docs/releases/{version}.md"));
     let mut touched = manifests.clone();
+    touched.extend(project_manifests.iter().cloned());
     touched.extend([
         root.join("editors/vscode/package.json"),
         root.join("editors/vscode/package-lock.json"),
@@ -153,11 +180,10 @@ fn prepare_workspace(root: &Path, version: &str) -> Result<usize, String> {
             version,
             1,
         )?;
-        replace_json_version(
+        replace_package_lock_version(
             &root.join("editors/vscode/package-lock.json"),
             &previous,
             version,
-            2,
         )?;
         replace_literal(
             &root.join("docs/diagnostics/SPEC.md"),
@@ -167,6 +193,7 @@ fn prepare_workspace(root: &Path, version: &str) -> Result<usize, String> {
         )?;
         update_changelog(&root.join("editors/vscode/CHANGELOG.md"), version)?;
         update_workspace_lock(root, &manifests, version)?;
+        update_project_toolchain_ranges(&project_manifests, version)?;
         create_release_report(&report, version)?;
         Ok(())
     })();
@@ -195,7 +222,7 @@ fn create_release_report(path: &Path, version: &str) -> Result<(), String> {
     let tag = format!("v{version}");
     let report = format!(
         "# Arandu {version} — relatório de promoção\n\n\
-**Estado:** preparação; nenhuma tag foi criada.  \n\
+**Estado:** preparação; nenhuma tag foi criada.\n\
 **Canal:** release candidate pública do SDK Arandu v0.1.\n\n\
 O PR de preparação deve ser mergeado e ficar integralmente verde antes da tag.\n\
 Depois, execute na `main` atualizada:\n\n\
@@ -206,7 +233,9 @@ cargo run --locked -p xtask -- check-release-contract {tag}\n\
 git tag -a {tag} -m \"Arandu {version}\"\n\
 git push origin {tag}\n\
 ```\n\n\
-Não mova nem force a tag. O workflow exige o S0 verde do PR mergeado e executa\n\
+Releases publicadas são imutáveis; uma tag sem GitHub Release publicada só\n\
+pode ser movida com confirmação explícita caso o workflow falhe antes de\n\
+publicar artefatos. O workflow exige o S0 verde do PR mergeado e executa\n\
 somente as provas exclusivas de empacotamento, publicação e instalação pública.\n\n\
 ## Evidência exigida\n\n\
 - [ ] Contrato tag ↔ componentes verde.\n\
@@ -271,6 +300,60 @@ fn replace_json_version(
         &format!("\"version\": \"{version}\""),
         expected,
     )
+}
+
+fn replace_package_lock_version(path: &Path, previous: &str, version: &str) -> Result<(), String> {
+    let text = read_text(path)?;
+    let from = format!("\"version\": \"{previous}\"");
+    let to = format!("\"version\": \"{version}\"");
+    let mut output = String::with_capacity(text.len());
+    let mut depth = 0i32;
+    let mut in_packages = false;
+    let mut in_root_package = false;
+    let mut updated = 0usize;
+
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let line_depth = depth;
+        if line_depth == 1 && trimmed.starts_with("\"packages\": {") {
+            in_packages = true;
+        } else if in_packages && line_depth == 2 && trimmed.starts_with("\"\": {") {
+            in_root_package = true;
+        }
+
+        let is_target_scope =
+            line_depth == 1 || (in_packages && in_root_package && line_depth == 3);
+        if is_target_scope && trimmed.starts_with(&from) {
+            output.push_str(&line.replacen(&from, &to, 1));
+            updated += 1;
+        } else {
+            output.push_str(line);
+        }
+
+        for ch in trimmed.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth < 3 {
+                        in_root_package = false;
+                    }
+                    if depth < 2 {
+                        in_packages = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if updated != 2 {
+        return Err(format!(
+            "{} updated {updated} root package-lock version fields for {from:?}, expected 2",
+            path.display()
+        ));
+    }
+    write_text(path, &output)
 }
 
 fn replace_literal(path: &Path, from: &str, to: &str, expected: usize) -> Result<(), String> {
@@ -395,6 +478,14 @@ fn github_tag() -> Option<String> {
 }
 
 fn collect_cargo_manifests(dir: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
+    collect_named_files(dir, "Cargo.toml", output)
+}
+
+fn collect_named_files(
+    dir: &Path,
+    filename: &str,
+    output: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     let mut entries = fs::read_dir(dir)
         .map_err(|error| format!("cannot read {}: {error}", dir.display()))?
         .collect::<Result<Vec<_>, _>>()
@@ -403,12 +494,195 @@ fn collect_cargo_manifests(dir: &Path, output: &mut Vec<PathBuf>) -> Result<(), 
     for entry in entries {
         let path = entry.path();
         if path.is_dir() {
-            collect_cargo_manifests(&path, output)?;
-        } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+            collect_named_files(&path, filename, output)?;
+        } else if path.file_name().is_some_and(|name| name == filename) {
             output.push(path);
         }
     }
     Ok(())
+}
+
+fn project_toolchain_range(path: &Path) -> Result<Option<String>, String> {
+    let text = read_text(path)?;
+    let mut in_toolchain = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_toolchain = trimmed == "[toolchain]";
+            continue;
+        }
+        if in_toolchain {
+            if let Some(value) = trimmed
+                .strip_prefix("arandu")
+                .and_then(parse_assignment_string)
+            {
+                return Ok(Some(value.to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn update_project_toolchain_ranges(manifests: &[PathBuf], version: &str) -> Result<(), String> {
+    let new_range = minor_toolchain_range(version)?;
+    for manifest in manifests {
+        let Some(current) = project_toolchain_range(manifest)? else {
+            continue;
+        };
+        if toolchain_range_matches(&current, version)? {
+            continue;
+        }
+        let text = read_text(manifest)?;
+        let mut in_toolchain = false;
+        let mut replaced = false;
+        let mut output = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_toolchain = trimmed == "[toolchain]";
+            }
+            if in_toolchain
+                && !replaced
+                && trimmed
+                    .strip_prefix("arandu")
+                    .and_then(parse_assignment_string)
+                    .is_some()
+            {
+                let ending = if line.ends_with("\r\n") {
+                    "\r\n"
+                } else if line.ends_with('\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                output.push_str(&format!("arandu = \"{new_range}\"{ending}"));
+                replaced = true;
+            } else {
+                output.push_str(line);
+            }
+        }
+        if replaced {
+            write_text(manifest, &output)?;
+        }
+    }
+    Ok(())
+}
+
+fn minor_toolchain_range(version: &str) -> Result<String, String> {
+    let parsed = parse_semver(version)?;
+    Ok(format!(
+        ">={}.{}.0, <{}.{}.0",
+        parsed.major,
+        parsed.minor,
+        parsed.major,
+        parsed.minor + 1
+    ))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<String>,
+}
+
+fn parse_semver(version: &str) -> Result<SemVer, String> {
+    validate_version(version)?;
+    let (core, prerelease) = version
+        .split_once('-')
+        .map_or((version, None), |(core, pre)| (core, Some(pre.to_owned())));
+    let mut parts = core.split('.');
+    let major = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("invalid major version: {version}"))?;
+    let minor = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("invalid minor version: {version}"))?;
+    let patch = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("invalid patch version: {version}"))?;
+    Ok(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+fn cmp_semver(a: &SemVer, b: &SemVer) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch)) {
+        Ordering::Equal => match (&a.prerelease, &b.prerelease) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(pa), Some(pb)) => {
+                let mut ia = pa.split('.');
+                let mut ib = pb.split('.');
+                loop {
+                    match (ia.next(), ib.next()) {
+                        (None, None) => return Ordering::Equal,
+                        (None, Some(_)) => return Ordering::Less,
+                        (Some(_), None) => return Ordering::Greater,
+                        (Some(xa), Some(xb)) if xa == xb => continue,
+                        (Some(xa), Some(xb)) => {
+                            let na = xa.parse::<u64>();
+                            let nb = xb.parse::<u64>();
+                            return match (na, nb) {
+                                (Ok(va), Ok(vb)) => va.cmp(&vb),
+                                (Ok(_), Err(_)) => Ordering::Less,
+                                (Err(_), Ok(_)) => Ordering::Greater,
+                                (Err(_), Err(_)) => xa.cmp(xb),
+                            };
+                        }
+                    }
+                }
+            }
+        },
+        other => other,
+    }
+}
+
+fn toolchain_range_matches(range: &str, version: &str) -> Result<bool, String> {
+    let target = parse_semver(version)?;
+    for clause in range.split(',') {
+        let clause = clause.trim();
+        if clause.is_empty() {
+            continue;
+        }
+        let (op, bound_str) = if let Some(rest) = clause.strip_prefix(">=") {
+            (">=", rest.trim())
+        } else if let Some(rest) = clause.strip_prefix("<=") {
+            ("<=", rest.trim())
+        } else if let Some(rest) = clause.strip_prefix('>') {
+            (">", rest.trim())
+        } else if let Some(rest) = clause.strip_prefix('<') {
+            ("<", rest.trim())
+        } else if let Some(rest) = clause.strip_prefix('=') {
+            ("=", rest.trim())
+        } else {
+            ("=", clause)
+        };
+        let bound = parse_semver(bound_str)
+            .map_err(|_| format!("unsupported toolchain constraint `{clause}` in `{range}`"))?;
+        let ord = cmp_semver(&target, &bound);
+        let ok = match op {
+            ">=" => ord.is_ge(),
+            "<=" => ord.is_le(),
+            ">" => ord.is_gt(),
+            "<" => ord.is_lt(),
+            "=" => ord.is_eq(),
+            _ => unreachable!(),
+        };
+        if !ok {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn cargo_package_version(path: &Path) -> Result<String, String> {
@@ -504,7 +778,10 @@ fn display_relative<'a>(root: &'a Path, path: &'a Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_version;
+    use super::{
+        minor_toolchain_range, replace_package_lock_version, toolchain_range_matches,
+        update_project_toolchain_ranges, validate_version,
+    };
 
     #[test]
     fn accepts_release_and_rc_versions() {
@@ -525,5 +802,71 @@ mod tests {
         ] {
             assert!(validate_version(version).is_err(), "{version}");
         }
+    }
+
+    #[test]
+    fn checks_toolchain_ranges_against_versions() {
+        assert!(toolchain_range_matches(">=0.4.0, <0.5.0", "0.4.0").unwrap());
+        assert!(toolchain_range_matches(">=0.4.0, <0.5.0", "0.4.1").unwrap());
+        assert!(!toolchain_range_matches(">=0.3.0, <0.4.0", "0.4.0").unwrap());
+        assert!(!toolchain_range_matches(">=0.4.0, <0.5.0", "0.5.0").unwrap());
+        assert!(!toolchain_range_matches(">=0.4.0, <0.5.0", "0.4.0-rc.1").unwrap());
+        assert_eq!(minor_toolchain_range("0.4.1").unwrap(), ">=0.4.0, <0.5.0");
+        assert_eq!(minor_toolchain_range("0.5.0").unwrap(), ">=0.5.0, <0.6.0");
+    }
+
+    #[test]
+    fn updates_only_incompatible_project_toolchain_ranges() {
+        let dir = std::env::temp_dir().join(format!(
+            "arandu-release-contract-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("stale.toml");
+        let fresh = dir.join("fresh.toml");
+        std::fs::write(
+            &stale,
+            "[package]\nname = \"a\"\n\n[toolchain]\narandu = \">=0.3.0, <0.4.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &fresh,
+            "[package]\nname = \"b\"\n\n[toolchain]\narandu = \">=0.4.0, <0.6.0\"\n",
+        )
+        .unwrap();
+
+        update_project_toolchain_ranges(&[stale.clone(), fresh.clone()], "0.4.1").unwrap();
+
+        assert!(std::fs::read_to_string(&stale)
+            .unwrap()
+            .contains("arandu = \">=0.4.0, <0.5.0\""));
+        assert!(std::fs::read_to_string(&fresh)
+            .unwrap()
+            .contains("arandu = \">=0.4.0, <0.6.0\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn updates_only_root_entries_in_package_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "arandu-release-contract-lock-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("package-lock.json");
+        std::fs::write(
+            &lock,
+            "{\n    \"name\": \"arandu-lang\",\n    \"version\": \"0.4.0\",\n    \"packages\": {\n        \"\": {\n            \"name\": \"arandu-lang\",\n            \"version\": \"0.4.0\"\n        },\n        \"node_modules/type-check\": {\n            \"version\": \"0.4.0\"\n        }\n    }\n}\n",
+        )
+        .unwrap();
+
+        replace_package_lock_version(&lock, "0.4.0", "0.4.1").unwrap();
+        let text = std::fs::read_to_string(&lock).unwrap();
+        assert_eq!(text.matches("\"version\": \"0.4.1\"").count(), 2);
+        assert_eq!(text.matches("\"version\": \"0.4.0\"").count(), 1);
+        assert!(text.contains("\"node_modules/type-check\": {\n            \"version\": \"0.4.0\""));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

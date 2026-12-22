@@ -1072,7 +1072,7 @@ fn stdio_comptime_diagnostics_and_keyword_tokens_follow_current_utf16_document()
     let mut line = 0_u64;
     let mut column = 0_u64;
     let mut keyword = false;
-    for token in data.chunks_exact(5) {
+    for token in data.as_chunks::<5>().0 {
         let delta = token[0].as_u64().expect("delta line");
         line += delta;
         column = if delta == 0 {
@@ -1176,7 +1176,7 @@ fn stdio_layout_expressions_preserve_utf16_function_tokens_without_false_errors(
     let mut line = 0;
     let mut column = 0;
     let mut found = false;
-    for token in data.chunks_exact(5) {
+    for token in data.as_chunks::<5>().0 {
         let delta = token[0].as_u64().expect("line");
         line += delta;
         column = if delta == 0 {

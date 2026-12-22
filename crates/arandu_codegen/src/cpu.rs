@@ -18,25 +18,6 @@ pub struct TargetCpuConfig {
     pub features: Vec<String>,
 }
 
-const X86_KNOWN_FEATURES: &[(&str, &str, Option<&str>)] = &[
-    // (canonical_name, clang_flag_suffix, optional_cranelift_setting_name)
-    ("sse3", "sse3", Some("has_sse3")),
-    ("ssse3", "ssse3", Some("has_ssse3")),
-    ("sse4.1", "sse4.1", Some("has_sse41")),
-    ("sse4.2", "sse4.2", Some("has_sse42")),
-    ("popcnt", "popcnt", Some("has_popcnt")),
-    ("bmi1", "bmi", Some("has_bmi1")),
-    ("bmi2", "bmi2", Some("has_bmi2")),
-    ("lzcnt", "lzcnt", Some("has_lzcnt")),
-    ("avx", "avx", Some("has_avx")),
-    ("avx2", "avx2", Some("has_avx2")),
-    ("fma", "fma", Some("has_fma")),
-    ("avx512f", "avx512f", Some("has_avx512f")),
-    ("avx512bw", "avx512bw", None),
-    ("avx512vl", "avx512vl", Some("has_avx512vl")),
-    ("avx512dq", "avx512dq", Some("has_avx512dq")),
-];
-
 const AARCH64_KNOWN_FEATURES: &[&str] = &[
     "neon", "fp16", "dotprod", "lse", "sve", "sve2", "crypto", "sha2", "crc", "pauth", "sb",
 ];
@@ -137,22 +118,26 @@ impl TargetCpuConfig {
                 }
                 for entry in &self.features {
                     let (sign, name) = split_feature(entry)?;
-                    let Some(&(_, clang_suffix, _)) =
-                        X86_KNOWN_FEATURES.iter().find(|&&(k, _, _)| k == name)
-                    else {
+                    let Some(spec) = arandu_middle::target_features::lookup_target_feature_for_arch(
+                        arandu_middle::target_features::TargetFeatureArch::X86_64,
+                        name,
+                    ) else {
+                        let known = arandu_middle::target_features::TARGET_FEATURES
+                            .iter()
+                            .filter(|s| {
+                                s.arch == arandu_middle::target_features::TargetFeatureArch::X86_64
+                            })
+                            .map(|s| s.canonical)
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         return Err(format!(
-                            "unsupported x86 target feature '{entry}' (known: {})",
-                            X86_KNOWN_FEATURES
-                                .iter()
-                                .map(|&(k, _, _)| k)
-                                .collect::<Vec<_>>()
-                                .join(", ")
+                            "unsupported x86 target feature '{entry}' (known: {known})"
                         ));
                     };
                     if sign == '+' {
-                        args.push(format!("-m{clang_suffix}"));
+                        args.push(format!("-m{}", spec.clang_flag));
                     } else {
-                        args.push(format!("-mno-{clang_suffix}"));
+                        args.push(format!("-mno-{}", spec.clang_flag));
                     }
                 }
             }
@@ -259,12 +244,13 @@ impl TargetCpuConfig {
                 for entry in &self.features {
                     let (sign, name) = split_feature(entry)?;
                     let val = if sign == '+' { "true" } else { "false" };
-                    let Some(&(_, _, clif_opt)) =
-                        X86_KNOWN_FEATURES.iter().find(|&&(k, _, _)| k == name)
-                    else {
+                    let Some(spec) = arandu_middle::target_features::lookup_target_feature_for_arch(
+                        arandu_middle::target_features::TargetFeatureArch::X86_64,
+                        name,
+                    ) else {
                         return Err(format!("unsupported x86 target feature '{entry}'"));
                     };
-                    let Some(clif_flag) = clif_opt else {
+                    let Some(clif_flag) = spec.cranelift_setting else {
                         return Err(format!(
                             "Cranelift AOT does not expose setting for target feature '{entry}' \
                              (use `-b llvm` or `--cpu x86-64-v4`)"

@@ -30,6 +30,7 @@ pub enum AnnotationId {
     Repr,
     Union,
     Cold,
+    TargetFeature,
     Derive,
 }
 
@@ -343,6 +344,16 @@ pub static BUILTIN_ANNOTATIONS: &[AnnotationSpec] = &[
         summary: "Marks a function or method as infrequently executed (suppresses inlining and emits cold hints).",
     },
     AnnotationSpec {
+        id: AnnotationId::TargetFeature,
+        canonical_name: "TargetFeature",
+        renamed_from: &[],
+        targets: FUNCTION,
+        arguments: AnnotationArguments::OneOrMoreStrings,
+        repeatable: true,
+        availability: AnnotationAvailability::Implemented,
+        summary: "Enables target-specific ISA features for a single function or method (suppresses inlining into baseline callers).",
+    },
+    AnnotationSpec {
         id: AnnotationId::Derive,
         canonical_name: "Derive",
         renamed_from: &[],
@@ -502,6 +513,7 @@ pub fn validate_attributes(
     pool: &AstPool,
 ) -> ValidatedAnnotations {
     let mut out = ValidatedAnnotations::default();
+    let mut target_feature_arch: Option<arandu_base::target_features::TargetFeatureArch> = None;
     for attr in attrs {
         let Some(spec) = annotation_spec(&attr.name) else {
             let mut diagnostic = Diagnostic::error(
@@ -595,6 +607,68 @@ pub fn validate_attributes(
                 }
             }
             if has_invalid_effect {
+                continue;
+            }
+        }
+        if spec.id == AnnotationId::TargetFeature {
+            let mut has_invalid_feature = false;
+            for &arg in &attr.args {
+                let raw = match pool.expr(arg) {
+                    ExprKind::InterpolatedString { parts } => {
+                        let part_ids = pool.string_part_list(*parts);
+                        let mut text = String::new();
+                        let mut pure = true;
+                        for &part in part_ids {
+                            match pool.string_part(part) {
+                                arandu_parser::StringPart::Text { text: chunk, .. } => {
+                                    text.push_str(chunk);
+                                }
+                                _ => {
+                                    pure = false;
+                                    break;
+                                }
+                            }
+                        }
+                        pure.then_some(text)
+                    }
+                    _ => None,
+                };
+                let Some(name) = raw else {
+                    out.diagnostics.push(Diagnostic::error(
+                        DiagCode::N014InvalidAnnotationArguments,
+                        "annotation '@TargetFeature' expects plain string feature literals",
+                        pool.expr_span(arg),
+                    ));
+                    has_invalid_feature = true;
+                    continue;
+                };
+                let Some(feat) = arandu_base::target_features::lookup_target_feature(&name) else {
+                    out.diagnostics.push(Diagnostic::error(
+                        DiagCode::N014InvalidAnnotationArguments,
+                        format!("unknown target feature '{name}' in @TargetFeature"),
+                        pool.expr_span(arg),
+                    ));
+                    has_invalid_feature = true;
+                    continue;
+                };
+                if let Some(prev) = target_feature_arch
+                    && prev != feat.arch
+                {
+                    out.diagnostics.push(Diagnostic::error(
+                        DiagCode::N014InvalidAnnotationArguments,
+                        format!(
+                            "cannot mix {} and {} target features on the same function",
+                            prev.as_str(),
+                            feat.arch.as_str()
+                        ),
+                        pool.expr_span(arg),
+                    ));
+                    has_invalid_feature = true;
+                    continue;
+                }
+                target_feature_arch = Some(feat.arch);
+            }
+            if has_invalid_feature {
                 continue;
             }
         }

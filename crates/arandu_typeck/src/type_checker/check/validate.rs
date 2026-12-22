@@ -516,6 +516,355 @@ pub(crate) fn validate_type_constraints_in_program(
     program.for_each_decl_recursive(|_decl_id, decl| {
         validate_decl_type_constraints(checker, decl);
     });
+    validate_const_cycles(checker, program);
+}
+
+fn validate_const_cycles(checker: &mut TypeChecker<'_>, program: &Program) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut consts: Vec<(crate::SymbolId, Span, ExprId)> = Vec::new();
+    program.for_each_decl_recursive(|_decl_id, decl| {
+        if let TopLevelDecl::Const(d) = decl
+            && !d.is_static_mut
+            && let Some(&sym) = checker
+                .resolved
+                .definitions
+                .get(&crate::NodeKey::from(d.span))
+        {
+            consts.push((sym, d.span, d.value));
+        }
+    });
+    if consts.is_empty() {
+        return;
+    }
+    consts.sort_by_key(|(sym, span, _)| (span.start, span.end, sym.file_id, sym.local_id.0));
+
+    let const_map: BTreeMap<crate::SymbolId, Span> =
+        consts.iter().map(|&(sym, span, _)| (sym, span)).collect();
+    let mut deps: BTreeMap<crate::SymbolId, Vec<(crate::SymbolId, Span)>> = BTreeMap::new();
+    for &(sym, _span, value_expr) in &consts {
+        let mut refs: Vec<(crate::SymbolId, Span)> = Vec::new();
+        collect_expr_const_refs(
+            checker.pool,
+            &checker.resolved,
+            value_expr,
+            &const_map,
+            &mut refs,
+        );
+        refs.sort_by_key(|(s, sp)| (sp.start, sp.end, s.file_id, s.local_id.0));
+        refs.dedup_by_key(|(s, _)| *s);
+        deps.insert(sym, refs);
+    }
+
+    struct CycleState<'a> {
+        visiting: Vec<(crate::SymbolId, Span)>,
+        visited: BTreeSet<crate::SymbolId>,
+        reported: BTreeSet<crate::SymbolId>,
+        diagnostics: &'a mut Vec<crate::Diagnostic>,
+    }
+
+    fn dfs(
+        sym: crate::SymbolId,
+        decl_span: Span,
+        const_map: &BTreeMap<crate::SymbolId, Span>,
+        deps: &BTreeMap<crate::SymbolId, Vec<(crate::SymbolId, Span)>>,
+        state: &mut CycleState<'_>,
+    ) {
+        if state.visited.contains(&sym) {
+            return;
+        }
+        state.visiting.push((sym, decl_span));
+        if let Some(edges) = deps.get(&sym) {
+            for &(target, ref_span) in edges {
+                if let Some(pos) = state.visiting.iter().position(|(s, _)| *s == target) {
+                    if state.reported.insert(sym) {
+                        let mut diag = crate::Diagnostic::error(
+                            crate::DiagCode::T044ComptimeEvaluationFailed,
+                            "cyclic compile-time declaration dependency",
+                            ref_span,
+                        )
+                        .with_primary_label("this declaration is already in the dependency path");
+                        for &(_cyc_sym, cyc_span) in &state.visiting[pos..] {
+                            diag = diag
+                                .with_label(cyc_span, "required by this compile-time declaration");
+                        }
+                        state.diagnostics.push(diag);
+                    }
+                } else if let Some(&target_span) = const_map.get(&target) {
+                    dfs(target, target_span, const_map, deps, state);
+                }
+            }
+        }
+        state.visiting.pop();
+        state.visited.insert(sym);
+    }
+
+    let mut state = CycleState {
+        visiting: Vec::new(),
+        visited: BTreeSet::new(),
+        reported: BTreeSet::new(),
+        diagnostics: &mut checker.diagnostics,
+    };
+
+    for &(sym, span, _) in &consts {
+        if !state.visited.contains(&sym) {
+            dfs(sym, span, &const_map, &deps, &mut state);
+        }
+    }
+}
+
+pub(crate) fn visit_expr_tree(
+    pool: &AstPool,
+    expr_id: ExprId,
+    on_expr: &mut impl FnMut(ExprId, &ExprKind),
+) {
+    let kind = pool.expr(expr_id);
+    on_expr(expr_id, kind);
+    match kind {
+        ExprKind::Layout { .. }
+        | ExprKind::Path { .. }
+        | ExprKind::TypePath { .. }
+        | ExprKind::Error
+        | ExprKind::Int { .. }
+        | ExprKind::Float { .. }
+        | ExprKind::Bool { .. }
+        | ExprKind::Char { .. }
+        | ExprKind::Byte { .. }
+        | ExprKind::ByteString { .. }
+        | ExprKind::CString { .. }
+        | ExprKind::Nil => {}
+        ExprKind::VariantSugar { args, .. } => {
+            for &arg in pool.expr_list(*args) {
+                visit_expr_tree(pool, arg, on_expr);
+            }
+        }
+        ExprKind::Generic { callee, .. } => {
+            visit_expr_tree(pool, *callee, on_expr);
+        }
+        ExprKind::Field { base, .. }
+        | ExprKind::SafeField { base, .. }
+        | ExprKind::Try { expr: base }
+        | ExprKind::Alloc { expr: base }
+        | ExprKind::Cast { expr: base, .. }
+        | ExprKind::Group { expr: base }
+        | ExprKind::Unary { expr: base, .. }
+        | ExprKind::ArrayRepeat { value: base, .. } => {
+            visit_expr_tree(pool, *base, on_expr);
+        }
+        ExprKind::Index { base, index }
+        | ExprKind::SafeIndex { base, index }
+        | ExprKind::Binary {
+            left: base,
+            right: index,
+            ..
+        }
+        | ExprKind::NullCoalesce {
+            left: base,
+            right: index,
+        } => {
+            visit_expr_tree(pool, *base, on_expr);
+            visit_expr_tree(pool, *index, on_expr);
+        }
+        ExprKind::Call { callee, args } => {
+            visit_expr_tree(pool, *callee, on_expr);
+            for &arg in pool.expr_list(*args) {
+                visit_expr_tree(pool, arg, on_expr);
+            }
+        }
+        ExprKind::StructLiteral { fields, .. } => {
+            for &fid in pool.field_init_list(*fields) {
+                visit_expr_tree(pool, pool.field_init(fid).value, on_expr);
+            }
+        }
+        ExprKind::Tuple { items } | ExprKind::Array { items } => {
+            for &item in pool.expr_list(*items) {
+                visit_expr_tree(pool, item, on_expr);
+            }
+        }
+        ExprKind::Lambda { body, .. } => match body {
+            LambdaBody::Expr { expr, .. } => visit_expr_tree(pool, *expr, on_expr),
+            LambdaBody::Block { block, .. } => visit_block_exprs(pool, block, on_expr),
+        },
+        ExprKind::AsyncBlock { block } | ExprKind::UnsafeBlock { block } => {
+            visit_block_exprs(pool, pool.block(*block), on_expr);
+        }
+        ExprKind::Comptime { body } => match body {
+            arandu_parser::ast_pool::ComptimeBody::Expression(expr) => {
+                visit_expr_tree(pool, *expr, on_expr);
+            }
+            arandu_parser::ast_pool::ComptimeBody::Block(block) => {
+                visit_block_exprs(pool, pool.block(*block), on_expr);
+            }
+        },
+        ExprKind::If {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            visit_condition_exprs(pool, condition, on_expr);
+            visit_block_exprs(pool, pool.block(*then_block), on_expr);
+            visit_block_exprs(pool, pool.block(*else_block), on_expr);
+        }
+        ExprKind::Match { value, arms } => {
+            visit_expr_tree(pool, *value, on_expr);
+            for &arm_id in pool.match_arm_list(*arms) {
+                let arm = pool.match_arm(arm_id);
+                if let Some(guard) = arm.guard {
+                    visit_expr_tree(pool, guard, on_expr);
+                }
+                match &arm.body {
+                    MatchArmBody::Expr { expr, .. } => visit_expr_tree(pool, *expr, on_expr),
+                    MatchArmBody::Block { block, .. } => visit_block_exprs(pool, block, on_expr),
+                }
+            }
+        }
+        ExprKind::Catch { expr, handler } => {
+            visit_expr_tree(pool, *expr, on_expr);
+            match pool.catch_handler(*handler) {
+                CatchHandler::Expr { expr, .. } => visit_expr_tree(pool, *expr, on_expr),
+                CatchHandler::Block { block, .. } => visit_block_exprs(pool, block, on_expr),
+            }
+        }
+        ExprKind::InterpolatedString { parts } => {
+            for &part_id in pool.string_part_list(*parts) {
+                if let arandu_parser::StringPart::Expr { expr, .. } = pool.string_part(part_id) {
+                    visit_expr_tree(pool, *expr, on_expr);
+                }
+            }
+        }
+    }
+}
+
+fn visit_condition_exprs(
+    pool: &AstPool,
+    cond: &Condition,
+    on_expr: &mut impl FnMut(ExprId, &ExprKind),
+) {
+    match cond {
+        Condition::Expr { expr, .. } | Condition::Is { expr, .. } => {
+            visit_expr_tree(pool, *expr, on_expr);
+        }
+        Condition::And { conditions, .. } => {
+            for c in conditions {
+                visit_condition_exprs(pool, c, on_expr);
+            }
+        }
+    }
+}
+
+fn visit_simple_stmt_exprs(
+    pool: &AstPool,
+    stmt: &SimpleStmt,
+    on_expr: &mut impl FnMut(ExprId, &ExprKind),
+) {
+    match stmt {
+        SimpleStmt::VarDecl { value, .. } => visit_expr_tree(pool, *value, on_expr),
+        SimpleStmt::Set { places, value, .. } => {
+            for place in places {
+                for suffix in &place.suffixes {
+                    if let arandu_parser::PlaceSuffix::Index { expr, .. } = suffix {
+                        visit_expr_tree(pool, *expr, on_expr);
+                    }
+                }
+            }
+            visit_expr_tree(pool, *value, on_expr);
+        }
+        SimpleStmt::Expr { expr, .. } => visit_expr_tree(pool, *expr, on_expr),
+    }
+}
+
+fn visit_block_exprs(pool: &AstPool, block: &Block, on_expr: &mut impl FnMut(ExprId, &ExprKind)) {
+    for &stmt_id in pool.stmt_list(block.statements) {
+        match pool.stmt(stmt_id) {
+            Stmt::VarDecl { value, .. } => visit_expr_tree(pool, *value, on_expr),
+            Stmt::Set { places, value, .. } => {
+                for place in places {
+                    for suffix in &place.suffixes {
+                        if let arandu_parser::PlaceSuffix::Index { expr, .. } = suffix {
+                            visit_expr_tree(pool, *expr, on_expr);
+                        }
+                    }
+                }
+                visit_expr_tree(pool, *value, on_expr);
+            }
+            Stmt::Return { values, .. } => {
+                for &v in values {
+                    visit_expr_tree(pool, v, on_expr);
+                }
+            }
+            Stmt::Free { expr, .. } | Stmt::Expr { expr, .. } | Stmt::Match { expr, .. } => {
+                visit_expr_tree(pool, *expr, on_expr);
+            }
+            Stmt::If {
+                condition,
+                then_block,
+                else_block,
+                ..
+            } => {
+                visit_condition_exprs(pool, condition, on_expr);
+                visit_block_exprs(pool, then_block, on_expr);
+                if let Some(b) = else_block {
+                    visit_block_exprs(pool, b, on_expr);
+                }
+            }
+            Stmt::For { clause, body, .. } => {
+                match clause {
+                    ForClause::In { iterable, .. } => visit_expr_tree(pool, *iterable, on_expr),
+                    ForClause::CStyle {
+                        init,
+                        condition,
+                        step,
+                        ..
+                    } => {
+                        if let Some(s) = init {
+                            visit_simple_stmt_exprs(pool, s, on_expr);
+                        }
+                        if let Some(e) = condition {
+                            visit_expr_tree(pool, *e, on_expr);
+                        }
+                        if let Some(s) = step {
+                            visit_simple_stmt_exprs(pool, s, on_expr);
+                        }
+                    }
+                }
+                visit_block_exprs(pool, body, on_expr);
+            }
+            Stmt::While {
+                condition, body, ..
+            } => {
+                visit_condition_exprs(pool, condition, on_expr);
+                visit_block_exprs(pool, body, on_expr);
+            }
+            Stmt::Defer { body, .. } | Stmt::ErrDefer { body, .. } => match body {
+                DeferBody::Expr { expr, .. } => visit_expr_tree(pool, *expr, on_expr),
+                DeferBody::Block { block, .. } => visit_block_exprs(pool, block, on_expr),
+            },
+            Stmt::Unsafe { block, .. } => visit_block_exprs(pool, block, on_expr),
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Error(_) => {}
+        }
+    }
+}
+
+fn collect_expr_const_refs(
+    pool: &AstPool,
+    resolved: &crate::type_checker::ResolvedNames,
+    expr_id: ExprId,
+    const_map: &std::collections::BTreeMap<crate::SymbolId, Span>,
+    out: &mut Vec<(crate::SymbolId, Span)>,
+) {
+    visit_expr_tree(pool, expr_id, &mut |eid, kind| {
+        if matches!(kind, ExprKind::Path { .. } | ExprKind::TypePath { .. }) {
+            let span = pool.expr_span(eid);
+            let sym = resolved
+                .expr_symbol(eid)
+                .or_else(|| resolved.value_refs.get(&span.into()).copied());
+            if let Some(sym) = sym
+                && const_map.contains_key(&sym)
+            {
+                out.push((sym, span));
+            }
+        }
+    });
 }
 
 fn validate_decl_type_constraints(checker: &mut TypeChecker<'_>, decl: &TopLevelDecl) {
@@ -554,6 +903,67 @@ fn validate_decl_type_constraints(checker: &mut TypeChecker<'_>, decl: &TopLevel
             }
             for field in &d.fields {
                 validate_type_expr_constraints(checker, field.ty, global);
+            }
+        }
+        TopLevelDecl::Enum(d) => {
+            let enum_key = crate::NodeKey::from(d.span);
+            if let Some(enum_id) = checker.resolved.definitions.get(&enum_key).copied() {
+                let mut visited = rustc_hash::FxHashSet::default();
+                let mut has_infinite_cycle = false;
+                for variant in &d.variants {
+                    let var_key = crate::NodeKey::from(variant.span);
+                    let Some(var_id) = checker.resolved.definitions.get(&var_key).copied() else {
+                        continue;
+                    };
+                    let payload_tids = match checker.type_info.enum_variants.get(&var_id) {
+                        Some((_, crate::type_checker::EnumPayloadShape::Tuple(tids))) => {
+                            tids.clone()
+                        }
+                        _ => Vec::new(),
+                    };
+                    for tid in payload_tids {
+                        let payload_ty = checker.resolve(tid);
+                        if type_contains_named_without_indirection(
+                            &payload_ty,
+                            enum_id,
+                            &checker.type_info.type_interner,
+                            &checker.type_info,
+                            &mut visited,
+                        ) {
+                            has_infinite_cycle = true;
+                            break;
+                        }
+                    }
+                    if has_infinite_cycle {
+                        break;
+                    }
+                }
+                if has_infinite_cycle {
+                    checker.diagnostics.push(crate::Diagnostic::error(
+                        crate::DiagCode::T029RecursiveStructInfiniteSize,
+                        format!(
+                            "enum '{}' has recursive/infinite size without indirection",
+                            d.name
+                        ),
+                        d.span,
+                    ));
+                }
+            }
+            for variant in &d.variants {
+                if let Some(payload) = &variant.payload {
+                    match payload {
+                        arandu_parser::EnumPayload::Tuple { types, .. } => {
+                            for &ty in checker.pool.type_expr_list(*types) {
+                                validate_type_expr_constraints(checker, ty, global);
+                            }
+                        }
+                        arandu_parser::EnumPayload::Struct { fields, .. } => {
+                            for field in fields {
+                                validate_type_expr_constraints(checker, field.ty, global);
+                            }
+                        }
+                    }
+                }
             }
         }
         TopLevelDecl::TypeAlias(d) => {
@@ -697,6 +1107,21 @@ fn type_contains_named_without_indirection(
                             &field_ty, target_id, interner, provider, visited,
                         ) {
                             return true;
+                        }
+                    }
+                } else if let Some(variants) = provider.get_enum_variants_for_type(ty, interner) {
+                    for variant in variants {
+                        if let Some(payload_tid) = variant.payload_ty {
+                            let payload_ty = interner.resolve(payload_tid);
+                            if type_contains_named_without_indirection(
+                                &payload_ty,
+                                target_id,
+                                interner,
+                                provider,
+                                visited,
+                            ) {
+                                return true;
+                            }
                         }
                     }
                 }

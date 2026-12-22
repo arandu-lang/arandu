@@ -75,9 +75,11 @@ pub fn optimize_amir_checked_with_context(
         } else {
             crate::inlining::cost::INLINE_LEAF_BUDGET
         };
+        let mut no_inline = symbols.cold_functions.clone();
+        no_inline.extend(symbols.target_feature_functions.keys().copied());
         crate::inlining::inline_leaf_functions_with_budget_and_remarks(
             program,
-            &symbols.cold_functions,
+            &no_inline,
             &inline_intrinsics,
             leaf_budget,
             Some(symbols),

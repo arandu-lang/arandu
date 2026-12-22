@@ -150,6 +150,12 @@ fn restricted_symbols(
         .copied()
         .filter(kept)
         .collect();
+    table.target_feature_functions = symbols
+        .target_feature_functions
+        .iter()
+        .filter(|(symbol, _)| kept(symbol))
+        .map(|(symbol, features)| (*symbol, features.clone()))
+        .collect();
     table.tooling_entrypoints = symbols
         .tooling_entrypoints
         .iter()
@@ -369,6 +375,14 @@ pub(crate) fn unit_headers(
             .symbols_mut()
             .cold_functions
             .extend(slice.type_check.symbols.cold_functions.iter().copied());
+        checked.symbols_mut().target_feature_functions.extend(
+            slice
+                .type_check
+                .symbols
+                .target_feature_functions
+                .iter()
+                .map(|(symbol, features)| (*symbol, features.clone())),
+        );
     }
     for &symbol in reach {
         identity.update(&symbol.file_id.to_le_bytes());
@@ -391,6 +405,9 @@ pub(crate) fn unit_headers(
     symbols
         .cold_functions
         .retain(|symbol| reach.contains(symbol));
+    symbols
+        .target_feature_functions
+        .retain(|symbol, _| reach.contains(symbol));
     symbols
         .tooling_entrypoints
         .retain(|symbol| reach.contains(symbol));

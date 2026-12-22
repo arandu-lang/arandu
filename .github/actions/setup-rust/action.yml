@@ -8,7 +8,7 @@ inputs:
   shared-key:
     description: Shared cache key across jobs on the same OS.
     required: false
-    default: "core-rust-1.97.1"
+    default: "core-rust-1.100.1"
   save-if:
     description: Condition for saving the cache.
     required: false

@@ -1,0 +1,67 @@
+//! Runtime CPU ISA feature detection for `@TargetFeature` multi-version dispatch.
+//!
+//! ## Overview
+//!
+//! Query host CPU capabilities once (cached atomically in the runtime) and
+//! guard `@TargetFeature(...)` kernels so portable `--cpu baseline` binaries
+//! accelerate automatically on newer CPUs without risking illegal instructions.
+//!
+//! ## Platform
+//! `native` · `wasm32` (always returns `false`) · freestanding (always returns `false`)
+
+module std.core.cpu
+
+extern "C" {
+    func ar_rt_cpu_has_feature(tag: u32): bool
+}
+
+/// Hardware ISA feature flags queryable at runtime.
+///
+/// Tag values match `arandu_base::target_features::runtime_tags` and
+/// `ar_rt_cpu_has_feature`.
+public enum Feature {
+    Sse41,
+    Sse42,
+    Popcnt,
+    Avx,
+    Avx2,
+    Fma,
+    Bmi1,
+    Bmi2,
+    F16c,
+    Avx512f,
+    Neon,
+    NeonFp16,
+    NeonDotProd,
+    NeonAes,
+    NeonSha2,
+}
+
+func featureTag(feature: Feature): u32 {
+    match feature {
+        Feature.Sse41 => { return 1 as u32 }
+        Feature.Sse42 => { return 2 as u32 }
+        Feature.Popcnt => { return 3 as u32 }
+        Feature.Avx => { return 4 as u32 }
+        Feature.Avx2 => { return 5 as u32 }
+        Feature.Fma => { return 6 as u32 }
+        Feature.Bmi1 => { return 7 as u32 }
+        Feature.Bmi2 => { return 8 as u32 }
+        Feature.F16c => { return 9 as u32 }
+        Feature.Avx512f => { return 10 as u32 }
+        Feature.Neon => { return 16 as u32 }
+        Feature.NeonFp16 => { return 17 as u32 }
+        Feature.NeonDotProd => { return 18 as u32 }
+        Feature.NeonAes => { return 19 as u32 }
+        Feature.NeonSha2 => { return 20 as u32 }
+    }
+}
+
+/// Returns `true` when the host CPU supports `feature` at runtime.
+///
+/// Results are cached after the first call. Returns `false` on WebAssembly
+/// and freestanding embedded targets.
+public func hasFeature(feature: Feature): bool {
+    let tag = featureTag(feature)
+    unsafe { return ar_rt_cpu_has_feature(tag) }
+}

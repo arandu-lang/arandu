@@ -264,6 +264,16 @@ pub fn symbol_surface(
         hasher.update(&[u8::from(
             signatures.type_info.cold_functions.contains(&symbol),
         )]);
+        if let Some(features) = signatures.type_info.target_feature_functions.get(&symbol) {
+            hasher.update(&[1]);
+            hasher.update(&(features.len() as u64).to_le_bytes());
+            for feat in features {
+                hasher.update(&(feat.len() as u64).to_le_bytes());
+                hasher.update(feat.as_bytes());
+            }
+        } else {
+            hasher.update(&[0]);
+        }
 
         // Const values
         if let Some(val) = signatures.type_info.ctfe_global_values.get(&symbol) {

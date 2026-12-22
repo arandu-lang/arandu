@@ -102,6 +102,15 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             )));
         }
         let function_name = self.module.function_name(symbol);
+        if !self.module.is_internal(symbol)
+            && function_name == "ar_rt_cpu_has_feature"
+            && arandu_middle::embedded_profile(&self.module.info.target_identity().triple).is_some()
+        {
+            if let Some(result) = result {
+                self.writer.line(format!("{result} = xor i1 false, false"));
+            }
+            return Ok(());
+        }
         if !self.module.is_internal(symbol) {
             self.module.require_extern_signature(
                 &function_name,

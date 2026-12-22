@@ -2253,3 +2253,142 @@ fn module_std_core_name_alone_cannot_use_arandu_intrinsic() {
         checked.diagnostics
     );
 }
+
+fn check_source_for_regression(source: &str) -> crate::TypeCheckResult {
+    let program = arandu_parser::parse(source).expect("regression fixture should parse");
+    let res = arandu_resolve::resolve_for_test(0, &program);
+    crate::type_check(res, &program, TargetInfo { pointer_width: 64 })
+}
+
+#[test]
+fn recursive_enum_and_mutual_struct_enum_emit_t029() {
+    let direct = check_source_for_regression(
+        "enum Rec { Wrap(Rec), End }\nfunc main(): int { let x = Rec.End\n return 0 }\n",
+    );
+    assert!(
+        direct
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T029RecursiveStructInfiniteSize),
+        "direct recursive enum must emit T029: {:?}",
+        direct.diagnostics
+    );
+
+    let mutual = check_source_for_regression(
+        "struct A { e: E }\nenum E { Wrap(A), End }\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        mutual
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T029RecursiveStructInfiniteSize),
+        "mutual struct/enum cycle must emit T029: {:?}",
+        mutual.diagnostics
+    );
+}
+
+#[test]
+fn constant_cycles_emit_t044_without_hanging() {
+    let cases = [
+        "const A: int = B\nconst B: int = A\nfunc main(): int { return A }\n",
+        "const A: int = A\nfunc main(): int { return A }\n",
+        "const A: int = B\nconst B: int = C\nconst C: int = A\nfunc main(): int { return A }\n",
+        "struct S { x: int }\nconst A: S = S { x: B.x }\nconst B: S = S { x: A.x }\nfunc main(): int { return A.x }\n",
+    ];
+    for source in cases {
+        let checked = check_source_for_regression(source);
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == DiagCode::T044ComptimeEvaluationFailed),
+            "expected T044 for cyclic const in {source:?}, got: {:?}",
+            checked.diagnostics
+        );
+    }
+}
+
+#[test]
+fn const_initializer_cannot_read_static_mut_via_unsafe() {
+    let scalar = check_source_for_regression(
+        "static mut G: int = 10\nconst C: int = unsafe { G }\nfunc main(): int { unsafe { G = 20 }\n return C }\n",
+    );
+    assert!(
+        scalar
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T044ComptimeEvaluationFailed),
+        "const reading static mut via unsafe must emit T044: {:?}",
+        scalar.diagnostics
+    );
+
+    let field = check_source_for_regression(
+        "struct S { x: int }\nstatic mut G: S = S { x: 10 }\nconst C: int = unsafe { G.x }\nfunc main(): int { return C }\n",
+    );
+    assert!(
+        field
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T044ComptimeEvaluationFailed),
+        "const reading static mut field via TypePath in unsafe must emit T044: {:?}",
+        field.diagnostics
+    );
+}
+
+#[test]
+fn forward_type_alias_succeeds_and_cyclic_alias_emits_t029() {
+    let fwd = check_source_for_regression(
+        "type A = B\ntype B = int\nfunc f(x: A): int { return x }\nfunc main(): int { return f(0) }\n",
+    );
+    assert!(
+        fwd.diagnostics.is_empty(),
+        "forward type alias must succeed cleanly: {:?}",
+        fwd.diagnostics
+    );
+
+    let cyc = check_source_for_regression(
+        "type A = B\ntype B = A\nfunc f(x: A) {}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        cyc.diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T029RecursiveStructInfiniteSize),
+        "cyclic type alias must emit T029: {:?}",
+        cyc.diagnostics
+    );
+}
+
+#[test]
+fn unknown_extern_abi_emits_u001() {
+    let checked = check_source_for_regression(
+        "extern \"INVALID_ABI\" { func foo(): int }\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::U001FeatureNotSupported),
+        "unknown extern ABI must emit U001: {:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn empty_enum_match_is_exhaustive() {
+    let checked = check_source_for_regression(
+        "enum Never {}\nfunc absurd(n: Never): int {\n  return match n {}\n}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        !checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T024NonExhaustiveMatch),
+        "empty match on uninhabited enum must not emit T024: {:?}",
+        checked.diagnostics
+    );
+    assert!(
+        checked.diagnostics.is_empty(),
+        "empty enum match should produce no diagnostics: {:?}",
+        checked.diagnostics
+    );
+}

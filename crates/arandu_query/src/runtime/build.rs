@@ -148,6 +148,9 @@ pub(super) fn build_instance_hir<'db>(
                         .clone_from(&marks.exported_functions);
                     symbols.cold_functions.clone_from(&marks.cold_functions);
                     symbols
+                        .target_feature_functions
+                        .clone_from(&marks.target_feature_functions);
+                    symbols
                         .tooling_entrypoints
                         .clone_from(&marks.tooling_entrypoints);
                 }

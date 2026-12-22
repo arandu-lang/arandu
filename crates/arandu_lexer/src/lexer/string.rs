@@ -322,6 +322,13 @@ impl<'a> Lexer<'a> {
                         "unterminated char literal",
                     ));
                 }
+                if self.peek() == Some('\t') {
+                    return Err(self.error_from(
+                        self.mark(),
+                        LexErrorCode::InvalidChar,
+                        "unescaped tab in char literal; use '\\t'",
+                    ));
+                }
                 if let Some(ch) = self.peek()
                     && is_bidi_control(ch)
                 {
@@ -375,6 +382,13 @@ impl<'a> Lexer<'a> {
                         start,
                         LexErrorCode::UnterminatedChar,
                         "unterminated byte literal",
+                    ));
+                }
+                if self.peek() == Some('\t') {
+                    return Err(self.error_from(
+                        self.mark(),
+                        LexErrorCode::InvalidChar,
+                        "unescaped tab in byte literal; use '\\t'",
                     ));
                 }
                 if let Some(ch) = self.peek()

@@ -124,3 +124,21 @@ name = "fuzz_host_diff_c"
 path = "fuzz_targets/fuzz_host_diff_c.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_parser_stress"
+path = "fuzz_targets/fuzz_parser_stress.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_semantic_negative"
+path = "fuzz_targets/fuzz_semantic_negative.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ctfe_stress"
+path = "fuzz_targets/fuzz_ctfe_stress.rs"
+test = false
+doc = false

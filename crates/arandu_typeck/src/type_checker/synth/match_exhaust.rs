@@ -226,8 +226,12 @@ fn ctor_space_for_type(checker: &TypeChecker<'_>, ty: TypeId) -> CtorSpace {
                         .collect(),
                 );
             }
+            let is_enum = checker
+                .symbols
+                .try_get(sym)
+                .is_some_and(|s| s.kind == arandu_middle::SymbolKind::Enum);
             let variants = enum_variant_list(checker, sym);
-            if !variants.is_empty() {
+            if is_enum || !variants.is_empty() {
                 let type_args = checker.type_info.type_interner.type_args(type_args_id);
                 let enum_name = checker
                     .symbols
@@ -637,6 +641,12 @@ fn missing_witness(
     }
     let rows = expand_head_rows(rows);
     if rows.is_empty() {
+        if cols
+            .iter()
+            .any(|&col| matches!(ctor_space_for_type(checker, col), CtorSpace::Finite(ref specs) if specs.is_empty()))
+        {
+            return None;
+        }
         return Some(vec!["_".to_string(); cols.len()]);
     }
     let head_ty = cols[0];

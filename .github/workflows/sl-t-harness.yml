@@ -90,7 +90,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: sl-t6-${{ matrix.target }}-rust-1.97.1
+          cache-key: sl-t6-${{ matrix.target }}-rust-1.100.1
       - name: Resolve package identity
         shell: bash
         run: |

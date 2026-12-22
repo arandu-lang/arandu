@@ -49,6 +49,7 @@ pub use arandu_base::NO_GENERATIONAL_FALLBACK;
 pub use arandu_base::bitset::{BitMatrix, BitSet};
 pub use arandu_base::lang::Visibility;
 pub use arandu_base::newtype_index;
+pub use arandu_base::target_features;
 pub use layout::{
     DataLayout, DenseRange, EnumPayloadShape, GenPayloadLayout, LayoutEngine, LayoutError,
     LayoutOperation, SizeAlign, StructLayoutProvider, TypeLayout,

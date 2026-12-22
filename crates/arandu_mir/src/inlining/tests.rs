@@ -1265,6 +1265,101 @@ fn cold_callee_is_not_inlined() {
 }
 
 #[test]
+fn target_feature_callee_is_not_inlined_via_optimize_amir() {
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let mut symbols = arandu_middle::SymbolTable::default();
+    let scope = symbols.global_scope();
+    let callee_sym = symbols
+        .define(
+            scope,
+            "avx2_leaf",
+            arandu_middle::SymbolKind::Func,
+            crate::Span::new(0, 0, 0),
+        )
+        .expect("define callee");
+    let caller_sym = symbols
+        .define(
+            scope,
+            "baseline_caller",
+            arandu_middle::SymbolKind::Func,
+            crate::Span::new(0, 0, 0),
+        )
+        .expect("define caller");
+    symbols
+        .target_feature_functions
+        .insert(callee_sym, vec!["avx2".to_owned(), "fma".to_owned()]);
+    let mk_temps = || {
+        vec![
+            AmirTemp {
+                id: TempId(0),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+            AmirTemp {
+                id: TempId(1),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+        ]
+    };
+    let mut callee = make_func(
+        callee_sym.local_id.0 as usize,
+        vec![(
+            vec![AmirStmt::Assign {
+                lhs: TempId(0),
+                rhs: AmirRvalue::Use(AmirOperand::Copy(TempId(1))),
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    callee.symbol = callee_sym;
+    let mut caller = make_func(
+        caller_sym.local_id.0 as usize,
+        vec![(
+            vec![AmirStmt::Call {
+                lhs: Some(TempId(0)),
+                callee: AmirOperand::FunctionRef(callee_sym),
+                args: smallvec::smallvec![AmirOperand::Copy(TempId(1))],
+                return_borrow: None,
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    caller.symbol = caller_sym;
+    let mut program = AmirProgram {
+        funcs: vec![caller, callee],
+        literal_pool: AmirLiteralPool::default(),
+        extern_funcs: rustc_hash::FxHashMap::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+    crate::optimize::optimize_amir_checked_with_level(
+        &mut program,
+        &symbols,
+        &interner,
+        crate::OptLevel::O2,
+    )
+    .expect("optimize_amir should succeed");
+    assert!(
+        program.funcs[0].blocks[0]
+            .statements
+            .iter_ids::<InstrId>()
+            .any(|id| matches!(program.funcs[0].try_stmt(id), Some(AmirStmt::Call { .. }))),
+        "@TargetFeature callee must not be inlined into baseline caller"
+    );
+}
+
+#[test]
 fn wrappers_around_inline_intrinsics_inline_while_opaque_extern_calls_stay_out() {
     let int_ty = intern_int();
     let pool = AmirLiteralPool::default();

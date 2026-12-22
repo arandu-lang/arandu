@@ -130,6 +130,14 @@ fn stdlib_math_usage_in_program() {
     let _ = db.new_stdlib_file("stdlib/core/mem.aru".to_string(), MEM_ARU.to_string());
     let _ = db.new_stdlib_file("stdlib/core/num.aru".to_string(), NUM_ARU.to_string());
     let _ = db.new_stdlib_file("stdlib/core/slice.aru".to_string(), SLICE_ARU.to_string());
+    let _ = db.new_stdlib_file(
+        "stdlib/core/cpu.aru".to_string(),
+        include_str!("../../../../stdlib/core/cpu.aru").to_string(),
+    );
+    let _ = db.new_stdlib_file(
+        "stdlib/core/simd.aru".to_string(),
+        include_str!("../../../../stdlib/core/simd.aru").to_string(),
+    );
     let _ = db.new_stdlib_file("stdlib/alloc/arena.aru".to_string(), ARENA_ARU.to_string());
     let view_file = db.new_stdlib_file("stdlib/math/view.aru".to_string(), VIEW_ARU.to_string());
     let matrix_file =

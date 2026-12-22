@@ -96,9 +96,9 @@ fn emit_collected_remarks(
         collector.render_text(filter)
     };
     if !rendered.is_empty() {
-        eprint!("{rendered}");
+        crate::output::write(crate::output::Stream::Stderr, &rendered);
         if arandu_base::remarks_json() && !rendered.ends_with('\n') {
-            eprintln!();
+            crate::output::write(crate::output::Stream::Stderr, "\n");
         }
     }
 }

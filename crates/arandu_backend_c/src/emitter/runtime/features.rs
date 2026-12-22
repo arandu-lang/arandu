@@ -20,6 +20,7 @@ pub(super) struct RuntimeFeatures {
     pub string_eq: bool,
     pub concat: bool,
     pub math: bool,
+    pub cpu_features: bool,
     /// Signed, unsigned, float, bool, char.
     pub formats: [bool; 5],
     pub float_bits: [bool; 2],
@@ -189,6 +190,7 @@ impl RuntimeFeatures {
         self.fs |= name.starts_with("ar_fs_") || name == "exists";
         self.env |= name.starts_with("ar_env_")
             || matches!(name, "ar_time_monotonic_ns" | "ar_process_exit");
+        self.cpu_features |= name == "ar_rt_cpu_has_feature";
         self.arena |= name.starts_with("ar_gen_");
         self.task_arena |= name.starts_with("ar_task_arena_");
         self.coroutine |= name.starts_with("ar_co_");

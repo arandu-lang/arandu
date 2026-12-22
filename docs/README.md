@@ -82,6 +82,7 @@ dívidas e futuro são classificados, e o plano paralelo é removido.
 - [Contrato de texto](repository-text-contract.md) — UTF-8/LF em Git, editores e CI.
 
 - [RFC 0037: Decimal e precisão arbitrária](rfcs/0037-decimal-arithmetic-and-arbitrary-precision-big-numbers.md) — Decimal local com precisão finita; protótipos BigInt/BigDecimal locais com validação ainda pendente.
+- [RFC 0044: Contratos e verificação híbrida](rfcs/0044-contracts-and-hybrid-deterministic-verification.md) — proposta de contratos nativos, provador híbrido determinístico em 3 camadas e SemVer comportamental, sem implementação.
 
 ## Contratos de arquitetura
 

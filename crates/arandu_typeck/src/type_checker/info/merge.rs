@@ -306,6 +306,10 @@ impl TypeInfo {
             .extend(other.exported_functions.iter().copied().map(&remap));
         self.cold_functions
             .extend(other.cold_functions.iter().copied().map(&remap));
+        for (symbol, features) in &other.target_feature_functions {
+            self.target_feature_functions
+                .insert(remap(*symbol), features.clone());
+        }
         self.variadic_functions
             .extend(other.variadic_functions.iter().copied().map(&remap));
         for (&symbol, &effects) in &other.function_effects {
@@ -736,6 +740,8 @@ impl TypeInfo {
             .extend(other.interior_mutable_types.iter().copied().map(&remap));
         self.non_copy_types
             .extend(other.non_copy_types.iter().copied().map(&remap));
+        self.empty_enums
+            .extend(other.empty_enums.iter().copied().map(&remap));
         self.non_send_types
             .extend(other.non_send_types.iter().copied().map(&remap));
         self.non_sync_types
@@ -824,6 +830,7 @@ fn context_shard_is_empty(other: &TypeInfo) -> bool {
         && other.unsafe_functions.is_empty()
         && other.exported_functions.is_empty()
         && other.cold_functions.is_empty()
+        && other.target_feature_functions.is_empty()
         && other.variadic_functions.is_empty()
         && other.generic_defaults.is_empty()
         && other.callback_bounds.is_empty()
@@ -832,6 +839,7 @@ fn context_shard_is_empty(other: &TypeInfo) -> bool {
         && other.struct_repr_c.is_empty()
         && other.struct_unions.is_empty()
         && other.non_copy_types.is_empty()
+        && other.empty_enums.is_empty()
         && other.non_send_types.is_empty()
         && other.non_sync_types.is_empty()
         && other.unsafe_send_types.is_empty()

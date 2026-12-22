@@ -17,6 +17,19 @@ impl<'a> FuncTranslator<'a> {
     ) {
         if let AmirOperand::FunctionRef(sym) = callee {
             if let Some(sym_def) = self.symbols.try_get(*sym) {
+                if sym_def.name == "ar_rt_cpu_has_feature" {
+                    if let Some(tag_arg) = args.first() {
+                        let u32_ty = self.interner.intern(ArType::Primitive(Primitive::U32));
+                        self.emit_operand(tag_arg, u32_ty);
+                        self.code.push(Instruction::Drop);
+                    }
+                    if let Some(temp) = lhs {
+                        let local = self.temp_local.get(&temp).copied().unwrap_or(0);
+                        self.code.push(Instruction::I32Const(0));
+                        self.code.push(Instruction::LocalSet(local));
+                    }
+                    return;
+                }
                 if sym_def.name == "ar_rt_alloc_aligned" {
                     if let Some(size_arg) = args.first() {
                         let usize_ty = self.interner.intern(ArType::Primitive(Primitive::USize));

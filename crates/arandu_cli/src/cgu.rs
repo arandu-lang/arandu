@@ -278,13 +278,9 @@ fn cached_object_is_valid(
     let Ok(bytes) = fs::read(object_path) else {
         return false;
     };
-    if bytes.is_empty()
-        || blake3::hash(&bytes).to_hex().as_str() != metadata.object_hash
-        || validate_object(&bytes, target).is_err()
-    {
-        return false;
-    }
-    true
+    !bytes.is_empty()
+        && blake3::hash(&bytes).to_hex().as_str() == metadata.object_hash
+        && validate_object(&bytes, target).is_ok()
 }
 
 fn validate_object(bytes: &[u8], target: &Triple) -> Result<(), String> {

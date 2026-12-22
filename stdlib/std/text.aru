@@ -92,18 +92,18 @@ func asciiCasePtrSimd(srcPtr: ptr[u8], dstPtr: ptr[u8], slen: usize, lo: u8, hi:
     let vFlip = simd.U8x16.splat(32 as u8)
     let mut i: usize = 0
     while i + (16 as usize) <= slen {
-        let mut v = simd.U8x16.splat(0 as u8)
-        unsafe {
+        let mut owner: u8 = 0 as u8
+        let v = unsafe {
             let src = mem.ptrOffset<u8>(srcPtr, i as isize)
-            let vPtr = intrinsics.addressOf<simd.U8x16>(mut ref v) as ptr[u8]
-            mem.copyNonOverlapping<u8>(vPtr, src, 16 as usize)
+            let srcView = intrinsics.sliceFromRaw<u8, u8>(ref owner, src, 16 as usize)
+            simd.simdU8x16LoadUnaligned(srcView)
         }
         let mask = v.ge(vLo).bitAnd(v.le(vHi))
-        let mut converted = simd.U8x16.select(mask, v.bitXor(vFlip), v)
+        let converted = simd.U8x16.select(mask, v.bitXor(vFlip), v)
         unsafe {
             let dst = mem.ptrOffset<u8>(dstPtr, i as isize)
-            let outPtr = intrinsics.addressOf<simd.U8x16>(mut ref converted) as ptr[u8]
-            mem.copyNonOverlapping<u8>(dst, outPtr, 16 as usize)
+            let dstView = intrinsics.mutSliceFromRaw<u8, u8>(mut ref owner, dst, 16 as usize)
+            simd.simdU8x16StoreUnaligned(dstView, converted)
         }
         i = i + (16 as usize)
     }

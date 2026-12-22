@@ -253,12 +253,51 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    pub(super) fn c_function_target_feature_attr(&self, symbol: arandu_middle::SymbolId) -> String {
+        let from_sym = self.symbols.target_features(symbol);
+        let features = if !from_sym.is_empty() {
+            from_sym
+        } else if let Some(ctx) = self.type_context {
+            ctx.target_features(symbol)
+        } else {
+            &[]
+        };
+        if features.is_empty() {
+            return String::new();
+        }
+        let mut arch_guard = None;
+        let mut flags = Vec::with_capacity(features.len());
+        for name in features {
+            if let Some(spec) = arandu_middle::target_features::lookup_target_feature(name) {
+                arch_guard = Some(spec.arch);
+                flags.push(spec.clang_flag);
+            }
+        }
+        if flags.is_empty() {
+            return String::new();
+        }
+        let joined = flags.join(",");
+        let guard = match arch_guard {
+            Some(arandu_middle::target_features::TargetFeatureArch::X86_64) => {
+                "defined(__x86_64__)"
+            }
+            Some(arandu_middle::target_features::TargetFeatureArch::Aarch64) => {
+                "defined(__aarch64__)"
+            }
+            None => "0",
+        };
+        format!(
+            "#if (defined(__GNUC__) || defined(__clang__)) && {guard}\n__attribute__((noinline, target(\"{joined}\")))\n#else\nAR_BENCH_NOINLINE\n#endif\n"
+        )
+    }
+
     pub(super) fn emit_func_decl(&mut self, func: &AmirFunc) {
         let name = self.c_function_name(func.symbol);
         let linkage = self.c_function_linkage(func.symbol);
         let cold = self.c_function_cold_prefix(func.symbol);
+        let tf = self.c_function_target_feature_attr(func.symbol);
         let ret_ty = self.c_func_return_type(func);
-        let _ = write!(&mut self.output, "{linkage}{cold}{} {}(", ret_ty, name);
+        let _ = write!(&mut self.output, "{tf}{linkage}{cold}{} {}(", ret_ty, name);
         self.emit_func_parameters(func);
         let _ = writeln!(&mut self.output, ");");
     }

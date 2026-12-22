@@ -6,6 +6,7 @@ pub mod perf;
 pub mod source_registry;
 pub mod span;
 pub mod stack;
+pub mod target_features;
 pub mod tracing_bridge;
 
 // Re-export core items for ease of use

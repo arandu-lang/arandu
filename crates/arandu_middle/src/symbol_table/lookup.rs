@@ -155,6 +155,14 @@ impl super::SymbolTable {
         self.cold_functions.contains(&symbol)
     }
 
+    /// Canonical `@TargetFeature(...)` names attached to `symbol`, sorted and deduplicated.
+    #[must_use]
+    pub fn target_features(&self, symbol: SymbolId) -> &[String] {
+        self.target_feature_functions
+            .get(&symbol)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// First pair of distinct `@Export`s that claim the same linker symbol,
     /// in deterministic order: `(first, second, name)`.
     ///

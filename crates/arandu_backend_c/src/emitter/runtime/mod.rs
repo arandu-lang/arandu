@@ -253,6 +253,36 @@ impl<'a> CEmitter<'a> {
         if features.env {
             self.emit_env_runtime(len_c_ty);
         }
+        if features.cpu_features {
+            let _ = writeln!(
+                &mut self.output,
+                "static uint8_t ar_rt_cpu_has_feature(uint32_t tag) {{\n\
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)\n\
+    static uint64_t ar_cpu_cache = 0;\n\
+    if (ar_cpu_cache == 0) {{\n\
+        uint64_t m = (1ULL << 63);\n\
+        __builtin_cpu_init();\n\
+        if (__builtin_cpu_supports(\"sse4.1\")) m |= (1ULL << 1);\n\
+        if (__builtin_cpu_supports(\"sse4.2\")) m |= (1ULL << 2);\n\
+        if (__builtin_cpu_supports(\"popcnt\")) m |= (1ULL << 3);\n\
+        if (__builtin_cpu_supports(\"avx\")) m |= (1ULL << 4);\n\
+        if (__builtin_cpu_supports(\"avx2\")) m |= (1ULL << 5);\n\
+        if (__builtin_cpu_supports(\"fma\")) m |= (1ULL << 6);\n\
+        if (__builtin_cpu_supports(\"bmi\")) m |= (1ULL << 7);\n\
+        if (__builtin_cpu_supports(\"bmi2\")) m |= (1ULL << 8);\n\
+        if (__builtin_cpu_supports(\"f16c\")) m |= (1ULL << 9);\n\
+        if (__builtin_cpu_supports(\"avx512f\")) m |= (1ULL << 10);\n\
+        ar_cpu_cache = m;\n\
+    }}\n\
+    if (tag == 0 || tag >= 63) return 0;\n\
+    return (uint8_t)((ar_cpu_cache >> tag) & 1ULL);\n\
+#else\n\
+    (void)tag;\n\
+    return 0;\n\
+#endif\n\
+}}"
+            );
+        }
         let _ = writeln!(&mut self.output);
         if !needs_str {
             return;

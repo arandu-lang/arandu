@@ -269,6 +269,36 @@ pub fn compose_function_units(
                     aggregate.symbols_mut().cold_functions.insert(mapped);
                     aggregate.type_info_mut().cold_functions.insert(mapped);
                 }
+                if let Some(features) = input
+                    .context
+                    .symbols
+                    .target_feature_functions
+                    .get(symbol)
+                    .or_else(|| {
+                        input
+                            .context
+                            .symbols
+                            .target_feature_functions
+                            .get(&key.definition)
+                    })
+                    .or_else(|| {
+                        input
+                            .context
+                            .type_info
+                            .target_feature_functions
+                            .get(&key.definition)
+                    })
+                    .cloned()
+                {
+                    aggregate
+                        .symbols_mut()
+                        .target_feature_functions
+                        .insert(mapped, features.clone());
+                    aggregate
+                        .type_info_mut()
+                        .target_feature_functions
+                        .insert(mapped, features);
+                }
             }
         }
     }
@@ -522,6 +552,14 @@ fn merge_imported_marks(
             aggregate.symbols_mut().cold_functions.insert(symbol);
         }
     }
+    for (symbol, features) in &context.target_feature_functions {
+        if imported(*symbol) {
+            aggregate
+                .symbols_mut()
+                .target_feature_functions
+                .insert(*symbol, features.clone());
+        }
+    }
 }
 
 /// Copies `symbol`'s host name, tooling root, `@Cold`, and `@Export` marks from
@@ -547,6 +585,12 @@ fn merge_symbol_marks(
     }
     if context.is_cold(symbol) {
         aggregate.symbols_mut().cold_functions.insert(symbol);
+    }
+    if let Some(features) = context.target_feature_functions.get(&symbol) {
+        aggregate
+            .symbols_mut()
+            .target_feature_functions
+            .insert(symbol, features.clone());
     }
 }
 

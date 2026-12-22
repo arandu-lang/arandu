@@ -181,3 +181,6 @@ mod cli_bigint_oracle;
 
 #[path = "cli_suite/cli_simd_v2.rs"]
 mod cli_simd_v2;
+
+#[path = "cli_suite/cli_target_feature.rs"]
+mod cli_target_feature;

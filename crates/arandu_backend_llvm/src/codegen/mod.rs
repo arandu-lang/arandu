@@ -96,6 +96,7 @@ pub(super) struct ModuleEmitter<'a> {
     /// whose reachable code needs the host runtime.
     host_runtime_refs: RefCell<BTreeMap<SymbolId, BTreeSet<String>>>,
     metadata_nodes: RefCell<Vec<String>>,
+    attr_groups: RefCell<BTreeMap<String, usize>>,
     branch_weights_cache: RefCell<BTreeMap<(u32, u32), usize>>,
     tbaa_nodes: RefCell<BTreeMap<Cow<'static, str>, usize>>,
     trap_helpers: RefCell<BTreeMap<String, arandu_middle::amir::TrapKind>>,

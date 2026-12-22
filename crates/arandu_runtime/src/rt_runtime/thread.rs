@@ -51,8 +51,8 @@ fn get_or_register_current_thread() -> Arc<ThreadRecord> {
         if let Some(registration) = borrow.as_ref() {
             return Arc::clone(&registration.0);
         }
-        let Ok(id) = NEXT_THREAD_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        let Ok(id) =
+            NEXT_THREAD_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         else {
             // Identities must never wrap or be reused while stale IDs may exist.
             std::process::abort();

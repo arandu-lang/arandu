@@ -88,6 +88,7 @@ impl<'a> ModuleEmitter<'a> {
             declarations: RefCell::new(BTreeMap::new()),
             host_runtime_refs: RefCell::new(BTreeMap::new()),
             metadata_nodes: RefCell::new(Vec::new()),
+            attr_groups: RefCell::new(BTreeMap::new()),
             branch_weights_cache: RefCell::new(BTreeMap::new()),
             tbaa_nodes: RefCell::new(BTreeMap::new()),
             trap_helpers: RefCell::new(BTreeMap::new()),
@@ -106,6 +107,47 @@ impl<'a> ModuleEmitter<'a> {
             .borrow_mut()
             .entry(key.to_owned())
             .or_insert_with(|| text.into());
+    }
+
+    /// Interns a `"target-features"="..."` attribute group matching the module's
+    /// target architecture and returns its `#N` id (or `None` when the features
+    /// target a different architecture or a bare-metal profile without host ISA).
+    pub(super) fn require_target_features_attr(&self, features: &[String]) -> Option<usize> {
+        if features.is_empty() {
+            return None;
+        }
+        let identity = self.info.target_identity();
+        if !identity.triple.is_empty()
+            && arandu_middle::embedded_profile(&identity.triple).is_some()
+        {
+            return None;
+        }
+        let arch = if !identity.arch.is_empty() {
+            identity.arch.as_str()
+        } else {
+            identity.triple.split('-').next().unwrap_or("")
+        };
+        let target_arch =
+            arandu_middle::target_features::TargetFeatureArch::from_triple_arch(arch)?;
+        let mut enabled = Vec::new();
+        for name in features {
+            if let Some(spec) = arandu_middle::target_features::lookup_target_feature(name)
+                && spec.arch == target_arch
+            {
+                enabled.push(format!("+{}", spec.llvm_name));
+            }
+        }
+        if enabled.is_empty() {
+            return None;
+        }
+        let key = enabled.join(",");
+        let mut groups = self.attr_groups.borrow_mut();
+        if let Some(&id) = groups.get(&key) {
+            return Some(id);
+        }
+        let id = groups.len();
+        groups.insert(key, id);
+        Some(id)
     }
 
     pub(super) fn require_branch_weights(&self, w_true: u32, w_false: u32) -> String {
@@ -391,6 +433,19 @@ impl<'a> ModuleEmitter<'a> {
             output.push('\n');
             for (index, body) in metadata_nodes.iter().enumerate() {
                 let _ = writeln!(output, "!{index} = {body}");
+            }
+        }
+        let attr_groups = self.attr_groups.borrow();
+        if !attr_groups.is_empty() {
+            let mut ordered: Vec<(&usize, &String)> =
+                attr_groups.iter().map(|(k, v)| (v, k)).collect();
+            ordered.sort_by_key(|(id, _)| **id);
+            output.push('\n');
+            for (id, features) in ordered {
+                let _ = writeln!(
+                    output,
+                    "attributes #{id} = {{ \"target-features\"=\"{features}\" }}"
+                );
             }
         }
         Ok(output)
@@ -825,6 +880,7 @@ fn runtime_extern_attrs(name: &str) -> (&'static str, &'static str) {
         }
         "ar_vec_realloc" | "ar_rt_realloc_aligned" => ("noalias ", " nounwind"),
         "ar_rt_raw_free" | "ar_vec_buf_free" | "ar_rt_free_aligned" => ("", " nounwind willreturn"),
+        "ar_rt_cpu_has_feature" => ("", " nounwind willreturn"),
         "memcmp" => ("", " nounwind willreturn memory(argmem: read)"),
         _ => ("", ""),
     }

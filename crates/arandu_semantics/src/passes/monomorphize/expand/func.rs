@@ -133,6 +133,20 @@ pub(super) fn specialize_func(
         tc.symbols_mut().cold_functions.insert(new_func_sym);
         tc.type_info_mut().cold_functions.insert(new_func_sym);
     }
+    if let Some(features) = tc
+        .symbols
+        .target_feature_functions
+        .get(&key.symbol)
+        .or_else(|| tc.type_info.target_feature_functions.get(&key.symbol))
+        .cloned()
+    {
+        tc.symbols_mut()
+            .target_feature_functions
+            .insert(new_func_sym, features.clone());
+        tc.type_info_mut()
+            .target_feature_functions
+            .insert(new_func_sym, features);
+    }
     if tc.symbols.get(key.symbol).lang_item == Some(arandu_middle::symbol_table::LangItem::BlackBox)
     {
         tc.symbols_mut().set_lang_item(

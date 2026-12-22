@@ -119,15 +119,21 @@ impl CliFailure {
 
     pub fn render(&self) {
         match self {
-            Self::Usage { message } => eprintln!("{}", render_usage_message(message)),
+            Self::Usage { message } => {
+                let text = format!("{}\n", render_usage_message(message));
+                crate::output::write(crate::output::Stream::Stderr, &text);
+            }
             Self::Operational {
                 operation,
                 context,
                 source,
-            } => match context {
-                Some(path) => eprintln!("error: {operation} {}: {source}", path.display()),
-                None => eprintln!("error: {operation}: {source}"),
-            },
+            } => {
+                let text = match context {
+                    Some(path) => format!("error: {operation} {}: {source}\n", path.display()),
+                    None => format!("error: {operation}: {source}\n"),
+                };
+                crate::output::write(crate::output::Stream::Stderr, &text);
+            }
             Self::Diagnostics {
                 diagnostics,
                 source_path,
@@ -168,7 +174,8 @@ impl CliFailure {
                     let named_source =
                         miette::NamedSource::new(diag_path.to_string_lossy(), Arc::clone(source));
                     let report = miette::Report::new(diag).with_source_code(named_source);
-                    eprintln!("{report:?}");
+                    let text = format!("{report:?}\n");
+                    crate::output::write(crate::output::Stream::Stderr, &text);
                 }
             }
         }

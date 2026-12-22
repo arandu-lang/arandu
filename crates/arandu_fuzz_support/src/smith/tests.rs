@@ -1717,7 +1717,9 @@ fn emi_seed_files_select_their_named_corpus_entries() {
             .expect("EMI seed fixture contains its hex payload");
         let bytes = encoded
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16)
                     .expect("EMI seed payload is hexadecimal")

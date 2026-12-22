@@ -38,7 +38,7 @@ authors = ["Arandu Language Contributors"]
 [workspace.dependencies]
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
-salsa = "0.28.6"                                                               # Salsa's new version (salsa-2022 tracked-based macro API)
+salsa = "0.29.0"                                                               # Salsa's new version (salsa-2022 tracked-based macro API)
 blake3 = { version = "1.8.8", features = ["rayon"] }
 sha2 = "0.11.0"
 smol_str = "0.3.7"
@@ -58,10 +58,10 @@ toml = "1.2.3"
 semver = "1.0.28"
 rowan = "0.17.0"
 bumpalo = "3.20.4"
-wasm-encoder = "0.263.0"
-wasmparser = "0.263.0"
-wit-component = "0.263.0"
-wit-parser = "0.263.0"
+wasm-encoder = "0.264.0"
+wasmparser = "0.264.0"
+wit-component = "0.264.0"
+wit-parser = "0.264.0"
 tar = "0.4"
 flate2 = "1.0"
 zip = { version = "9.8", default-features = false, features = ["deflate"] }

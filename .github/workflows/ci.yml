@@ -52,8 +52,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: preflight-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: preflight-rust-1.100.1
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Canonical UTF-8/LF repository text
         run: cargo run --locked -p xtask -- check-line-endings
@@ -99,8 +99,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: core-rust-1.97.1-${{ matrix.shard }}
-          shared-key: core-rust-1.97.1
+          cache-key: core-rust-1.100.1-${{ matrix.shard }}
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Test ${{ matrix.shard }} shard
         run: cargo test --locked ${{ matrix.crates }}
@@ -164,8 +164,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: windows-portability-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: windows-portability-rust-1.100.1
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Test compiler workspace (host-sensitive changes)
         if: needs.scope.outputs.host_sensitive == 'true'
@@ -217,8 +217,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: macos-portability-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: macos-portability-rust-1.100.1
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Test compiler workspace (host-sensitive changes)
         if: needs.scope.outputs.host_sensitive == 'true'
@@ -289,8 +289,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: linker-smoke-${{ matrix.name }}-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: linker-smoke-${{ matrix.name }}-rust-1.100.1
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Install Clang
         if: matrix.setup == 'clang'
@@ -346,8 +346,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: determinism-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: determinism-rust-1.100.1
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Typeck library (1 vs 8 threads)
         run: bash scripts/check-diag-determinism.sh arandu_typeck 8
@@ -365,8 +365,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: editor-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: editor-rust-1.100.1
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Build Extension Host server binary
         run: cargo build --locked -p arandu_lsp -p arandu_cli
@@ -401,8 +401,8 @@ jobs:
         run: python3 scripts/test_install.py
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: distribution-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: distribution-rust-1.100.1
+          shared-key: core-rust-1.100.1
           save-if: "true"
       - name: Reproducible release archive
         run: bash scripts/check-package-reproducibility.sh
@@ -587,8 +587,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: s2-endurance-${{ matrix.os }}-rust-1.97.1
-          shared-key: core-rust-1.97.1
+          cache-key: s2-endurance-${{ matrix.os }}-rust-1.100.1
+          shared-key: core-rust-1.100.1
       - name: Validate project corpus and clean-rebuild oracle
         run: cargo run --locked -p xtask -- check-project-corpus
       - name: Stress module churn, identities and stale workers

@@ -191,6 +191,8 @@ pub struct TypeInfo {
     pub enum_variants: FxHashMap<SymbolId, (SymbolId, EnumPayloadShape)>,
     /// Pre-computed discriminant tag for each enum variant symbol.
     pub enum_variant_tags: FxHashMap<SymbolId, usize>,
+    /// Declared enums with zero variants (uninhabited ZSTs).
+    pub empty_enums: FxHashSet<SymbolId>,
     /// Receiver type symbol → the unique method carrying `@Destructor`.
     ///
     /// The association is semantic metadata, not a naming convention: a
@@ -222,6 +224,8 @@ pub struct TypeInfo {
     pub exported_functions: FxHashSet<SymbolId>,
     /// Functions marked `@Cold` (suppresses leaf inlining and emits cold hints).
     pub cold_functions: FxHashSet<SymbolId>,
+    /// Functions marked `@TargetFeature(...)` with canonical, sorted, deduplicated feature names.
+    pub target_feature_functions: FxHashMap<SymbolId, Vec<String>>,
     /// Struct symbols that explicitly declare `@Repr("C")` / `#[repr(C)]`.
     pub struct_repr_c: rustc_hash::FxHashSet<SymbolId>,
     /// Nominal aggregates declared with `union` / `@Union` (overlapping fields at offset 0).
@@ -347,6 +351,7 @@ impl TypeInfo {
             non_null_types: FxHashSet::default(),
             enum_variants: FxHashMap::default(),
             enum_variant_tags: FxHashMap::default(),
+            empty_enums: FxHashSet::default(),
             destructors: FxHashMap::default(),
             destructor_instances: FxHashMap::default(),
             generic_params: FxHashMap::default(),
@@ -360,6 +365,7 @@ impl TypeInfo {
             variadic_functions: FxHashSet::default(),
             exported_functions: FxHashSet::default(),
             cold_functions: FxHashSet::default(),
+            target_feature_functions: FxHashMap::default(),
             struct_repr_c: rustc_hash::FxHashSet::default(),
             struct_unions: rustc_hash::FxHashSet::default(),
             struct_field_defaults: FxHashMap::default(),
@@ -712,7 +718,7 @@ impl arandu_middle::layout::StructLayoutProvider for TypeInfo {
             .collect();
 
         if variant_list.is_empty() {
-            return None;
+            return self.empty_enums.contains(&enum_id).then(Vec::new);
         }
 
         variant_list.sort_by_key(|(tag, _shape)| *tag);
@@ -874,6 +880,12 @@ impl arandu_middle::type_context::CodegenTypeContext for TypeInfo {
 
     fn is_cold_function(&self, symbol: SymbolId) -> bool {
         self.cold_functions.contains(&symbol)
+    }
+
+    fn target_features(&self, symbol: SymbolId) -> &[String] {
+        self.target_feature_functions
+            .get(&symbol)
+            .map_or(&[], Vec::as_slice)
     }
 }
 

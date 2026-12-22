@@ -486,6 +486,7 @@ impl<'a> CEmitter<'a> {
                     | "ar_rt_alloc_aligned"
                     | "ar_rt_free_aligned"
                     | "ar_rt_realloc_aligned"
+                    | "ar_rt_cpu_has_feature"
                     | "io__eprint"
                     | "eprint"
             ) || name.ends_with("__ar_rt_copy_value")
@@ -497,6 +498,7 @@ impl<'a> CEmitter<'a> {
                 || name.ends_with("__ar_rt_alloc_aligned")
                 || name.ends_with("__ar_rt_free_aligned")
                 || name.ends_with("__ar_rt_realloc_aligned")
+                || name.ends_with("__ar_rt_cpu_has_feature")
                 || name.ends_with("__ar_rt_parallel_fold_run")
                 || name.ends_with("__ar_rt_condvar_wait")
                 || name.ends_with("__ar_rt_condvar_wait_timeout")

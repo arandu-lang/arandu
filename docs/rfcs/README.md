@@ -54,6 +54,7 @@ suportada é definida pelos contratos e pela evidência de release.
 | 0037 | Decimal em validação; BigInt/BigDecimal com protótipos locais e provas pendentes no fechamento da stdlib; ainda não publicados |
 | 0038 / 0039 | SIMD possui API fonte canônica, máscaras e stores com vista exclusiva; locks nativos têm guardas compartilhadas, fases FIFO e Condvar com guarda; spawn usa ThreadJob/JoinHandle possuídos; prova multiplataforma instalada pendente em ST.2/ST.10/ST.11 |
 | 0043 | Modelo Dual-Locus formaliza a desvinculação locus de referência vs armazenamento, unificando `&T` nativo com arenas task-local e resolvendo o hazard de colisão de ABI |
+| 0044 | Proposta `Draft` de contratos nativos, provador híbrido determinístico em 3 camadas (`arandu_verify` + `arandu_smt_driver` opcional) e evolução comportamental (`semver-check`); sem implementação |
 
 ## Índice Oficial de RFCs
 
@@ -103,6 +104,7 @@ suportada é definida pelos contratos e pela evidência de release.
 | [0041](0041-advanced-test-harness-cross-target-and-sarif.md) | Harness de Testes Avançado, Execução Cross-Target (WASI/Wasmtime), Snapshot Testing e Diagnósticos SARIF (`arandu_testing_contract v2`) | Tooling / Testing / CLI | `Draft` | 2026-10-18 |
 | [0042](0042-item-relative-spans-and-ast-id-map.md) | Identidade Estável de Item (`AstId`), Spans Relativos e Isolamento de Invalidação Intramódulo | Frontend / Middle-end / Tooling | `Draft` | 2026-10-26 |
 | [0043](0043-dual-locus-semantic-memory-model.md) | Modelo Semântico de Memória Dual-Locus e Promoção de Armazenamento de Custo Zero | Middle-end / Backend / Memória / Type System | `Draft` | 2026-10-27 |
+| [0044](0044-contracts-and-hybrid-deterministic-verification.md) | Contratos Nativos, Verificação Híbrida Determinística em Três Camadas e Evolução Comportamental | Frontend / Middle-end / Incrementalidade / Tooling | `Draft` | 2026-12-21 |
 
 
 ---

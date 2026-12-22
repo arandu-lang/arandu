@@ -538,6 +538,23 @@ fn hash_typing(
         hash_symbol_id(&mut h, symbol);
     }
 
+    let mut target_features: Vec<_> = info
+        .target_feature_functions
+        .iter()
+        .map(|(symbol, features)| (*symbol, features))
+        .collect();
+    target_features.sort_by_key(|(symbol, _)| (symbol.file_id, symbol.local_id.0));
+    h.update(b"TargetFeatureFunctions/v1");
+    h.update(&u64_le(target_features.len() as u64));
+    for (symbol, features) in target_features {
+        hash_symbol_id(&mut h, symbol);
+        h.update(&u64_le(features.len() as u64));
+        for feat in features {
+            h.update(&u64_le(feat.len() as u64));
+            h.update(feat.as_bytes());
+        }
+    }
+
     let mut variadic_functions: Vec<_> = info.variadic_functions.iter().copied().collect();
     variadic_functions.sort_by_key(|symbol| (symbol.file_id, symbol.local_id.0));
     h.update(b"VariadicFunctions/v1");
@@ -566,6 +583,7 @@ fn hash_typing(
         &info.unsafe_send_types,
         &info.unsafe_sync_types,
         &info.non_null_types,
+        &info.empty_enums,
     ] {
         let mut syms: Vec<_> = set.iter().copied().collect();
         syms.sort_by_key(|symbol| (symbol.file_id, symbol.local_id.0));

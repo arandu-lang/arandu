@@ -375,7 +375,7 @@ impl<'a> TypeChecker<'a> {
         types::unify_return_type(expected, actual, &self.type_info.type_interner)
     }
 
-    pub fn lower_type_expr(
+    pub fn lower_type_expr_unexpanded(
         &mut self,
         expr_id: arandu_parser::TypeExprId,
         scope: ScopeId,
@@ -402,7 +402,15 @@ impl<'a> TypeChecker<'a> {
                 &self.type_info.type_interner,
             )
         };
-        let ty = types::expand_named_with_defaults(self, ty);
+        types::expand_named_with_defaults(self, ty)
+    }
+
+    pub fn lower_type_expr(
+        &mut self,
+        expr_id: arandu_parser::TypeExprId,
+        scope: ScopeId,
+    ) -> ArType {
+        let ty = self.lower_type_expr_unexpanded(expr_id, scope);
         types::expand_aliases(self, ty)
     }
 

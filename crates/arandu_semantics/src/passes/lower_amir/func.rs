@@ -65,6 +65,7 @@ pub(crate) fn lower_func(
         current_span: arandu_middle::Span::new(0, 0, 0),
         layout,
         owned_string_temps: FxHashSet::default(),
+        active_consts: Vec::new(),
     };
 
     // Return register is TempId(0) — span is the function header.

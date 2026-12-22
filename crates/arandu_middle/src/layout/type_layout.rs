@@ -268,108 +268,114 @@ impl super::LayoutEngine {
                         }
                     }
                     let num_variants = variants.len();
-                    let max_tag_bits: u32 = if self.pointer_width() >= 8 { 3 } else { 2 };
-                    let mut all_payloads_eligible = true;
-                    let mut min_payload_align = u64::MAX;
-                    let mut non_unit_count = 0;
-
-                    for variant in &variants {
-                        if let Some(payload_ty_id) = variant.payload_ty {
-                            non_unit_count += 1;
-                            let payload_ty = interner.resolve(payload_ty_id);
-                            // Pointee alignment is an optional tagging proof,
-                            // not a prerequisite for a pointer payload's size.
-                            // Recursive enums through references may not admit
-                            // that proof; retain the conservative direct tag.
-                            if let Some(align) = self
-                                .ref_pointee_align_inner(
-                                    &payload_ty,
-                                    interner,
-                                    provider,
-                                    walk,
-                                    depth + 1,
-                                )
-                                .ok()
-                                .flatten()
-                            {
-                                if align < min_payload_align {
-                                    min_payload_align = align;
-                                }
-                            } else {
-                                all_payloads_eligible = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    let k = if all_payloads_eligible && non_unit_count > 0 && min_payload_align >= 2
-                    {
-                        let tz = min_payload_align.trailing_zeros();
-                        tz.min(max_tag_bits)
+                    if num_variants == 0 {
+                        TypeLayout::simple(0, 1)
                     } else {
-                        0
-                    };
+                        let max_tag_bits: u32 = if self.pointer_width() >= 8 { 3 } else { 2 };
+                        let mut all_payloads_eligible = true;
+                        let mut min_payload_align = u64::MAX;
+                        let mut non_unit_count = 0;
 
-                    if k >= 1 && num_variants <= (1usize << k) {
-                        let tag_bits = k as u8;
-                        let tag_mask = (1u64 << k) - 1;
-                        let size = self.pointer_width();
-                        let align = self.pointer_width();
-                        TypeLayout {
-                            size,
-                            align,
-                            field_offsets: vec![0],
-                            tag_encoding: Some(TagEncoding::PointerTag {
-                                tag_bits,
-                                tag_mask,
-                                pointer_offset: 0,
-                            }),
-                        }
-                    } else {
-                        let tag_size = self.pointer_width();
-                        let mut max_payload_size = 0;
-                        let mut max_payload_align = 1;
-                        for variant in variants {
+                        for variant in &variants {
                             if let Some(payload_ty_id) = variant.payload_ty {
-                                let payload_layout = self.layout_of_type_inner(
-                                    &interner.resolve(payload_ty_id),
-                                    interner,
-                                    provider,
-                                    walk,
-                                    depth + 1,
-                                )?;
-                                if payload_layout.size > max_payload_size {
-                                    max_payload_size = payload_layout.size;
-                                }
-                                if payload_layout.align > max_payload_align {
-                                    max_payload_align = payload_layout.align;
+                                non_unit_count += 1;
+                                let payload_ty = interner.resolve(payload_ty_id);
+                                // Pointee alignment is an optional tagging proof,
+                                // not a prerequisite for a pointer payload's size.
+                                // Recursive enums through references may not admit
+                                // that proof; retain the conservative direct tag.
+                                if let Some(align) = self
+                                    .ref_pointee_align_inner(
+                                        &payload_ty,
+                                        interner,
+                                        provider,
+                                        walk,
+                                        depth + 1,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                {
+                                    if align < min_payload_align {
+                                        min_payload_align = align;
+                                    }
+                                } else {
+                                    all_payloads_eligible = false;
+                                    break;
                                 }
                             }
                         }
-                        let max_align = max_payload_align.max(tag_size);
-                        let payload_offset = self.align_up(
-                            tag_size,
-                            max_payload_align,
-                            LayoutOperation::EnumPayload,
-                        )?;
-                        let payload_end = self.checked_add(
-                            payload_offset,
-                            max_payload_size,
-                            LayoutOperation::EnumPayload,
-                        )?;
-                        let size = self.align_up(
-                            payload_end,
-                            max_align,
-                            LayoutOperation::AggregatePadding,
-                        )?;
-                        TypeLayout {
-                            size,
-                            align: max_align,
-                            field_offsets: vec![0, payload_offset],
-                            tag_encoding: Some(TagEncoding::Direct {
+
+                        let k = if all_payloads_eligible
+                            && non_unit_count > 0
+                            && min_payload_align >= 2
+                        {
+                            let tz = min_payload_align.trailing_zeros();
+                            tz.min(max_tag_bits)
+                        } else {
+                            0
+                        };
+
+                        if k >= 1 && num_variants <= (1usize << k) {
+                            let tag_bits = k as u8;
+                            let tag_mask = (1u64 << k) - 1;
+                            let size = self.pointer_width();
+                            let align = self.pointer_width();
+                            TypeLayout {
+                                size,
+                                align,
+                                field_offsets: vec![0],
+                                tag_encoding: Some(TagEncoding::PointerTag {
+                                    tag_bits,
+                                    tag_mask,
+                                    pointer_offset: 0,
+                                }),
+                            }
+                        } else {
+                            let tag_size = self.pointer_width();
+                            let mut max_payload_size = 0;
+                            let mut max_payload_align = 1;
+                            for variant in variants {
+                                if let Some(payload_ty_id) = variant.payload_ty {
+                                    let payload_layout = self.layout_of_type_inner(
+                                        &interner.resolve(payload_ty_id),
+                                        interner,
+                                        provider,
+                                        walk,
+                                        depth + 1,
+                                    )?;
+                                    if payload_layout.size > max_payload_size {
+                                        max_payload_size = payload_layout.size;
+                                    }
+                                    if payload_layout.align > max_payload_align {
+                                        max_payload_align = payload_layout.align;
+                                    }
+                                }
+                            }
+                            let max_align = max_payload_align.max(tag_size);
+                            let payload_offset = self.align_up(
                                 tag_size,
+                                max_payload_align,
+                                LayoutOperation::EnumPayload,
+                            )?;
+                            let payload_end = self.checked_add(
                                 payload_offset,
-                            }),
+                                max_payload_size,
+                                LayoutOperation::EnumPayload,
+                            )?;
+                            let size = self.align_up(
+                                payload_end,
+                                max_align,
+                                LayoutOperation::AggregatePadding,
+                            )?;
+                            TypeLayout {
+                                size,
+                                align: max_align,
+                                field_offsets: vec![0, payload_offset],
+                                tag_encoding: Some(TagEncoding::Direct {
+                                    tag_size,
+                                    payload_offset,
+                                }),
+                            }
                         }
                     }
                 } else {

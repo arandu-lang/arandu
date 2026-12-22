@@ -254,22 +254,7 @@ fn check_one_item_body(checker: &mut TypeChecker<'_>, _program: &Program, decl: 
         }
         TopLevelDecl::Extern(extern_decl) => {
             validate_top_level_any(checker, decl);
-            if arandu_parser::AbiKind::from_abi_str(&extern_decl.abi)
-                == arandu_parser::AbiKind::AranduIntrinsic
-                && !checker.symbols.trusted_stdlib
-            {
-                let already_reported = checker.diagnostics.iter().any(|d| {
-                    d.code == crate::DiagCode::U001FeatureNotSupported && d.span == extern_decl.span
-                });
-                if !already_reported {
-                    checker.diagnostics.push(crate::Diagnostic::error(
-                        crate::DiagCode::U001FeatureNotSupported,
-                        "the 'arandu-intrinsic' ABI requires a trusted standard-library source"
-                            .to_string(),
-                        extern_decl.span,
-                    ));
-                }
-            }
+            validate_extern_abi(checker, extern_decl);
         }
         TopLevelDecl::Struct(_)
         | TopLevelDecl::Enum(_)
@@ -308,10 +293,91 @@ pub fn check_non_func_bodies_only(
 /// Type a `const` or `static mut` initializer. An annotation is the declared
 /// type: the value is checked against it, as an assignment would be, and the
 /// declaration keeps it (`static mut HEAD: ptr[Node] = nil` stays a pointer).
+pub(crate) fn validate_extern_abi(
+    checker: &mut TypeChecker<'_>,
+    extern_decl: &arandu_parser::ExternDecl,
+) {
+    match arandu_parser::AbiKind::from_abi_str(&extern_decl.abi) {
+        arandu_parser::AbiKind::AranduIntrinsic if !checker.symbols.trusted_stdlib => {
+            let already_reported = checker.diagnostics.iter().any(|d| {
+                d.code == crate::DiagCode::U001FeatureNotSupported && d.span == extern_decl.span
+            });
+            if !already_reported {
+                checker.diagnostics.push(crate::Diagnostic::error(
+                    crate::DiagCode::U001FeatureNotSupported,
+                    "the 'arandu-intrinsic' ABI requires a trusted standard-library source"
+                        .to_string(),
+                    extern_decl.span,
+                ));
+            }
+        }
+        arandu_parser::AbiKind::Other => {
+            let already_reported = checker.diagnostics.iter().any(|d| {
+                d.code == crate::DiagCode::U001FeatureNotSupported && d.span == extern_decl.span
+            });
+            if !already_reported {
+                let abi = extern_decl.abi.trim_matches('"');
+                checker.diagnostics.push(crate::Diagnostic::error(
+                    crate::DiagCode::U001FeatureNotSupported,
+                    format!(
+                        "unsupported extern ABI '{abi}'; supported ABIs are \"C\" and \"Rust\""
+                    ),
+                    extern_decl.span,
+                ));
+            }
+        }
+        arandu_parser::AbiKind::C
+        | arandu_parser::AbiKind::Rust
+        | arandu_parser::AbiKind::AranduIntrinsic => {}
+    }
+}
+
+fn forbid_static_mut_in_const(
+    checker: &mut TypeChecker<'_>,
+    value_expr: arandu_parser::ast_pool::ExprId,
+) {
+    let mut violations: Vec<(arandu_lexer::Span, String)> = Vec::new();
+    super::validate::visit_expr_tree(checker.pool, value_expr, &mut |eid, kind| {
+        if matches!(
+            kind,
+            arandu_parser::ast_pool::ExprKind::Path { .. }
+                | arandu_parser::ast_pool::ExprKind::TypePath { .. }
+        ) {
+            let span = checker.pool.expr_span(eid);
+            let sym = checker
+                .resolved
+                .expr_symbol(eid)
+                .or_else(|| checker.resolved.value_refs.get(&span.into()).copied());
+            if let Some(sym) = sym
+                && let Some(info) = checker.symbols.try_get(sym)
+                && info.kind == crate::SymbolKind::StaticMut
+            {
+                violations.push((span, info.name.to_string()));
+            }
+        }
+    });
+    for (span, name) in violations {
+        let already_reported = checker
+            .diagnostics
+            .iter()
+            .any(|d| d.code == crate::DiagCode::T044ComptimeEvaluationFailed && d.span == span);
+        if !already_reported {
+            checker.diagnostics.push(crate::Diagnostic::error(
+                crate::DiagCode::T044ComptimeEvaluationFailed,
+                format!("constant initializer cannot read mutable static '{name}'"),
+                span,
+            ));
+        }
+    }
+}
+
 pub(crate) fn check_const_value(
     checker: &mut TypeChecker<'_>,
     const_decl: &arandu_parser::ConstDecl,
 ) {
+    if !const_decl.is_static_mut {
+        forbid_static_mut_in_const(checker, const_decl.value);
+    }
     let declared = const_decl.ty.map(|ty| {
         let lowered = checker.lower_type_expr(ty, checker.symbols.global_scope());
         checker.intern(lowered)

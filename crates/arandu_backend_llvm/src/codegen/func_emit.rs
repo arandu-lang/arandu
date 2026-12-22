@@ -282,6 +282,23 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         } else {
             ""
         };
+        let target_features = {
+            let from_sym = self.module.symbols.target_features(self.func.symbol);
+            if !from_sym.is_empty() {
+                from_sym
+            } else {
+                self.module.info.target_features(self.func.symbol)
+            }
+        };
+        let tf_noinline = if !target_features.is_empty() && cold_attr.is_empty() {
+            "noinline "
+        } else {
+            ""
+        };
+        let tf_attr_ref = self
+            .module
+            .require_target_features_attr(target_features)
+            .map_or_else(String::new, |id| format!("#{id} "));
         let mem_attr = if let Some(meta) = func_meta {
             if meta.memory_attrs.read_none {
                 "memory(none) "
@@ -298,7 +315,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             ""
         };
         self.writer.line(format!(
-            "define {linkage}{return_text} @{}({}) {cold_attr}{mem_attr}nounwind {{",
+            "define {linkage}{return_text} @{}({}) {cold_attr}{tf_noinline}{mem_attr}nounwind {tf_attr_ref}{{",
             quote_name(&function_name),
             params.join(", ")
         ));

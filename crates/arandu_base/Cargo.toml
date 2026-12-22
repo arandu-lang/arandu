@@ -15,3 +15,6 @@ rustc-hash = { workspace = true }
 stacker = "0.1.25"
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+# Intentionally opts out of [workspace.lints] until existing unwrap/expect/panic sites are audited.

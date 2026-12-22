@@ -36,3 +36,6 @@ windows-sys = { version = "0.60.2", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
+
+[lints]
+# Harness/task crate: intentionally opts out of workspace unwrap/expect/panic lints.

@@ -9,3 +9,6 @@ publish = false
 [dependencies]
 arandu_diagnostics = { path = "../arandu_diagnostics" }
 arandu_base = { path = "../arandu_base" }
+
+[lints]
+# Harness/task crate: intentionally opts out of workspace unwrap/expect/panic lints.

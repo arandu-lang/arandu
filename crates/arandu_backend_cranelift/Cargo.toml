@@ -26,3 +26,6 @@ tracing.workspace = true
 [dev-dependencies]
 arandu_parser = { path = "../arandu_parser" }
 arandu_semantics = { path = "../arandu_semantics" }
+
+[lints]
+# Intentionally opts out of [workspace.lints] until existing unwrap/expect/panic sites are audited.

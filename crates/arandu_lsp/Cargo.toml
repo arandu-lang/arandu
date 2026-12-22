@@ -27,3 +27,6 @@ rustc-hash = { workspace = true }
 
 [dev-dependencies]
 # unit tests in conv.rs / vfs.rs run via `cargo test -p arandu_lsp`
+
+[lints]
+# Intentionally opts out of [workspace.lints] until existing unwrap/expect/panic sites are audited.

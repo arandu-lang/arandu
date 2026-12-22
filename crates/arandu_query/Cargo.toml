@@ -24,3 +24,6 @@ arandu_typeck = { path = "../arandu_typeck" }
 arandu_mir = { path = "../arandu_mir" }
 arandu_semantics = { path = "../arandu_semantics" }
 petgraph = { workspace = true }
+
+[lints]
+# Intentionally opts out of [workspace.lints] until existing unwrap/expect/panic sites are audited.

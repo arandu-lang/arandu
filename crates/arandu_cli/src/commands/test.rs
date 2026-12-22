@@ -1143,6 +1143,13 @@ impl WarmTestSession {
                 stamps.insert(input.path.clone(), stamp);
             }
         }
+        for (path, _) in &test_sources {
+            if !stamps.contains_key(path)
+                && let Some(stamp) = artifact::FileStat::of(path)
+            {
+                stamps.insert(path.clone(), stamp);
+            }
+        }
         Ok(Self {
             start: start.to_path_buf(),
             flags,
@@ -1172,6 +1179,8 @@ impl WarmTestSession {
             && self.flags.locked == flags.locked
             && self.flags.offline == flags.offline
             && self.flags.target == flags.target
+            && self.flags.cpu == flags.cpu
+            && self.flags.target_feature == flags.target_feature
     }
 
     pub(crate) fn refresh(&mut self) -> Result<(), CliFailure> {

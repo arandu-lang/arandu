@@ -40,6 +40,7 @@ pub(crate) const fn host_runtime_link_args() -> &'static [&'static str] {
             "-lws2_32",
             "-lbcrypt",
             "-ldbghelp",
+            "-lsynchronization",
             "-llegacy_stdio_definitions",
         ]
     }
@@ -534,6 +535,7 @@ mod tests {
             assert!(args.contains(&"-luserenv"));
             assert!(args.contains(&"-lkernel32"));
             assert!(args.contains(&"-ldbghelp"));
+            assert!(args.contains(&"-lsynchronization"));
             #[cfg(target_env = "msvc")]
             assert!(args.contains(&"-llegacy_stdio_definitions"));
         }

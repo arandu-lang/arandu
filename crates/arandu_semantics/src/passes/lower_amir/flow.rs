@@ -63,6 +63,26 @@ impl LowerCtx<'_> {
         }
     }
 
+    /// Converts a non-`Copy`, non-reference `Copy(temp)` operand into `Move(temp)`
+    /// without mutating `LowerCtx::temp_states`, so mutually exclusive CFG arms
+    /// (e.g. `Ok` vs `Err` in `?`, `catch`, `if let`) can each move out of the
+    /// same base local while `drop_elaborate` clears the local's drop flag on
+    /// every path that consumes it.
+    pub(crate) fn operand_as_move(&self, op: AmirOperand) -> AmirOperand {
+        match op {
+            AmirOperand::Copy(temp)
+                if !self.temps[temp.as_usize()].is_copy
+                    && !matches!(
+                        self.operand_type(&op),
+                        ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_)
+                    ) =>
+            {
+                AmirOperand::Move(temp)
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn lower_result_ok_field(&mut self, base: AmirOperand, dest: TempId) {
         self.emit_assign_temp(
             dest,
@@ -136,25 +156,28 @@ impl LowerCtx<'_> {
         self.seal_block(bb_return_err);
         self.seal_block(bb_continue);
 
+        let moved_base = self.operand_as_move(base);
         self.builder.current_block = Some(bb_return_err);
         let err_tmp = self.new_temp_ref(&err_ty);
-        self.lower_result_err_field(base, err_tmp);
+        self.lower_result_err_field(moved_base, err_tmp);
         // Clone once: new_temp_ref needs &mut self + &ArType simultaneously.
         let err_ctor_tmp = self.new_temp_id(self.func_return_type);
+        let err_payload = self.operand_as_move(AmirOperand::Copy(err_tmp));
         self.emit_assign_temp(
             err_ctor_tmp,
             AmirRvalue::EnumConstruct {
                 variant_tag: 1,
-                payload: Some(AmirOperand::Copy(err_tmp)),
+                payload: Some(err_payload),
             },
         );
-        self.emit_propagated_return(AmirOperand::Copy(err_ctor_tmp), symbols)?;
+        let err_ret = self.operand_as_move(AmirOperand::Copy(err_ctor_tmp));
+        self.emit_propagated_return(err_ret, symbols)?;
 
         self.builder.current_block = None;
 
         self.builder.current_block = Some(bb_continue);
         let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
-        self.lower_result_ok_field(base, dest);
+        self.lower_result_ok_field(moved_base, dest);
         Ok(AmirOperand::Copy(dest))
     }
 
@@ -224,6 +247,7 @@ impl LowerCtx<'_> {
 
         // Err arm: evaluate handler (optionally bind error payload). The error
         // binding lives only in this arm, so it is dropped when the handler ends.
+        let moved_base = self.operand_as_move(base);
         self.builder.current_block = Some(bb_err);
         self.begin_local_scope();
         if let HirCatchHandler::Block {
@@ -232,7 +256,7 @@ impl LowerCtx<'_> {
         } = handler
         {
             let err_tmp = self.new_temp_ref(&err_ty);
-            self.lower_result_err_field(base, err_tmp);
+            self.lower_result_err_field(moved_base, err_tmp);
             let err_local = self.new_local_ref(&err_ty, *err_sym, inner.span);
             let consumed = self.consume_operand(AmirOperand::Copy(err_tmp))?;
             self.write_variable_source(err_local, consumed)?;
@@ -252,7 +276,7 @@ impl LowerCtx<'_> {
 
         // Ok arm: unwrap payload.
         self.builder.current_block = Some(bb_ok);
-        self.lower_result_ok_field(base, dest);
+        self.lower_result_ok_field(moved_base, dest);
         self.emit_goto(bb_join);
 
         self.seal_block(bb_join);
@@ -310,7 +334,8 @@ impl LowerCtx<'_> {
         // Some branch (tag == 1): extract payload
         self.builder.current_block = Some(bb_continue);
         let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
-        self.lower_result_ok_field(base, dest);
+        let moved_base = self.operand_as_move(base);
+        self.lower_result_ok_field(moved_base, dest);
         Ok(AmirOperand::Copy(dest))
     }
 }

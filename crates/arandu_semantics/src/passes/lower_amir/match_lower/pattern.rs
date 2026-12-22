@@ -35,7 +35,7 @@ impl LowerCtx<'_> {
         }
     }
 
-    pub(super) fn scrutinee_source_place(&self, scrutinee: AmirOperand) -> Option<AmirPlace> {
+    pub(crate) fn scrutinee_source_place(&self, scrutinee: AmirOperand) -> Option<AmirPlace> {
         let (AmirOperand::Copy(temp) | AmirOperand::Move(temp)) = scrutinee else {
             return None;
         };
@@ -85,7 +85,7 @@ impl LowerCtx<'_> {
         }
     }
 
-    pub(super) fn commit_match_bindings(
+    pub(crate) fn commit_match_bindings(
         &mut self,
         scrutinee: AmirOperand,
         pattern: &HirPattern,

@@ -147,6 +147,19 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     ty = self.module.interner.resolve(*field_ty);
                 }
                 AmirProjection::IndexConstant(index) => {
+                    while let ArType::Ref(inner) | ArType::RefMut(inner) = &ty {
+                        let inner_ty = self.module.interner.resolve(*inner);
+                        if !ty.is_borrowed_slice_abi(self.module.interner) {
+                            let next = self.new_value();
+                            let align = self.module.pointer_align();
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                            self.writer.line(format!(
+                                "{next} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                            ));
+                            address = next;
+                        }
+                        ty = inner_ty;
+                    }
                     // `p[k]` on a raw pointer: unchecked, as in C. The place
                     // holds the pointer; the element is where it points.
                     if let ArType::Ptr(element) = &ty {
@@ -214,9 +227,27 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     ty = element;
                 }
                 AmirProjection::Index { index, in_bounds } => {
+                    // Auto-dereference `ref` / `mut ref` containers (e.g.
+                    // `acc: mut ref [8]u64` or `v: ref Vec<T>`). Borrowed slices
+                    // (`ref []T` / `mut ref []T`) are already passed by value as
+                    // `{data, len}` descriptors without an extra indirection.
+                    while let ArType::Ref(inner) | ArType::RefMut(inner) = &ty {
+                        let inner_ty = self.module.interner.resolve(*inner);
+                        if !ty.is_borrowed_slice_abi(self.module.interner) {
+                            let next = self.new_value();
+                            let align = self.module.pointer_align();
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                            self.writer.line(format!(
+                                "{next} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                            ));
+                            address = next;
+                        }
+                        ty = inner_ty;
+                    }
                     // Arrays and slices trap on out-of-bounds indices, as in
                     // `IndexAccess` and the C and Cranelift place paths, unless
                     // `bounds_check_elim` already proved `in_bounds`.
+                    let is_vec = arandu_middle::types::is_vec_type(&ty, self.module.symbols);
                     let (base_ptr, element, bound) = match &ty {
                         ArType::Array(len, element) => (
                             address.clone(),
@@ -250,6 +281,21 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                                 None
                             };
                             (data, element, len)
+                        }
+                        ArType::Named(_, args) if is_vec => {
+                            // `Vec<T>` stores its data pointer at offset 0; bounds
+                            // checks are already emitted by `check_vec_index`.
+                            let element = self
+                                .module
+                                .interner
+                                .resolve(self.module.interner.type_args(*args)[0]);
+                            let data = self.new_value();
+                            let align = self.module.pointer_align();
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                            self.writer.line(format!(
+                                "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                            ));
+                            (data, element, None)
                         }
                         ArType::Primitive(Primitive::Str) => {
                             let data = self.new_value();

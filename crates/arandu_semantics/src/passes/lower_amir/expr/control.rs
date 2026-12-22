@@ -478,7 +478,8 @@ impl LowerCtx<'_> {
             self.seal_block(bb_right);
 
             self.builder.current_block = Some(bb_left);
-            self.lower_result_ok_field(left_op, dest);
+            let moved_left = self.operand_as_move(left_op);
+            self.lower_result_ok_field(moved_left, dest);
             self.emit_goto(bb_join);
         } else {
             let cond_tmp = self.new_temp(ArType::Primitive(Primitive::Bool));

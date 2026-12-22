@@ -48,20 +48,22 @@ impl LowerCtx<'_> {
         self.seal_block(bb_ok);
 
         // Err branch: err = Some(payload); ok = zero/nil so both locals are defined on all paths.
+        let moved_result = self.operand_as_move(result_op);
         self.builder.current_block = Some(bb_err);
         let err_payload_ty = match self.resolve_ty(err_b.ty) {
             ArType::Option(inner) => inner,
             _ => err_b.ty,
         };
         let err_tmp = self.new_temp_id(err_payload_ty);
-        self.lower_result_err_field(result_op, err_tmp);
+        self.lower_result_err_field(moved_result, err_tmp);
         let err_val = if matches!(self.resolve_ty(err_b.ty), ArType::Option(_)) {
             let wrapped = self.new_temp_id(err_b.ty);
+            let err_payload = self.operand_as_move(AmirOperand::Copy(err_tmp));
             self.emit_assign_temp(
                 wrapped,
                 AmirRvalue::EnumConstruct {
                     variant_tag: arandu_middle::amir::OPTION_SOME_TAG,
-                    payload: Some(AmirOperand::Copy(err_tmp)),
+                    payload: Some(err_payload),
                 },
             );
             AmirOperand::Copy(wrapped)
@@ -82,7 +84,7 @@ impl LowerCtx<'_> {
         // Ok branch: ok = payload, err = None / nil.
         self.builder.current_block = Some(bb_ok);
         let ok_tmp = self.new_temp_id(ok_b.ty);
-        self.lower_result_ok_field(result_op, ok_tmp);
+        self.lower_result_ok_field(moved_result, ok_tmp);
         let ok_consumed = self.consume_operand(AmirOperand::Copy(ok_tmp))?;
         self.write_variable_source(ok_local, ok_consumed)?;
         let nil_tmp = self.new_temp_id(err_b.ty);

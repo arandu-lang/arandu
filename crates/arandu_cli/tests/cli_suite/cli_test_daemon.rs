@@ -134,6 +134,13 @@ func gamma_pass(): void {
 }
 ";
     let proj = TestDaemonProject::new("parallel_timeout", lib, test_src);
+    // Without fork(), each parallel worker cold-compiles the package and
+    // std.testing inside the per-case timeout window.
+    let (timeout_arg, max_elapsed) = if cfg!(unix) {
+        ("1", Duration::from_secs(8))
+    } else {
+        ("5", Duration::from_secs(15))
+    };
     let started = Instant::now();
     let out = proj
         .command(&[
@@ -142,7 +149,7 @@ func gamma_pass(): void {
             "--jobs",
             "4",
             "--timeout",
-            "1",
+            timeout_arg,
             "--format",
             "json",
         ])
@@ -150,10 +157,9 @@ func gamma_pass(): void {
         .expect("run parallel tests");
     let elapsed = started.elapsed();
     assert!(!out.status.success(), "timed out case must fail suite");
-    // Parallel execution with a 1s timeout completes well within 8s even on loaded CI hosts.
     assert!(
-        elapsed < Duration::from_secs(8),
-        "expected isolated 1s timeout to finish quickly, took {elapsed:?}"
+        elapsed < max_elapsed,
+        "expected isolated {timeout_arg}s timeout to finish quickly, took {elapsed:?}"
     );
     let report: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("valid json test report");

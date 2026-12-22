@@ -318,13 +318,11 @@ fn simd_v2_hardware_ops_quadruple_backend_parity() {
             if cfg!(unix) {
                 clang.args(["-fsanitize=undefined", "-fno-sanitize-recover=all"]);
             }
-            let comp = clang
-                .arg(&c_file)
-                .arg("-lm")
-                .arg("-o")
-                .arg(&exe)
-                .output()
-                .unwrap();
+            clang.arg(&c_file);
+            if !cfg!(windows) {
+                clang.arg("-lm");
+            }
+            let comp = clang.arg("-o").arg(&exe).output().unwrap();
             assert!(
                 comp.status.success(),
                 "C compile scalar={scalar} failed:\n{}",

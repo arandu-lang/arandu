@@ -160,6 +160,11 @@ camadas é uma regressão arquitetural.
   usam o fast path `version_bump` em `.github/actions/classify-ci`, validando
   `Policy and architecture` + `check-release-contract` sem disparar a matriz
   completa de portabilidade.
+- Para mudanças de código, `.github/actions/classify-ci/classify.py` seleciona
+  apenas os shards `rust-core` e contratos afetados pelo grafo de dependências
+  (`portability`, `linker`, `diag_determinism`, `editor`, `distribution`).
+  Mudanças globais (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+  `.github/*`) e execuções agendadas/manuais preservam a matriz completa.
 - Bootstrap de integridade não pode depender de uma instalação prévia do
   Arandu: o archive externo usa SHA-256; depois da extração em staging, o
   próprio binário valida o `BLAKE3SUMS` interno antes da publicação atômica.

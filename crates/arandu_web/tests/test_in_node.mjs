@@ -115,7 +115,7 @@ if (coreRet !== 3) {
 
 console.log('\nTesting in-browser compiler WebAssembly with host I/O...');
 const program = `
-extern "env" {
+extern "C" {
     func print_str(msg: str): void
 }
 

@@ -92,11 +92,10 @@ impl LowerCtx<'_> {
                         self.builder.current_block = Some(bb_bind);
                         let local_id = self.new_local_id(inner, *symbol, *span);
                         let unwrapped = self.new_temp_id(inner);
-                        let moved_scrutinee = self.operand_as_move(scrutinee);
                         self.emit_assign_temp(
                             unwrapped,
                             crate::amir::AmirRvalue::EnumPayload {
-                                value: moved_scrutinee,
+                                value: scrutinee,
                                 variant: arandu_middle::SymbolId::DUMMY,
                                 variant_tag: arandu_middle::amir::OPTION_SOME_TAG,
                                 index: 0,
@@ -134,8 +133,7 @@ impl LowerCtx<'_> {
                 if self.scrutinee_source_place(scrutinee).is_some() {
                     self.commit_match_bindings(scrutinee, pat, symbols)?;
                 } else {
-                    let moved_scrutinee = self.operand_as_move(scrutinee);
-                    let _ = self.lower_pattern_match(moved_scrutinee, pat, symbols)?;
+                    let _ = self.lower_pattern_match(scrutinee, pat, symbols)?;
                 }
                 self.emit_goto(if_true);
                 Ok(())

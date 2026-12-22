@@ -23,6 +23,9 @@ outputs:
   host_sensitive:
     description: Host-dependent paths (runtime, CLI, LSP, packaging, filesystem, stdlib) need validation.
     value: ${{ steps.classify.outputs.host_sensitive }}
+  version_bump:
+    description: PR changes only version metadata, lockfile versions, release docs, or test toolchain bounds.
+    value: ${{ steps.classify.outputs.version_bump }}
 
 runs:
   using: composite
@@ -39,12 +42,16 @@ runs:
         distribution=false
         editor=false
         host_sensitive=false
+        version_bump=false
 
         if [[ "$EVENT_NAME" != "pull_request" ]]; then
           code=true
           distribution=true
           editor=true
           host_sensitive=true
+        elif python3 "$GITHUB_ACTION_PATH/is_version_bump.py" "$BASE_SHA" "$GITHUB_SHA"; then
+          version_bump=true
+          echo "Detected pure version/release-metadata bump; skipping heavy portability matrix."
         else
           mapfile -t files < <(
             git diff --name-only --diff-filter=ACMRD "$BASE_SHA" "$GITHUB_SHA"
@@ -79,5 +86,6 @@ runs:
           echo "distribution=$distribution"
           echo "editor=$editor"
           echo "host_sensitive=$host_sensitive"
+          echo "version_bump=$version_bump"
         } | tee -a "$GITHUB_OUTPUT" >>"$GITHUB_STEP_SUMMARY"
 

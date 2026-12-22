@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Release candidate promotion preparation.
+
 ## 0.4.0
 
 - Release candidate promotion preparation.

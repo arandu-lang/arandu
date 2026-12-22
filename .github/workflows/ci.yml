@@ -31,6 +31,7 @@ jobs:
       distribution: ${{ steps.classify.outputs.distribution }}
       editor: ${{ steps.classify.outputs.editor }}
       host_sensitive: ${{ steps.classify.outputs.host_sensitive }}
+      version_bump: ${{ steps.classify.outputs.version_bump }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +66,8 @@ jobs:
         run: cargo metadata --manifest-path arandu_fuzz/Cargo.toml --locked --format-version 1 > /dev/null
       - name: Documentation taxonomy
         run: cargo run --locked -p xtask -- check-docs-taxonomy
+      - name: Release version contract
+        run: cargo run --locked -p xtask -- check-release-contract
       - name: Diagnostic documentation bijection
         run: cargo run --locked -p xtask -- check-diag-docs
       - name: Rust formatting

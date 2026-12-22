@@ -41,6 +41,9 @@ jobs:
           - { name: fuzz_fmt, seconds: 1800, timeout: 2 }
           - { name: fuzz_runtime_abi, seconds: 900, timeout: 2 }
           - { name: fuzz_host_diff_c, seconds: 900, timeout: 120 }
+          - { name: fuzz_parser_stress, seconds: 1800, timeout: 2 }
+          - { name: fuzz_semantic_negative, seconds: 1800, timeout: 2 }
+          - { name: fuzz_ctfe_stress, seconds: 1800, timeout: 2 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

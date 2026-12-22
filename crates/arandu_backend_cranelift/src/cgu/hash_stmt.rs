@@ -40,9 +40,13 @@ impl HashContext<'_> {
                     self.hash.tag(5);
                     self.hash.usize(*index);
                 }
-                AmirProjection::Index(operand) => {
+                AmirProjection::Index {
+                    index: operand,
+                    in_bounds,
+                } => {
                     self.hash.tag(1);
                     self.operand(operand);
+                    self.hash.tag(u8::from(*in_bounds));
                 }
                 AmirProjection::IndexConstant(index) => {
                     self.hash.tag(6);
@@ -190,6 +194,11 @@ impl HashContext<'_> {
             AmirStmt::ArenaRewind(operand) => {
                 self.hash.tag(8);
                 self.operand(operand);
+            }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                self.hash.tag(9);
+                self.operand(dest);
+                self.operand(value);
             }
             AmirStmt::Nop => self.hash.tag(7),
         }

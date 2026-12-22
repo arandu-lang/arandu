@@ -51,6 +51,8 @@ extern "C" {
     func ar_rt_alloc_aligned(size: usize, align: usize): ptr[u8]
     /// Matching deallocator for `ar_rt_alloc_aligned`.
     func ar_rt_free_aligned(p: ptr[u8], size: usize, align: usize): void
+    /// Resizing allocator for buffers allocated by `ar_rt_alloc_aligned`.
+    func ar_rt_realloc_aligned(p: ptr[u8], oldSize: usize, newSize: usize, align: usize): ptr[u8]
 }
 
 func vecAllocAlign<T>(): usize {
@@ -103,16 +105,20 @@ func Vec.newImpl<T>(): Vec<T> {
 
 /// Creates a new `Vec<Element>` filled with `count` copies of `value`.
 public func Vec.filled<Element: marker.Copy>(value: Element, count: usize): Vec<Element> {
-    if count == 0 {
+    if count == (0 as usize) {
         return Vec.new<Element>()
     }
     let mut v = Vec.withCapacity<Element>(count)
+    if mem.sizeOf<Element>() == (0 as usize) {
+        v.len = count
+        return v
+    }
     let data = v.data
-    let mut i: usize = 0
+    let mut i: usize = 0 as usize
     unsafe {
         while i < count {
             mem.ptrWrite<Element>(mem.ptrOffset<Element>(data, i as isize), value)
-            i += 1
+            i = i + (1 as usize)
         }
     }
     v.len = count
@@ -122,17 +128,16 @@ public func Vec.filled<Element: marker.Copy>(value: Element, count: usize): Vec<
 /// Appends all elements from `items` to the end of this vector.
 public func Vec.extend<Element: marker.Copy>(self: mut ref Vec<Element>, items: []Element): void {
     let n = items.len
-    if n == 0 {
+    if n == (0 as usize) {
         return
     }
     self.reserve(n)
     let base = self.len
-    let data = self.data
-    let mut i: usize = 0
-    unsafe {
-        while i < n {
-            mem.ptrWrite<Element>(mem.ptrOffset<Element>(data, (base + i) as isize), items[i])
-            i += 1
+    if mem.sizeOf<Element>() > (0 as usize) {
+        unsafe {
+            let dst = mem.ptrOffset<Element>(self.data, base as isize)
+            let src = intrinsics.sliceData<Element>(items)
+            mem.copyNonOverlapping<Element>(dst, src, n)
         }
     }
     self.len = base + n
@@ -140,8 +145,18 @@ public func Vec.extend<Element: marker.Copy>(self: mut ref Vec<Element>, items: 
 
 /// Creates a new `Vec<Element>` populated with copies of the elements in `items`.
 public func Vec.from<Element: marker.Copy>(items: []Element): Vec<Element> {
-    let mut v = Vec.withCapacity<Element>(items.len)
-    v.extend(items)
+    let n = items.len
+    if n == (0 as usize) {
+        return Vec.new<Element>()
+    }
+    let mut v = Vec.withCapacity<Element>(n)
+    if mem.sizeOf<Element>() > (0 as usize) {
+        unsafe {
+            let src = intrinsics.sliceData<Element>(items)
+            mem.copyNonOverlapping<Element>(v.data, src, n)
+        }
+    }
+    v.len = n
     return v
 }
 
@@ -179,10 +194,18 @@ public func Vec.withCapacity<T>(cap: usize): Vec<T> {
     return Vec.withCapacityImpl<T>(cap)
 }
 
+@Cold
+func vecAbort(): void {
+    unsafe {
+        intrinsics.abort()
+    }
+}
+
 /// Attempts to ensure absolute capacity ≥ `minCap`.
 ///
 /// Returns `nil` on success. Capacity overflow yields `InvalidLayout` and
 /// allocation failure yields `OutOfMemory`; both leave `v` unmodified.
+@Cold
 func Vec.tryEnsureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): Result<void, alloc.AllocError> {
     if v.capacity >= minCap {
         return nil
@@ -212,16 +235,18 @@ func Vec.tryEnsureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): Result<void
     let align = vecAllocAlign<T>()
     unsafe {
         let nullp: ptr[u8] = nil
+        if v.capacity > 0 && elem > 0 {
+            let p = ar_rt_realloc_aligned(v.data as ptr[u8], oldBytes, newBytes, align)
+            if p == nullp {
+                return Result.Err(alloc.AllocError.OutOfMemory)
+            }
+            v.data = p as ptr[T]
+            v.capacity = newCap
+            return nil
+        }
         let p = ar_rt_alloc_aligned(allocSize, align)
         if p == nullp {
             return Result.Err(alloc.AllocError.OutOfMemory)
-        }
-        let mut index: usize = 0
-        while index < v.len {
-            let oldElem = mem.ptrOffset<T>(v.data, index as isize)
-            let newElem = mem.ptrOffset<T>(p as ptr[T], index as isize)
-            mem.ptrWrite<T>(newElem, mem.ptrRead<T>(oldElem))
-            index = index + 1
         }
         if v.capacity > 0 {
             let oldAllocSize = if oldBytes == 0 { 1 } else { oldBytes }
@@ -234,11 +259,10 @@ func Vec.tryEnsureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): Result<void
 }
 
 /// Ensure absolute capacity ≥ `minCap`. Aborts if reallocation fails.
+@Cold
 func Vec.ensureCapacityImpl<T>(v: mut ref Vec<T>, minCap: usize): void {
     if !Vec.tryEnsureCapacityImpl<T>(v, minCap).isOk() {
-        unsafe {
-            intrinsics.abort()
-        }
+        vecAbort()
     }
 }
 
@@ -253,10 +277,17 @@ func Vec.tryReserveImpl<T>(v: mut ref Vec<T>, additional: usize): Result<void, a
 
 func Vec.reserveImpl<T>(v: mut ref Vec<T>, additional: usize): void {
     if !Vec.tryReserveImpl<T>(v, additional).isOk() {
-        unsafe {
-            intrinsics.abort()
-        }
+        vecAbort()
     }
+}
+
+@Cold
+func Vec.growOneImpl<T>(v: mut ref Vec<T>): void {
+    let maxCap: usize = mem.maxAllocBytes()
+    if v.len >= maxCap {
+        vecAbort()
+    }
+    Vec.ensureCapacityImpl<T>(v, v.len + 1)
 }
 
 func Vec.tryPushImpl<T>(v: mut ref Vec<T>, value: T): Result<void, alloc.AllocError> {
@@ -277,25 +308,6 @@ func Vec.tryPushImpl<T>(v: mut ref Vec<T>, value: T): Result<void, alloc.AllocEr
     }
     v.len = v.len + 1
     return nil
-}
-
-func Vec.pushImpl<T>(v: mut ref Vec<T>, value: T): void {
-    if !Vec.tryPushImpl<T>(v, value).isOk() {
-        unsafe {
-            intrinsics.abort()
-        }
-    }
-}
-
-func Vec.popImpl<T>(v: mut ref Vec<T>): Option<T> {
-    if v.len == 0 {
-        return Option.None
-    }
-    v.len = v.len - 1
-    unsafe {
-        let elemPtr = mem.ptrOffset<T>(v.data, v.len as isize)
-        return Option.Some(mem.ptrRead<T>(elemPtr))
-    }
 }
 
 func Vec.getImpl<T>(v: ref Vec<T>, index: usize): Option<ref T> {
@@ -357,29 +369,29 @@ func Vec.asSliceImpl<T>(v: ref Vec<T>): []T {
 }
 
 func Vec.clearImpl<T>(v: mut ref Vec<T>): void {
-    let mut i: usize = 0
-    while i < v.len {
-        unsafe {
-            let elemPtr = mem.ptrOffset<T>(v.data, i as isize)
-            mem.dropInPlace<T>(elemPtr)
+    if mem.needsDrop<T>() {
+        let mut i: usize = 0
+        while i < v.len {
+            unsafe {
+                let elemPtr = mem.ptrOffset<T>(v.data, i as isize)
+                mem.dropInPlace<T>(elemPtr)
+            }
+            i = i + 1
         }
-        i = i + 1
     }
     v.len = 0
 }
 
-/// Deallocates the heap buffer and resets the vector to empty.
-func Vec.destroyImpl<T>(v: mut ref Vec<T>): void {
-    Vec.clearImpl<T>(v)
-    if v.capacity > 0 {
-        let size = v.capacity * mem.sizeOf<T>()
-        unsafe {
-            let allocSize = if size == 0 { 1 } else { size }
-            ar_rt_free_aligned(v.data as ptr[u8], allocSize, vecAllocAlign<T>())
-        }
-        v.data = nil
-        v.capacity = 0
+/// Deallocates the backing heap buffer and resets capacity to zero.
+@Cold
+func Vec.freeBufImpl<T>(v: mut ref Vec<T>): void {
+    let size = v.capacity * mem.sizeOf<T>()
+    unsafe {
+        let allocSize = if size == 0 { 1 } else { size }
+        ar_rt_free_aligned(v.data as ptr[u8], allocSize, vecAllocAlign<T>())
     }
+    v.data = nil
+    v.capacity = 0
 }
 
 // ── Method-style surface ───────────────────────────────────────────────────
@@ -388,14 +400,29 @@ func Vec.destroyImpl<T>(v: mut ref Vec<T>): void {
 ///
 /// Allocation failure aborts. Use `tryPush` when the caller must handle failure.
 public func Vec.push<T>(self: mut ref Vec<T>, value: T): void {
-    Vec.pushImpl(self, value)
+    let curLen = self.len
+    if curLen == self.capacity {
+        Vec.growOneImpl<T>(self)
+    }
+    unsafe {
+        let dest = mem.ptrOffset<T>(self.data, curLen as isize)
+        mem.ptrWrite<T>(dest, value)
+    }
+    self.len = curLen + 1
 }
 
 /// Removes and returns the last element, or `None` if empty.
 ///
 /// Capacity remains allocated for reuse; this operation is O(1).
 public func Vec.pop<T>(self: mut ref Vec<T>): Option<T> {
-    return Vec.popImpl(self)
+    if self.len == 0 {
+        return Option.None
+    }
+    self.len = self.len - 1
+    unsafe {
+        let elemPtr = mem.ptrOffset<T>(self.data, self.len as isize)
+        return Option.Some(mem.ptrRead<T>(elemPtr))
+    }
 }
 
 /// Borrows the indexed element as `Some`, or returns `None` out of bounds.
@@ -534,70 +561,65 @@ public func Vec.clear<T>(self: mut ref Vec<T>): void {
 
 /// Calls `f` on each element in order.
 public func Vec.forEach<T>(self: ref Vec<T>, f: (ref T) -> void): void {
-    let mut i: usize = 0
-    let len = self.len()
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            f(item)
-        }
-        i += 1
+        f(ref view[i])
+        i = i + (1 as usize)
     }
 }
 
 /// Accumulates values by calling `f` on each element and the running accumulator.
 public func Vec.fold<T, R>(self: ref Vec<T>, initial: R, f: (R, ref T) -> R): R {
     let mut acc = initial
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            acc = f(acc, item)
-        }
-        i += 1
+        acc = f(acc, ref view[i])
+        i = i + (1 as usize)
     }
     return acc
 }
 
 /// Returns `true` if any element satisfies `f`.
 public func Vec.anyMatch<T>(self: ref Vec<T>, f: (ref T) -> bool): bool {
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if f(item) {
-                return true
-            }
+        if f(ref view[i]) {
+            return true
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return false
 }
 
 /// Returns `true` if all elements satisfy `f`.
 public func Vec.allMatch<T>(self: ref Vec<T>, f: (ref T) -> bool): bool {
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if !f(item) {
-                return false
-            }
+        if !f(ref view[i]) {
+            return false
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return true
 }
 
 /// Transforms elements by applying `f` to each element, collecting the results in a new `Vec<R>`.
 public func Vec.map<T, R>(self: ref Vec<T>, f: (ref T) -> R): Vec<R> {
-    let len = self.len()
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
     let mut out = Vec.withCapacity<R>(len)
-    let mut i: usize = 0
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            out.push(f(item))
-        }
-        i += 1
+        out.push(f(ref view[i]))
+        i = i + (1 as usize)
     }
     return out
 }
@@ -605,30 +627,54 @@ public func Vec.map<T, R>(self: ref Vec<T>, f: (ref T) -> R): Vec<R> {
 /// Returns a new `Vec<T>` containing copies of all elements that satisfy `f`.
 public func Vec.filter<T>(self: ref Vec<T>, f: (ref T) -> bool): Vec<T> where T: marker.Copy {
     let mut out = Vec.new<T>()
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if f(item) {
-                out.push(*item)
-            }
+        let item = ref view[i]
+        if f(item) {
+            out.push(*item)
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return out
 }
 
+/// Retains only the elements specified by the predicate `f` in-place.
+public func Vec.retain<T>(self: mut ref Vec<T>, f: (ref T) -> bool): void {
+    let total = self.len
+    let mut writeIdx: usize = 0 as usize
+    let mut readIdx: usize = 0 as usize
+    unsafe {
+        while readIdx < total {
+            let pRead = mem.ptrOffset<T>(self.data, readIdx as isize)
+            let keep = f(ref *pRead)
+            if keep {
+                if writeIdx != readIdx {
+                    let pWrite = mem.ptrOffset<T>(self.data, writeIdx as isize)
+                    mem.ptrWrite<T>(pWrite, mem.ptrRead<T>(pRead))
+                }
+                writeIdx = writeIdx + (1 as usize)
+            } else {
+                mem.dropInPlace<T>(pRead)
+            }
+            readIdx = readIdx + (1 as usize)
+        }
+    }
+    self.len = writeIdx
+}
+
 /// Returns the first element matching `f`, or `None` if none matches.
 public func Vec.find<T>(self: ref Vec<T>, f: (ref T) -> bool): Option<ref T> {
-    let len = self.len()
-    let mut i: usize = 0
+    let view = Vec.asSliceImpl<T>(self)
+    let len = view.len
+    let mut i: usize = 0 as usize
     while i < len {
-        if let Some(item) = self.get(i) {
-            if f(item) {
-                return Option.Some(item)
-            }
+        let item = ref view[i]
+        if f(item) {
+            return Option.Some(item)
         }
-        i += 1
+        i = i + (1 as usize)
     }
     return Option.None
 }
@@ -639,5 +685,10 @@ public func Vec.find<T>(self: ref Vec<T>, f: (ref T) -> bool): Option<ref T> {
 /// this `Vec` value automatically at scope exit.
 @Destructor
 func Vec.destroy<T>(self: own Vec<T>): void {
-    Vec.destroyImpl(self)
+    if mem.needsDrop<T>() && self.len > 0 {
+        Vec.clearImpl<T>(self)
+    }
+    if self.capacity > 0 {
+        Vec.freeBufImpl<T>(self)
+    }
 }

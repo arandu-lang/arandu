@@ -245,3 +245,74 @@ fn leaf_function_is_inlined_at_o1() {
         "test_const() calling isHorizontalWhitespace(32) must fold to true"
     );
 }
+
+#[test]
+fn indexing_local_fixed_array_in_loop_emits_no_w010_and_loads_in_place() {
+    use arandu_middle::amir::AmirProjection;
+    let mut db = DatabaseImpl::new();
+    let src = r#"
+func sum_lut(): u32 {
+    let lut: [64]u32 = [1 as u32; 64]
+    let mut total: u32 = 0 as u32
+    let mut i: usize = 0 as usize
+    while i < (64 as usize) {
+        total = total + lut[i]
+        i = i + (1 as usize)
+    }
+    return total
+}
+"#;
+    let file = db.new_file("lut.aru".into(), src.into());
+    let artifacts = lower_amir(&db, file);
+    assert!(
+        artifacts.type_check.diagnostics.is_empty(),
+        "unexpected typecheck diagnostics: {:?}",
+        artifacts.type_check.diagnostics
+    );
+    let symbols = &artifacts.type_check.symbols;
+    let interner = &artifacts.type_check.type_info.type_interner;
+    let sum_lut = artifacts
+        .amir
+        .funcs
+        .iter()
+        .find(|f| symbols.get(f.symbol).name == "sum_lut")
+        .expect("sum_lut not found");
+    let w010 = arandu_mir::copy_elision::check_large_implicit_copies(
+        sum_lut,
+        symbols.as_ref(),
+        interner,
+        artifacts.type_check.type_info.as_ref(),
+        arandu_middle::layout::DataLayout::host(),
+        arandu_mir::copy_elision::DEFAULT_LARGE_COPY_THRESHOLD_BYTES,
+    );
+    assert!(
+        w010.is_empty(),
+        "indexing local [64]u32 must not emit W010 implicit array copy warnings, got: {w010:?}"
+    );
+    let has_in_place_index_load = sum_lut.stmts.payloads.iter().any(|s| {
+        matches!(
+            s,
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Load(place),
+                ..
+            } if place.projections.iter().any(|p| matches!(p, AmirProjection::Index { .. }))
+        )
+    });
+    assert!(
+        has_in_place_index_load,
+        "local [64]u32 indexing must lower to in-place Load(place[Index]) instead of full-array Load + IndexAccess"
+    );
+    let has_ssa_index_access = sum_lut.stmts.payloads.iter().any(|s| {
+        matches!(
+            s,
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess { .. },
+                ..
+            }
+        )
+    });
+    assert!(
+        !has_ssa_index_access,
+        "local [64]u32 indexing must not emit full-array IndexAccess copy"
+    );
+}

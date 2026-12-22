@@ -46,6 +46,12 @@ extern "arandu-intrinsic" {
     /// ```
     func alignOf<T>() : usize
 
+    /// Returns `true` if values of type `T` require destructor execution on drop.
+    ///
+    /// Folded to a compile-time constant during AMIR lowering so trivial types
+    /// incur zero runtime overhead in container cleanup loops.
+    func needsDrop<T>() : bool
+
     /// Computes a pointer offset by `offset` elements of type `T` from `base`.
     ///
     /// # Safety
@@ -67,6 +73,18 @@ extern "arandu-intrinsic" {
     /// # Safety
     /// `p` must be a valid, properly aligned pointer with write permissions.
     func ptrWrite<T>(p: ptr[T], val: T) : void
+
+    /// Copies `count` elements of type `T` from `src` to non-overlapping `dst`.
+    ///
+    /// # Safety
+    /// `src` and `dst` must be valid for `count` elements of `T` and must not overlap.
+    func copyNonOverlapping<T>(dst: ptr[T], src: ptr[T], count: usize) : void
+
+    /// Sets `count * sizeOf<T>()` bytes starting at `dst` to `val`.
+    ///
+    /// # Safety
+    /// `dst` must be valid for writes of `count * sizeOf<T>()` bytes.
+    func writeBytes<T>(dst: ptr[T], val: u8, count: usize) : void
 
     /// Directly writes `val` into the exclusive reference `dest`.
     func refWrite<T>(dest: mut ref T, val: T) : void

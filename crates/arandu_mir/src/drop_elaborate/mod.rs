@@ -209,4 +209,62 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(destroyed_fields, [2, 0]);
     }
+
+    #[test]
+    fn union_fields_with_destructors_are_never_auto_dropped() {
+        let mut type_info = TypeInfo::new();
+        let owned = SymbolId::new(0, 42);
+        let owned_ty =
+            type_info
+                .type_interner
+                .intern(ArType::named(owned, &[], &type_info.type_interner));
+        type_info
+            .destructor_instances
+            .insert(owned_ty, SymbolId::new(0, 99));
+
+        let union_sym = SymbolId::new(0, 50);
+        let union_ty =
+            type_info
+                .type_interner
+                .intern(ArType::named(union_sym, &[], &type_info.type_interner));
+        type_info.struct_unions.insert(union_sym);
+        let u8_ty = type_info
+            .type_interner
+            .intern(ArType::Primitive(Primitive::U8));
+        type_info.struct_fields.insert(
+            union_sym,
+            std::sync::Arc::new(arandu_middle::layout::StructFields::from_entries([
+                arandu_middle::layout::StructFieldInfo {
+                    name: "uninit".into(),
+                    symbol: Some(SymbolId::new(0, 51)),
+                    index: 0,
+                    ty: u8_ty,
+                },
+                arandu_middle::layout::StructFieldInfo {
+                    name: "value".into(),
+                    symbol: Some(SymbolId::new(0, 52)),
+                    index: 1,
+                    ty: owned_ty,
+                },
+            ])),
+        );
+
+        assert!(!type_needs_drop(union_ty, &type_info));
+
+        let place = AmirPlace {
+            local: LocalId::from_usize(0),
+            projections: SmallVec::new(),
+        };
+        let mut rebuilt = AmirStmtTable::new();
+        emit_recursive_drops(
+            &place,
+            union_ty,
+            &type_info,
+            &MoveState::default(),
+            false,
+            false,
+            &mut rebuilt,
+        );
+        assert!(rebuilt.payloads.is_empty());
+    }
 }

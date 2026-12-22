@@ -9,21 +9,30 @@ use crate::test_runner::types::{
 };
 
 pub fn report_run_header_human(total: usize) {
-    let mut stderr = io::stderr().lock();
-    let _ = write_run_header_human(&mut stderr, total);
-    let _ = stderr.flush();
+    let mut buf = Vec::with_capacity(64);
+    let _ = write_run_header_human(&mut buf, total);
+    crate::output::write(
+        crate::output::Stream::Stderr,
+        &String::from_utf8_lossy(&buf),
+    );
 }
 
 pub fn report_case_human(event: &TestEventV1, completed: usize, total: usize) {
-    let mut stderr = io::stderr().lock();
-    let _ = write_case_human(&mut stderr, event, completed, total);
-    let _ = stderr.flush();
+    let mut buf = Vec::with_capacity(128);
+    let _ = write_case_human(&mut buf, event, completed, total);
+    crate::output::write(
+        crate::output::Stream::Stderr,
+        &String::from_utf8_lossy(&buf),
+    );
 }
 
 pub fn report_summary_human(events: &[TestEventV1], summary: JsonSummary) {
-    let mut stderr = io::stderr().lock();
-    let _ = write_summary_human(&mut stderr, events, summary);
-    let _ = stderr.flush();
+    let mut buf = Vec::with_capacity(256);
+    let _ = write_summary_human(&mut buf, events, summary);
+    crate::output::write(
+        crate::output::Stream::Stderr,
+        &String::from_utf8_lossy(&buf),
+    );
 }
 
 fn write_run_header_human(out: &mut impl Write, total: usize) -> io::Result<()> {

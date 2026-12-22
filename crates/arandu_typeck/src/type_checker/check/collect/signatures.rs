@@ -222,6 +222,59 @@ pub(crate) fn collect_signature_types(checker: &mut TypeChecker<'_>, program: &P
                     if func_decl.attrs.iter().any(|attr| attr.name == "Cold") {
                         checker.type_info.cold_functions.insert(symbol_id);
                     }
+                    let mut target_features: Vec<String> = Vec::new();
+                    let mut target_arch: Option<arandu_base::target_features::TargetFeatureArch> =
+                        None;
+                    let mut target_features_valid = true;
+                    for attr in func_decl
+                        .attrs
+                        .iter()
+                        .filter(|attr| attr.name == "TargetFeature")
+                    {
+                        for &arg in &attr.args {
+                            let Some(raw) = (match checker.pool.expr(arg) {
+                                arandu_parser::ExprKind::InterpolatedString { parts } => {
+                                    let part_ids = checker.pool.string_part_list(*parts);
+                                    if part_ids.len() == 1 {
+                                        match checker.pool.string_part(part_ids[0]) {
+                                            arandu_parser::StringPart::Text { text, .. } => {
+                                                Some(text.as_str())
+                                            }
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            }) else {
+                                target_features_valid = false;
+                                continue;
+                            };
+                            let Some(spec) =
+                                arandu_base::target_features::lookup_target_feature(raw)
+                            else {
+                                target_features_valid = false;
+                                continue;
+                            };
+                            if let Some(prev) = target_arch
+                                && prev != spec.arch
+                            {
+                                target_features_valid = false;
+                                continue;
+                            }
+                            target_arch = Some(spec.arch);
+                            target_features.push(spec.canonical.to_owned());
+                        }
+                    }
+                    if target_features_valid && !target_features.is_empty() {
+                        target_features.sort();
+                        target_features.dedup();
+                        checker
+                            .type_info
+                            .target_feature_functions
+                            .insert(symbol_id, target_features);
+                    }
 
 
                     // Drop Elaboration: Check for @Destructor attribute

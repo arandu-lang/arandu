@@ -4,11 +4,21 @@ use arandu_middle::{Diagnostic, SymbolId};
 
 use super::super::{FuncEmitter, ice, local_name};
 
+pub(in crate::codegen) type StructFieldOwner = (ArType, u64);
+
 impl<'a, 'm> FuncEmitter<'a, 'm> {
     pub(in crate::codegen) fn place(
         &mut self,
         place: &AmirPlace,
     ) -> Result<(String, ArType), Diagnostic> {
+        let (address, ty, _) = self.place_with_owner(place)?;
+        Ok((address, ty))
+    }
+
+    pub(in crate::codegen) fn place_with_owner(
+        &mut self,
+        place: &AmirPlace,
+    ) -> Result<(String, ArType, Option<StructFieldOwner>), Diagnostic> {
         let local = &self.func.locals[place.local.as_usize()];
         if !local.is_memory {
             // `prune_dummy_loads_stores` guarantees that non-memory locals have
@@ -23,7 +33,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         }
         let mut address = local_name(local.id);
         let mut ty = self.module.interner.resolve(local.ty);
+        let mut last_struct_field: Option<(ArType, u64)> = None;
         for projection in &place.projections {
+            last_struct_field = None;
             match projection {
                 AmirProjection::Deref => {
                     let pointee = match &ty {
@@ -37,8 +49,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                         }
                     };
                     let loaded = self.new_value();
+                    let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
                     self.writer.line(format!(
-                        "{loaded} = load ptr, ptr {address}, align {}",
+                        "{loaded} = load ptr, ptr {address}, align {}{ptr_suffix}",
                         self.module.pointer_align()
                     ));
                     address = loaded;
@@ -46,6 +59,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 }
                 AmirProjection::Field(symbol) => {
                     let (offset, field_ty) = self.field_projection(&ty, *symbol)?;
+                    last_struct_field = Some((ty.clone(), offset));
                     if offset != 0 {
                         let next = self.new_value();
                         self.writer.line(format!(
@@ -139,8 +153,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                         let element = self.module.interner.resolve(*element);
                         let data = self.new_value();
                         let align = self.module.pointer_align();
-                        self.writer
-                            .line(format!("{data} = load ptr, ptr {address}, align {align}"));
+                        let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                        self.writer.line(format!(
+                            "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                        ));
                         let stride = self
                             .module
                             .layout
@@ -197,47 +213,61 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     }
                     ty = element;
                 }
-                AmirProjection::Index(index) => {
+                AmirProjection::Index { index, in_bounds } => {
                     // Arrays and slices trap on out-of-bounds indices, as in
-                    // `IndexAccess` and the C and Cranelift place paths.
+                    // `IndexAccess` and the C and Cranelift place paths, unless
+                    // `bounds_check_elim` already proved `in_bounds`.
                     let (base_ptr, element, bound) = match &ty {
                         ArType::Array(len, element) => (
                             address.clone(),
                             self.module.interner.resolve(*element),
-                            Some(len.to_string()),
+                            (!in_bounds).then(|| len.to_string()),
                         ),
                         ArType::Slice(element) | ArType::MutSlice(element) => {
                             // `address` points at a fat `{data,len}` descriptor.
                             let element = self.module.interner.resolve(*element);
                             let data = self.new_value();
                             let align = self.module.pointer_align();
-                            self.writer
-                                .line(format!("{data} = load ptr, ptr {address}, align {align}"));
-                            let len_address = self.new_value();
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
                             self.writer.line(format!(
-                                "{len_address} = getelementptr inbounds i8, ptr {address}, i64 {}",
-                                self.module.layout.fat_ptr_len_offset()
+                                "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
                             ));
-                            let usize_ll = self.module.llvm_ty(&self.module.usize_ty())?;
-                            let len = self.new_value();
-                            self.writer.line(format!(
-                                "{len} = load {usize_ll}, ptr {len_address}, align {align}"
-                            ));
-                            (data, element, Some(len))
+                            let len = if !in_bounds {
+                                let len_address = self.new_value();
+                                self.writer.line(format!(
+                                    "{len_address} = getelementptr inbounds i8, ptr {address}, i64 {}",
+                                    self.module.layout.fat_ptr_len_offset()
+                                ));
+                                let usize_ty = self.module.usize_ty();
+                                let usize_ll = self.module.llvm_ty(&usize_ty)?;
+                                let usize_suffix = self.mem_metadata_suffix(&usize_ty);
+                                let len = self.new_value();
+                                self.writer.line(format!(
+                                    "{len} = load {usize_ll}, ptr {len_address}, align {align}{usize_suffix}"
+                                ));
+                                Some(len)
+                            } else {
+                                None
+                            };
+                            (data, element, len)
                         }
                         ArType::Primitive(Primitive::Str) => {
                             let data = self.new_value();
                             let align = self.module.pointer_align();
-                            self.writer
-                                .line(format!("{data} = load ptr, ptr {address}, align {align}"));
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                            self.writer.line(format!(
+                                "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                            ));
                             (data, ArType::Primitive(Primitive::U8), None)
                         }
                         // `p[i]` on a raw pointer: unchecked, as in C.
                         ArType::Ptr(element) => {
                             let data = self.new_value();
                             let align = self.module.pointer_align();
-                            self.writer
-                                .line(format!("{data} = load ptr, ptr {address}, align {align}"));
+                            let ptr_suffix = self.mem_metadata_suffix(&self.module.void_ptr_ty());
+                            self.writer.line(format!(
+                                "{data} = load ptr, ptr {address}, align {align}{ptr_suffix}"
+                            ));
                             (data, self.module.interner.resolve(*element), None)
                         }
                         other => {
@@ -276,7 +306,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 AmirProjection::Variant(_) => {}
             }
         }
-        Ok((address, ty))
+        Ok((address, ty, last_struct_field))
     }
 
     pub(super) fn field_projection(

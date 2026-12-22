@@ -1689,3 +1689,35 @@ public func score(opt: Option<Node>): int {
         "expected lowered score() function in AMIR"
     );
 }
+
+#[test]
+fn cyclic_const_in_amir_lowering_returns_t044_without_overflow() {
+    let source = "const A: int = B\nconst B: int = A\nfunc main(): int { return A }\n";
+    let program = arandu_parser::parse(source).expect("parse");
+    let res = arandu_resolve::resolve_for_test(0, &program);
+    let mut tc = arandu_semantics::type_check(
+        res,
+        &program,
+        arandu_semantics::TargetInfo { pointer_width: 64 },
+    );
+    assert!(
+        tc.diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T044ComptimeEvaluationFailed),
+        "type_check should report T044 for cyclic consts: {:?}",
+        tc.diagnostics
+    );
+    // Clear type_check diagnostics to also verify AMIR lowering's defense-in-depth guard.
+    tc.diagnostics.clear();
+    let hir = arandu_semantics::lower_to_hir(&mut tc, &program).expect("hir");
+    let result = arandu_semantics::lower_to_amir(&tc, &hir, 8);
+    match result {
+        Err(diags) => assert!(
+            diags
+                .iter()
+                .any(|d| d.code == DiagCode::T044ComptimeEvaluationFailed),
+            "expected T044 error when lowering cyclic const to AMIR, got: {diags:?}"
+        ),
+        Ok(_) => panic!("expected T044 error when lowering cyclic const to AMIR"),
+    }
+}

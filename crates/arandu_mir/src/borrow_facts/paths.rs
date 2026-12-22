@@ -303,7 +303,9 @@ fn rvalue_holder_paths(rhs: &AmirRvalue, loan: &Loan) -> BTreeSet<HolderPath> {
         AmirRvalue::SliceSubslice { slice, .. } | AmirRvalue::SliceData(slice) => {
             operand_holder_paths(*slice, loan)
         }
-        AmirRvalue::StrBytes { source } => operand_holder_paths(*source, loan),
+        AmirRvalue::StrBytes { source } | AmirRvalue::StrSubslice { source, .. } => {
+            operand_holder_paths(*source, loan)
+        }
         AmirRvalue::Unary {
             op: crate::ops::UnaryOp::Deref,
             operand,
@@ -373,6 +375,10 @@ fn rvalue_holder_paths(rhs: &AmirRvalue, loan: &Loan) -> BTreeSet<HolderPath> {
         | AmirRvalue::VectorInsertLane { .. }
         | AmirRvalue::VectorBitmask { .. }
         | AmirRvalue::VectorLoadUnaligned { .. }
+        | AmirRvalue::VectorUnary { .. }
+        | AmirRvalue::VectorShift { .. }
+        | AmirRvalue::VectorFma { .. }
+        | AmirRvalue::VectorReduce { .. }
         | AmirRvalue::RelativeBorrow { .. }
         | AmirRvalue::Binary { .. }
         | AmirRvalue::Unary { .. }
@@ -511,7 +517,7 @@ pub(crate) fn place_path(place: &crate::amir::AmirPlace) -> HolderPath {
                 crate::amir::AmirProjection::TupleField(index) => {
                     HolderProjection::Slot(u32::try_from(*index).unwrap_or(u32::MAX))
                 }
-                crate::amir::AmirProjection::Index(_) => HolderProjection::Element,
+                crate::amir::AmirProjection::Index { .. } => HolderProjection::Element,
                 crate::amir::AmirProjection::IndexConstant(_) => HolderProjection::Element,
                 crate::amir::AmirProjection::Deref => HolderProjection::Deref,
             })

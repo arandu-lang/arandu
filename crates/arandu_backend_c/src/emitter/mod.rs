@@ -25,6 +25,7 @@ mod rotations;
 pub mod runtime;
 mod simd;
 pub mod stmt;
+mod structurer;
 mod temp_slots;
 
 pub(super) fn sanitize_c_ident(name: &str) -> String {
@@ -131,6 +132,8 @@ pub struct CEmitter<'a> {
     pub(super) defined_functions: rustc_hash::FxHashSet<arandu_middle::SymbolId>,
     /// Optional rich type context for properties beyond struct layout (e.g. variadics, cold).
     pub(super) type_context: Option<&'a dyn arandu_middle::type_context::CodegenTypeContext>,
+    pub(super) c_style: crate::CStyle,
+    pub(super) local_names: Vec<String>,
 }
 
 impl<'a> CEmitter<'a> {
@@ -166,7 +169,16 @@ impl<'a> CEmitter<'a> {
             error: None,
             defined_functions: internal_functions(program, symbols),
             type_context: None,
+            c_style: crate::CStyle::Flat,
+            local_names: Vec::new(),
         }
+    }
+
+    /// Selects [`crate::CStyle::Flat`] or [`crate::CStyle::Pretty`] output formatting.
+    #[must_use]
+    pub fn with_style(mut self, style: crate::CStyle) -> Self {
+        self.c_style = style;
+        self
     }
 
     /// Attaches a full [`CodegenTypeContext`](arandu_middle::type_context::CodegenTypeContext) so C emission can inspect contract flags
@@ -473,6 +485,8 @@ impl<'a> CEmitter<'a> {
                     | "ar_rt_copy_value"
                     | "ar_rt_alloc_aligned"
                     | "ar_rt_free_aligned"
+                    | "ar_rt_realloc_aligned"
+                    | "ar_rt_cpu_has_feature"
                     | "io__eprint"
                     | "eprint"
             ) || name.ends_with("__ar_rt_copy_value")
@@ -483,6 +497,8 @@ impl<'a> CEmitter<'a> {
                 || name.ends_with("__ar_rt_native_thread_drop")
                 || name.ends_with("__ar_rt_alloc_aligned")
                 || name.ends_with("__ar_rt_free_aligned")
+                || name.ends_with("__ar_rt_realloc_aligned")
+                || name.ends_with("__ar_rt_cpu_has_feature")
                 || name.ends_with("__ar_rt_parallel_fold_run")
                 || name.ends_with("__ar_rt_condvar_wait")
                 || name.ends_with("__ar_rt_condvar_wait_timeout")

@@ -155,6 +155,10 @@ pub const STDLIB_MODULES: &[(&str, &str)] = &[
         include_str!("../../../../stdlib/core/slice.aru"),
     ),
     (
+        "stdlib/core/cpu.aru",
+        include_str!("../../../../stdlib/core/cpu.aru"),
+    ),
+    (
         "stdlib/core/simd.aru",
         include_str!("../../../../stdlib/core/simd.aru"),
     ),

@@ -86,10 +86,16 @@ pub fn cmd_project_run(
     };
 
     if backend == RunBackend::Llvm {
+        let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+            flags.cpu.as_deref(),
+            flags.target_feature.as_deref(),
+        )
+        .map_err(CliFailure::usage)?;
         return execute_llvm_main(
             amir,
             type_check,
             ctx.entry_path,
+            &cpu_config,
             program_args,
             "run project",
         );
@@ -188,9 +194,13 @@ pub(super) fn execute_llvm_main(
     amir: &arandu_semantics::amir::AmirProgram,
     type_check: &arandu_semantics::TypeCheckResult,
     context_path: PathBuf,
+    cpu_config: &arandu_codegen::TargetCpuConfig,
     program_args: &[String],
     action: &'static str,
 ) -> CliResult {
+    let clang_cpu_args = cpu_config
+        .clang_args_for_host(std::env::consts::ARCH)
+        .map_err(CliFailure::usage)?;
     let has_main = amir
         .funcs
         .iter()
@@ -203,10 +213,17 @@ pub(super) fn execute_llvm_main(
         ));
     }
 
-    let ir = arandu_backend_llvm::emit_llvm_ir(
+    let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+        amir,
+        type_check.symbols.as_ref(),
+        &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
+    );
+    let ir = arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
         amir,
         type_check.symbols.as_ref(),
         type_check.type_info.as_ref(),
+        Some(&alias_meta),
     )
     .map_err(|diag| CliFailure::diagnostics(std::iter::once(diag), Some(context_path.clone())))?;
 
@@ -223,13 +240,20 @@ pub(super) fn execute_llvm_main(
         ));
     }
 
-    let result = run_llvm_ir(&ir_path, program_args, &context_path, action);
+    let result = run_llvm_ir(
+        &ir_path,
+        &clang_cpu_args,
+        program_args,
+        &context_path,
+        action,
+    );
     let _ = fs::remove_file(&ir_path);
     result
 }
 
 fn run_llvm_ir(
     ir_path: &Path,
+    clang_cpu_args: &[String],
     program_args: &[String],
     context_path: &Path,
     action: &'static str,
@@ -245,8 +269,19 @@ fn run_llvm_ir(
         let runtime = crate::linker::runtime_library()?;
         let binary_path = ir_path.with_extension("bin");
         let mut command = Command::new("clang");
+        command.args([
+            "-O3",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wno-override-module",
+        ]);
+        command.args(clang_cpu_args);
         command.arg(ir_path).arg(&runtime);
         command.args(crate::linker::host_runtime_link_args());
+        #[cfg(target_os = "linux")]
+        command.arg("-Wl,--gc-sections");
+        #[cfg(target_os = "macos")]
+        command.arg("-Wl,-dead_strip");
         let compile = command
             .arg("-o")
             .arg(&binary_path)
@@ -298,11 +333,10 @@ fn tool_available(name: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-pub fn cmd_single_file_dispatch(
+fn validate_dispatch_flags(
     command: &str,
-    target_path: &Path,
     inv: &crate::args::CliInvocation,
-) -> CliResult {
+) -> Result<(), CliFailure> {
     if inv.project_flags.size && inv.debug {
         return Err(CliFailure::usage(
             "`--size` cannot be combined with `--debug`",
@@ -348,6 +382,82 @@ pub fn cmd_single_file_dispatch(
             None => {}
         }
     }
+    Ok(())
+}
+
+/// Inspect AMIR or emit LLVM IR for a whole package rooted at `start`.
+pub fn cmd_project_inspect(
+    command: &str,
+    start: &Path,
+    inv: &crate::args::CliInvocation,
+) -> CliResult {
+    validate_dispatch_flags(command, inv)?;
+    let explain = arandu_base::EXPLAIN_REBUILD.load(std::sync::atomic::Ordering::Relaxed);
+    let want_status = inv.project_flags.verbose || explain;
+    let (mut db, rebuild_log) = if want_status {
+        let (db, log) = arandu_query::db::DatabaseImpl::with_rebuild_log();
+        (db, Some(log))
+    } else {
+        (arandu_query::db::DatabaseImpl::new(), None)
+    };
+    if let Some(triple) = &inv.project_flags.target {
+        let identity = arandu_middle::db::TargetIdentity::from_triple(triple)
+            .unwrap_or_else(|error| fail_usage(error));
+        db.set_target_identity(identity);
+    }
+    db.set_target_config(inv.data_layout);
+    let ctx = match project::load_project(&mut db, start, &inv.project_flags) {
+        Ok(c) => c,
+        Err(e) => {
+            return Err(CliFailure::operational(
+                "load project",
+                Some(start.into()),
+                e,
+            ));
+        }
+    };
+    let mut registry = arandu_base::SourceRegistry::default();
+    let (file, filepath) = open_entry_file(&db, &mut registry, &ctx.entry_path);
+    match command {
+        "amir" => run_dispatch::emit_amir_for_file(
+            &db,
+            file,
+            &filepath,
+            &inv.project_flags,
+            inv.genref_report,
+            inv.debug,
+            inv.cfg,
+            inv.ascii,
+            inv.opt,
+        ),
+        "emit-llvm" => run_dispatch::emit_llvm_for_file(
+            &db,
+            file,
+            &filepath,
+            &inv.project_flags,
+            inv.genref_report,
+            inv.opt,
+        ),
+        _ => unreachable!("cmd_project_inspect called with unexpected command `{command}`"),
+    }
+    if !inv.project_flags.quiet
+        && inv.project_flags.verbose
+        && let Some(log) = &rebuild_log
+    {
+        eprintln!("{}", log.status_line());
+    }
+    if explain && let Some(log) = rebuild_log {
+        eprint!("{}", log.format_summary(true, 12));
+    }
+    Ok(CliSuccess::Done)
+}
+
+pub fn cmd_single_file_dispatch(
+    command: &str,
+    target_path: &Path,
+    inv: &crate::args::CliInvocation,
+) -> CliResult {
+    validate_dispatch_flags(command, inv)?;
     let parallel = inv.parallel;
     let debug = inv.debug;
     let opt = inv.opt;
@@ -585,6 +695,23 @@ pub fn cmd_project_check(
         if let Some(sf) = db.source_file_by_path(&key) {
             module_files.push((sf, key));
         }
+    }
+    module_files[1..].sort_by(|a, b| a.1.cmp(&b.1));
+    // Surface lexical/syntactic parse errors across all package modules before
+    // running type_check on `main.aru` so an imported submodule syntax error
+    // is never hidden behind cascading `M002` errors in the entry point.
+    let mut parse_errors = Vec::new();
+    for (sf, _) in &module_files {
+        for diag in arandu_query::passes::parse_diagnostics(&db, *sf).iter() {
+            if matches!(diag.severity, arandu_middle::Severity::Error)
+                && !parse_errors.contains(diag)
+            {
+                parse_errors.push(diag.clone());
+            }
+        }
+    }
+    if !parse_errors.is_empty() {
+        render_pipeline_failure(&db, parse_errors, &filepath);
     }
     if parallel {
         let db_mutex = std::sync::Mutex::new(db);

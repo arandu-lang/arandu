@@ -28,7 +28,10 @@ pub enum AmirProjection {
     },
     /// Select one tuple element by its target-layout field index.
     TupleField(usize),
-    Index(AmirOperand),
+    Index {
+        index: AmirOperand,
+        in_bounds: bool,
+    },
     /// Select a statically-known array element. Drop elaboration uses this to
     /// materialize element cleanup without requiring a literal-pool context.
     IndexConstant(usize),
@@ -89,6 +92,24 @@ pub enum AmirRvalue {
     },
     VectorLoadUnaligned {
         source: AmirOperand,
+    },
+    VectorUnary {
+        op: VectorUnaryOp,
+        operand: AmirOperand,
+    },
+    VectorShift {
+        op: VectorShiftOp,
+        vector: AmirOperand,
+        amount: AmirOperand,
+    },
+    VectorFma {
+        a: AmirOperand,
+        b: AmirOperand,
+        c: AmirOperand,
+    },
+    VectorReduce {
+        op: VectorReduceOp,
+        vector: AmirOperand,
     },
     Binary {
         op: BinaryOp,
@@ -157,6 +178,12 @@ pub enum AmirRvalue {
     /// Borrow a string's UTF-8 storage as a `[]u8` descriptor.
     StrBytes {
         source: AmirOperand,
+    },
+    /// Derive a UTF-8 byte subview of `source` starting at byte `start` with length `len`.
+    StrSubslice {
+        source: AmirOperand,
+        start: AmirOperand,
+        len: AmirOperand,
     },
     /// Reinterpret the `String` owner prefix (`data`, `len`) as `ref str`.
     /// The owner operand is both the runtime address and borrow provenance.
@@ -356,7 +383,10 @@ mod tests {
     #[test]
     fn place_with_index_projection() {
         let idx = AmirOperand::Constant(AmirConstant::Bool(true));
-        let proj = AmirProjection::Index(idx);
+        let proj = AmirProjection::Index {
+            index: idx,
+            in_bounds: false,
+        };
         let mut projections = SmallVec::new();
         projections.push(proj);
         let p = AmirPlace {
@@ -365,7 +395,7 @@ mod tests {
         };
         assert_eq!(p.projections.len(), 1);
         match &p.projections[0] {
-            AmirProjection::Index(_) => {}
+            AmirProjection::Index { .. } => {}
             _ => panic!("expected Index"),
         }
     }
@@ -442,6 +472,8 @@ pub enum VectorOp {
     Sub,
     Mul,
     Div,
+    Min,
+    Max,
     BitAnd,
     BitOr,
     BitXor,
@@ -458,6 +490,8 @@ impl VectorOp {
             Self::BitAnd => 4,
             Self::BitOr => 5,
             Self::BitXor => 6,
+            Self::Min => 7,
+            Self::Max => 8,
         }
     }
 
@@ -465,11 +499,85 @@ impl VectorOp {
     pub fn supports(self, vector: crate::types::VectorType) -> bool {
         use crate::types::VectorType;
         match self {
-            Self::Add | Self::Sub => true,
+            Self::Add | Self::Sub | Self::Min | Self::Max => true,
             Self::Mul => !matches!(vector, VectorType::U8x16),
             Self::Div => vector.lane().is_float(),
             Self::BitAnd | Self::BitOr | Self::BitXor => !vector.lane().is_float(),
         }
+    }
+}
+
+/// Unary lane-wise operations on 128-bit hardware vectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VectorUnaryOp {
+    Abs,
+    Neg,
+    Sqrt,
+}
+
+impl VectorUnaryOp {
+    #[must_use]
+    pub const fn stable_tag(self) -> u8 {
+        match self {
+            Self::Abs => 0,
+            Self::Neg => 1,
+            Self::Sqrt => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn supports(self, vector: crate::types::VectorType) -> bool {
+        use crate::types::VectorType;
+        match self {
+            Self::Sqrt => vector.lane().is_float(),
+            Self::Abs | Self::Neg => !matches!(vector, VectorType::U8x16),
+        }
+    }
+}
+
+/// Uniform lane-wise bit shifts on 128-bit integer vectors (`Shr` is arithmetic for signed, logical for `U8x16`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VectorShiftOp {
+    Shl,
+    Shr,
+}
+
+impl VectorShiftOp {
+    #[must_use]
+    pub const fn stable_tag(self) -> u8 {
+        match self {
+            Self::Shl => 0,
+            Self::Shr => 1,
+        }
+    }
+
+    #[must_use]
+    pub fn supports(self, vector: crate::types::VectorType) -> bool {
+        !vector.lane().is_float()
+    }
+}
+
+/// Horizontal lane reductions collapsing a 128-bit vector to a scalar lane value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VectorReduceOp {
+    Add,
+    Min,
+    Max,
+}
+
+impl VectorReduceOp {
+    #[must_use]
+    pub const fn stable_tag(self) -> u8 {
+        match self {
+            Self::Add => 0,
+            Self::Min => 1,
+            Self::Max => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn supports(self, _vector: crate::types::VectorType) -> bool {
+        true
     }
 }
 

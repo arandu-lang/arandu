@@ -19,6 +19,8 @@ pub(super) struct RuntimeFeatures {
     pub path: bool,
     pub string_eq: bool,
     pub concat: bool,
+    pub math: bool,
+    pub cpu_features: bool,
     /// Signed, unsigned, float, bool, char.
     pub formats: [bool; 5],
     pub float_bits: [bool; 2],
@@ -32,6 +34,12 @@ impl CEmitter<'_> {
             if !self.live_functions.contains(&function.symbol) {
                 continue;
             }
+            features.math |= function.temps.iter().any(|temp| {
+                matches!(
+                    self.interner.resolve(temp.ty),
+                    arandu_middle::types::ArType::Vector(v) if v.lane().is_float()
+                )
+            });
             let mut host = |op: &AmirOperand| {
                 if let AmirOperand::FunctionRef(symbol) = op {
                     features.host(self.symbols.host_func_name(self.symbols.get(*symbol)));
@@ -125,6 +133,7 @@ impl CEmitter<'_> {
                         | AmirRvalue::SliceView { .. }
                         | AmirRvalue::SliceSubslice { .. }
                         | AmirRvalue::StrBytes { .. }
+                        | AmirRvalue::StrSubslice { .. }
                         | AmirRvalue::StrView { .. }
                         | AmirRvalue::Alloc(_)
                         | AmirRvalue::Load(_)
@@ -140,7 +149,15 @@ impl CEmitter<'_> {
                         | AmirRvalue::VectorInsertLane { .. }
                         | AmirRvalue::VectorBitmask { .. }
                         | AmirRvalue::VectorLoadUnaligned { .. }
+                        | AmirRvalue::VectorShift { .. }
+                        | AmirRvalue::VectorReduce { .. }
                         | AmirRvalue::RelativeBorrow { .. } => {}
+                        AmirRvalue::VectorUnary { op, .. } => {
+                            if matches!(op, arandu_middle::amir::VectorUnaryOp::Sqrt) {
+                                features.math = true;
+                            }
+                        }
+                        AmirRvalue::VectorFma { .. } => features.math = true,
                     }
                 }
             }
@@ -161,7 +178,10 @@ impl RuntimeFeatures {
             || name == "ar_string_push_str"
             || matches!(
                 name,
-                "ar_rt_copy_value" | "ar_rt_alloc_aligned" | "ar_rt_free_aligned"
+                "ar_rt_copy_value"
+                    | "ar_rt_alloc_aligned"
+                    | "ar_rt_free_aligned"
+                    | "ar_rt_realloc_aligned"
             );
         self.string_eq |= name == "ar_str_eq";
         self.path |=
@@ -170,6 +190,7 @@ impl RuntimeFeatures {
         self.fs |= name.starts_with("ar_fs_") || name == "exists";
         self.env |= name.starts_with("ar_env_")
             || matches!(name, "ar_time_monotonic_ns" | "ar_process_exit");
+        self.cpu_features |= name == "ar_rt_cpu_has_feature";
         self.arena |= name.starts_with("ar_gen_");
         self.task_arena |= name.starts_with("ar_task_arena_");
         self.coroutine |= name.starts_with("ar_co_");

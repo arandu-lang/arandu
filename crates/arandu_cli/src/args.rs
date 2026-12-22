@@ -105,6 +105,7 @@ pub struct CliInvocation {
     pub debug: bool,
     pub opt: bool,
     pub backend: RunBackend,
+    pub c_style: arandu_backend_c::CStyle,
     pub parallel: bool,
     pub genref_report: bool,
     pub cfg: bool,
@@ -127,6 +128,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
     let mut debug = false;
     let mut opt = false;
     let mut backend = RunBackend::Cranelift;
+    let mut c_style = arandu_backend_c::CStyle::Flat;
     let mut parallel = false;
     let mut genref_report = false;
     let mut cfg = false;
@@ -210,6 +212,29 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
                         "unknown backend '{value}'; expected cranelift or llvm"
                     ))
                 });
+            }
+            "--c-style" => {
+                i += 1;
+                let value = raw_args_vec
+                    .get(i)
+                    .unwrap_or_else(|| fail_usage("--c-style requires a value"));
+                c_style = match value.as_str() {
+                    "pretty" => arandu_backend_c::CStyle::Pretty,
+                    "flat" => arandu_backend_c::CStyle::Flat,
+                    _ => fail_usage(format!(
+                        "unknown C style '{value}'; expected flat or pretty"
+                    )),
+                };
+            }
+            s if s.starts_with("--c-style=") => {
+                let value = &s["--c-style=".len()..];
+                c_style = match value {
+                    "pretty" => arandu_backend_c::CStyle::Pretty,
+                    "flat" => arandu_backend_c::CStyle::Flat,
+                    _ => fail_usage(format!(
+                        "unknown C style '{value}'; expected flat or pretty"
+                    )),
+                };
             }
             "--parallel" => parallel = true,
             "--genref-report" => genref_report = true,
@@ -303,6 +328,27 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
             {
                 raw_project_flags.push(arg.clone());
             }
+            "--cpu" => {
+                raw_project_flags.push(arg.clone());
+                i += 1;
+                if let Some(value) = raw_args_vec.get(i).filter(|value| !value.starts_with('-')) {
+                    raw_project_flags.push(value.clone());
+                } else {
+                    fail_usage("--cpu requires a CPU or ISA level argument");
+                }
+            }
+            "--target-feature" => {
+                raw_project_flags.push(arg.clone());
+                i += 1;
+                if let Some(value) = raw_args_vec.get(i).filter(|value| !value.is_empty()) {
+                    raw_project_flags.push(value.clone());
+                } else {
+                    fail_usage("--target-feature requires a comma-separated feature list");
+                }
+            }
+            s if s.starts_with("--cpu=") || s.starts_with("--target-feature=") => {
+                raw_project_flags.push(arg.clone());
+            }
             // Collect project flags even before we know the subcommand.
             s if s.starts_with("--stdlib-path")
                 || s.starts_with("--cache-dir")
@@ -389,6 +435,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
         debug,
         opt,
         backend,
+        c_style,
         parallel,
         genref_report,
         cfg,
@@ -489,6 +536,7 @@ pub fn global_help() -> &'static str {
         "  build      Compile a package to a native executable or library\n",
         "  check      Type-check and validate a package or source file\n",
         "  test       Execute unit and integration test suites\n",
+        "  opt-test   Verify optimization remarks, allocation and IR assertions\n",
         "  bench      Run benchmarks and compare baseline metrics\n",
         "  doc        Generate package documentation\n\n",
         "Project & Dependency Management:\n",
@@ -538,6 +586,8 @@ pub fn global_help() -> &'static str {
         "  -Zprofile-queries          Profile Salsa incremental semantic query costs\n",
         "  -Zprint-alloc-stats        Print scratch arena allocation statistics\n",
         "  -Zdump-mir                 Dump intermediate AMIR between optimization passes\n",
+        "  -Zremarks=KIND             Emit optimization remarks (opt|opt-missed|analysis|all)\n",
+        "  -Zremarks-format=FMT       Format remarks output (text|json)\n",
         "  -Zdebug-parser             Trace Rowan CST parsing steps\n",
         "  -Zdebug-typeck             Trace bidirectional type inference & constraints\n",
         "  -Zdebug-ossa               Trace ownership SSA generation and joins\n",
@@ -560,10 +610,10 @@ pub fn global_help() -> &'static str {
 pub fn command_help(command: &str) -> Option<&'static str> {
     match command {
         "run" => Some(
-            "Usage: arandu run [path] [-- program-args...]\n\nCompile and execute a package or .aru file. Cranelift JIT is the default; LLVM\nIR execution is experimental and requires `lli` or `clang` on PATH.\n\nOptions:\n  --opt             Optimize AMIR before execution\n  -b, --backend B   Select cranelift (default) or llvm\n  --stdlib-path DIR Override the standard library path\n  -v, --verbose     Show progress and incremental status\n  -q, --quiet       Suppress non-error status output\n\nExamples:\n  arandu run\n  arandu run -b llvm src/main.aru -- hello\n",
+            "Usage: arandu run [path] [-- program-args...]\n\nCompile and execute a package or .aru file. Cranelift JIT is the default; LLVM\nIR execution is experimental and requires `lli` or `clang` on PATH.\n\nOptions:\n  --opt             Optimize AMIR before execution\n  -b, --backend B   Select cranelift (default) or llvm\n  --cpu CPU         LLVM execution CPU/ISA preset (baseline|native|x86-64-v3|...)\n  --target-feature F Comma-separated ISA features (+avx2,+fma)\n  --stdlib-path DIR Override the standard library path\n  -v, --verbose     Show progress and incremental status\n  -q, --quiet       Suppress non-error status output\n\nExamples:\n  arandu run\n  arandu run -b llvm src/main.aru -- hello\n",
         ),
         "build" => Some(
-            "Usage: arandu build [path] [options]\n\nCompile a package to a native executable, or to a freestanding object.\n\nOptions:\n  --release            Build with speed optimizations\n  -b, --backend B      Select cranelift (default) or llvm (release)\n  --size, -Oz          Optimize for size and strip native symbols\n  --target TRIPLE      Host, wasm32, thumbv6m-none-eabi, thumbv7em-none-eabihf, or riscv32imc-unknown-none-elf\n  --emit obj|llvm-ir|header  Write an object, LLVM IR, or a C header instead of linking\n  --crate-type staticlib  Archive a bare-metal object (`llvm-ar` or `ar`)\n  --linker-script FILE Link an ELF only with this user-supplied script\n  -o FILE              Write the selected artifact to FILE\n  --layout LAYOUT      Select host, ptr4, ptr8, or i686 layout\n  --locked             Require the lockfile to be current\n  --offline            Resolve from the local cache only\n  -v, --verbose        Show detailed build progress\n  -q, --quiet          Suppress non-error status output\n  --no-daemon          Build in this process, not in the project's daemon\n\nOn Unix, native builds run in a daemon kept per project so the next build\nstarts warm. It stops after 15 idle minutes (ARANDU_DAEMON_IDLE_SECS) or past\nARANDU_DAEMON_MAX_RSS_MB (4096). ARANDU_DAEMON=0 or a CI environment build\nin batch; ARANDU_DAEMON=1 uses the daemon under CI too.\n\nBare-metal LLVM builds publish a relocatable object. The compiler does not\ninvent Flash, RAM, or a vector table. A final ELF requires --linker-script.\n",
+            "Usage: arandu build [path] [options]\n\nCompile a package to a native executable, or to a freestanding object.\n\nOptions:\n  --release            Build with speed optimizations\n  -b, --backend B      Select cranelift (default) or llvm (release)\n  --size, -Oz          Optimize for size and strip native symbols\n  --target TRIPLE      Host, wasm32, thumbv6m-none-eabi, thumbv7em-none-eabihf, or riscv32imc-unknown-none-elf\n  --cpu CPU            Target CPU/ISA preset (baseline, native, x86-64-v2, x86-64-v3, x86-64-v4, ...)\n  --target-feature F   Comma-separated ISA feature overrides (+avx2,+fma,-bmi1)\n  --emit obj|llvm-ir|header  Write an object, LLVM IR, or a C header instead of linking\n  --crate-type staticlib  Archive a bare-metal object (`llvm-ar` or `ar`)\n  --linker-script FILE Link an ELF only with this user-supplied script\n  -o FILE              Write the selected artifact to FILE\n  --layout LAYOUT      Select host, ptr4, ptr8, or i686 layout\n  --locked             Require the lockfile to be current\n  --offline            Resolve from the local cache only\n  -v, --verbose        Show detailed build progress\n  -q, --quiet          Suppress non-error status output\n  --no-daemon          Build in this process, not in the project's daemon\n\nOn Unix, native builds run in a daemon kept per project so the next build\nstarts warm. It stops after 15 idle minutes (ARANDU_DAEMON_IDLE_SECS) or past\nARANDU_DAEMON_MAX_RSS_MB (4096). ARANDU_DAEMON=0 or a CI environment build\nin batch; ARANDU_DAEMON=1 uses the daemon under CI too.\n\nBare-metal LLVM builds publish a relocatable object. The compiler does not\ninvent Flash, RAM, or a vector table. A final ELF requires --linker-script.\n",
         ),
         "check" => Some(
             "Usage: arandu check [path] [options]\n\nType-check a package or source file without code generation.\n\nOptions:\n  --parallel       Check source files in parallel\n  --target TRIPLE  Select a compilation target\n  --watch          Repeat checks after source changes\n  -v, --verbose    Show progress and incremental status\n  -q, --quiet      Suppress success and status output\n",
@@ -629,16 +679,16 @@ pub fn command_help(command: &str) -> Option<&'static str> {
             "Usage: arandu hir <file.aru> [--debug]\n\nPrint the lowered High-level IR (compiler inspection tool).\n",
         ),
         "amir" => Some(
-            "Usage: arandu amir <file.aru> [--cfg] [--ascii] [--opt | --release]\n\nPrint Arandu Mid-level IR (compiler inspection tool).\n--opt applies AMIR O1 and --release AMIR O2, as `build` does.\n",
+            "Usage: arandu amir [package-path | file.aru] [--cfg] [--ascii] [--opt | --release]\n\nPrint Arandu Mid-level IR (compiler inspection tool).\n--opt applies AMIR O1 and --release AMIR O2, as `build` does.\n",
         ),
         "graph" => Some(
             "Usage: arandu graph <file.aru>\n\nEmit a Graphviz dependency graph (compiler inspection tool).\n",
         ),
         "emit-c" => Some(
-            "Usage: arandu emit-c <file.aru> [--opt | --release | --size]\n\nEmit portable C source (compiler inspection tool).\nThe AMIR level matches `build`: --opt O1, --release O2, --size Os.\n",
+            "Usage: arandu emit-c <file.aru> [--c-style=flat|pretty] [--opt | --release | --size]\n\nEmit portable C source (compiler inspection tool).\nThe AMIR level matches `build`: --opt O1, --release O2, --size Os.\n--c-style=pretty structures loops/branches via Beyond Relooper.\n",
         ),
         "emit-llvm" => Some(
-            "Usage: arandu emit-llvm <file.aru> [--target TRIPLE]\n\nEmit LLVM IR directly from AMIR (no Clang required to emit).\nLike the LLVM product, the AMIR is always optimized at O2.\nHost layout stays the default. Canonical bare-metal triples use a 32-bit layout.\n",
+            "Usage: arandu emit-llvm [package-path | file.aru] [--target TRIPLE]\n\nEmit LLVM IR directly from AMIR (no Clang required to emit).\nLike the LLVM product, the AMIR is always optimized at O2.\nHost layout stays the default. Canonical bare-metal triples use a 32-bit layout.\n",
         ),
         "emit-wasm" => Some(
             "Usage: arandu emit-wasm <file.aru> [--layout ptr4] [--opt | --release | --size]\n\nEmit a WebAssembly module (compiler inspection tool).\nThe AMIR level matches `build`: --opt O1, --release O2, --size Os.\n",
@@ -651,6 +701,9 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         }
         "archive" => Some(
             "Usage: arandu archive validate <archive>\n\nValidate an Arandu package archive.\n",
+        ),
+        "opt-test" => Some(
+            "Usage: arandu opt-test <file-or-dir>... [--release|--opt]\n\nVerify optimization remarks, heap allocations, call counts, bounds checks, and IR invariants declared via `// OPT-*` comments.\n",
         ),
         _ => None,
     }

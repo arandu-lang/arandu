@@ -69,6 +69,14 @@ pub static DEBUG_ALL: AtomicBool = AtomicBool::new(false);
 pub static SELF_PROFILE_PATH: OnceLock<String> = OnceLock::new();
 /// `-Zexplain-rebuild` — DX.5: log Salsa WillExecute / validate chain.
 pub static EXPLAIN_REBUILD: AtomicBool = AtomicBool::new(false);
+/// `-Zremarks=opt|all` — emit passed optimization remarks.
+pub static REMARKS_OPT: AtomicBool = AtomicBool::new(false);
+/// `-Zremarks=opt-missed|all` — emit missed optimization remarks.
+pub static REMARKS_MISSED: AtomicBool = AtomicBool::new(false);
+/// `-Zremarks=all` — emit analysis summary remarks.
+pub static REMARKS_ANALYSIS: AtomicBool = AtomicBool::new(false);
+/// `-Zremarks-format=json` — emit optimization remarks as JSON.
+pub static REMARKS_JSON: AtomicBool = AtomicBool::new(false);
 
 // ── Global metric counters ────────────────────────────────────────────────────
 
@@ -173,6 +181,43 @@ pub fn init_z_flags(flags: &[String]) {
             "debug-all" => DEBUG_ALL.store(true, Ordering::Relaxed),
             "explain-rebuild" => EXPLAIN_REBUILD.store(true, Ordering::Relaxed),
             "no-generational-fallback" => NO_GENERATIONAL_FALLBACK.store(true, Ordering::Relaxed),
+            "remarks" => match value {
+                Some("opt") | None => REMARKS_OPT.store(true, Ordering::Relaxed),
+                Some("opt-missed" | "missed") => REMARKS_MISSED.store(true, Ordering::Relaxed),
+                Some("analysis") => REMARKS_ANALYSIS.store(true, Ordering::Relaxed),
+                Some("all") => {
+                    REMARKS_OPT.store(true, Ordering::Relaxed);
+                    REMARKS_MISSED.store(true, Ordering::Relaxed);
+                    REMARKS_ANALYSIS.store(true, Ordering::Relaxed);
+                }
+                Some(other) => {
+                    if use_color() {
+                        eprintln!(
+                            "{RED}[perf] warning: unknown -Zremarks value '{other}' (expected opt, opt-missed, analysis, or all){RESET}"
+                        );
+                    } else {
+                        eprintln!(
+                            "[perf] warning: unknown -Zremarks value '{other}' (expected opt, opt-missed, analysis, or all)"
+                        );
+                    }
+                }
+            },
+            "remarks-format" => match value {
+                Some("json") => REMARKS_JSON.store(true, Ordering::Relaxed),
+                Some("text") => REMARKS_JSON.store(false, Ordering::Relaxed),
+                other => {
+                    let display = other.unwrap_or("<missing>");
+                    if use_color() {
+                        eprintln!(
+                            "{RED}[perf] warning: unknown -Zremarks-format '{display}' (expected text or json){RESET}"
+                        );
+                    } else {
+                        eprintln!(
+                            "[perf] warning: unknown -Zremarks-format '{display}' (expected text or json)"
+                        );
+                    }
+                }
+            },
             "self-profile" => {
                 if let Some(path) = value {
                     let _ = SELF_PROFILE_PATH.set(path.to_string());
@@ -222,6 +267,30 @@ pub fn any_debug_flag_active() -> bool {
         || DEBUG_LAYOUT.load(Ordering::Relaxed)
         || DEBUG_BACKEND.load(Ordering::Relaxed)
         || DEBUG_ALL.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if `-Zremarks=opt` (or `all`) is active.
+#[inline(always)]
+pub fn remarks_opt() -> bool {
+    REMARKS_OPT.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if `-Zremarks=opt-missed` (or `all`) is active.
+#[inline(always)]
+pub fn remarks_missed() -> bool {
+    REMARKS_MISSED.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if `-Zremarks=analysis` (or `all`) is active.
+#[inline(always)]
+pub fn remarks_analysis() -> bool {
+    REMARKS_ANALYSIS.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if `-Zremarks-format=json` is active.
+#[inline(always)]
+pub fn remarks_json() -> bool {
+    REMARKS_JSON.load(Ordering::Relaxed)
 }
 
 // ── PassTimer — RAII guard for pass timing ────────────────────────────────────

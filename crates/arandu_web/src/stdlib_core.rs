@@ -104,6 +104,10 @@ pub const CORE_MODULES: &[(&str, &str)] = &[
         include_str!("../../../stdlib/core/result.aru"),
     ),
     (
+        "stdlib/core/cpu.aru",
+        include_str!("../../../stdlib/core/cpu.aru"),
+    ),
+    (
         "stdlib/core/slice.aru",
         include_str!("../../../stdlib/core/slice.aru"),
     ),

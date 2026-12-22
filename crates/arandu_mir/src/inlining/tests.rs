@@ -1265,6 +1265,101 @@ fn cold_callee_is_not_inlined() {
 }
 
 #[test]
+fn target_feature_callee_is_not_inlined_via_optimize_amir() {
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let mut symbols = arandu_middle::SymbolTable::default();
+    let scope = symbols.global_scope();
+    let callee_sym = symbols
+        .define(
+            scope,
+            "avx2_leaf",
+            arandu_middle::SymbolKind::Func,
+            crate::Span::new(0, 0, 0),
+        )
+        .expect("define callee");
+    let caller_sym = symbols
+        .define(
+            scope,
+            "baseline_caller",
+            arandu_middle::SymbolKind::Func,
+            crate::Span::new(0, 0, 0),
+        )
+        .expect("define caller");
+    symbols
+        .target_feature_functions
+        .insert(callee_sym, vec!["avx2".to_owned(), "fma".to_owned()]);
+    let mk_temps = || {
+        vec![
+            AmirTemp {
+                id: TempId(0),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+            AmirTemp {
+                id: TempId(1),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+        ]
+    };
+    let mut callee = make_func(
+        callee_sym.local_id.0 as usize,
+        vec![(
+            vec![AmirStmt::Assign {
+                lhs: TempId(0),
+                rhs: AmirRvalue::Use(AmirOperand::Copy(TempId(1))),
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    callee.symbol = callee_sym;
+    let mut caller = make_func(
+        caller_sym.local_id.0 as usize,
+        vec![(
+            vec![AmirStmt::Call {
+                lhs: Some(TempId(0)),
+                callee: AmirOperand::FunctionRef(callee_sym),
+                args: smallvec::smallvec![AmirOperand::Copy(TempId(1))],
+                return_borrow: None,
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    caller.symbol = caller_sym;
+    let mut program = AmirProgram {
+        funcs: vec![caller, callee],
+        literal_pool: AmirLiteralPool::default(),
+        extern_funcs: rustc_hash::FxHashMap::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+    crate::optimize::optimize_amir_checked_with_level(
+        &mut program,
+        &symbols,
+        &interner,
+        crate::OptLevel::O2,
+    )
+    .expect("optimize_amir should succeed");
+    assert!(
+        program.funcs[0].blocks[0]
+            .statements
+            .iter_ids::<InstrId>()
+            .any(|id| matches!(program.funcs[0].try_stmt(id), Some(AmirStmt::Call { .. }))),
+        "@TargetFeature callee must not be inlined into baseline caller"
+    );
+}
+
+#[test]
 fn wrappers_around_inline_intrinsics_inline_while_opaque_extern_calls_stay_out() {
     let int_ty = intern_int();
     let pool = AmirLiteralPool::default();
@@ -1379,4 +1474,314 @@ fn wrappers_around_inline_intrinsics_inline_while_opaque_extern_calls_stay_out()
         })
         .collect();
     assert_eq!(remaining_callees, vec![intrinsic_sym]);
+}
+
+#[test]
+fn wrapper_around_cold_slow_path_inlines_while_cold_target_stays_outlined() {
+    let int_ty = intern_int();
+    let pool = AmirLiteralPool::default();
+    let slow_sym = SymbolId::new(0, 50);
+    let wrapper_sym = SymbolId::new(0, 51);
+    let caller_sym = SymbolId::new(0, 52);
+
+    let mk_temps = || {
+        vec![
+            AmirTemp {
+                id: TempId(0),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+            AmirTemp {
+                id: TempId(1),
+                ty: int_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: crate::Span::new(0, 0, 0),
+            },
+        ]
+    };
+
+    let mut slow = make_func(
+        50,
+        vec![(
+            vec![AmirStmt::Assign {
+                lhs: TempId(0),
+                rhs: AmirRvalue::Use(AmirOperand::Copy(TempId(1))),
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    slow.symbol = slow_sym;
+
+    let mut wrapper = make_func(
+        51,
+        vec![(
+            vec![AmirStmt::Call {
+                lhs: Some(TempId(0)),
+                callee: AmirOperand::FunctionRef(slow_sym),
+                args: smallvec::smallvec![AmirOperand::Copy(TempId(1))],
+                return_borrow: None,
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    wrapper.symbol = wrapper_sym;
+
+    let mut caller = make_func(
+        52,
+        vec![(
+            vec![AmirStmt::Call {
+                lhs: Some(TempId(0)),
+                callee: AmirOperand::FunctionRef(wrapper_sym),
+                args: smallvec::smallvec![AmirOperand::Copy(TempId(1))],
+                return_borrow: None,
+            }],
+            AmirTerminator::Return,
+        )],
+        mk_temps(),
+        vec![TempId(1)],
+    );
+    caller.symbol = caller_sym;
+
+    let mut program = AmirProgram {
+        funcs: vec![caller, wrapper, slow],
+        literal_pool: pool,
+        extern_funcs: FxHashMap::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+
+    let mut cold = FxHashSet::default();
+    cold.insert(slow_sym);
+    let inlined = inline_leaf_functions_with_cold(&mut program, &cold);
+    assert_eq!(inlined, 1, "fast-path wrapper should inline into caller");
+
+    let remaining_callees: Vec<SymbolId> = program.funcs[0]
+        .stmts
+        .payloads
+        .iter()
+        .filter_map(|stmt| match stmt {
+            AmirStmt::Call {
+                callee: AmirOperand::FunctionRef(sym),
+                ..
+            } => Some(*sym),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(remaining_callees, vec![slow_sym]);
+}
+
+#[test]
+fn inlining_multi_return_callee_uses_ssa_phi_block_param() {
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+    let mut pool = AmirLiteralPool::default();
+    let c10 = pool.intern_int("10");
+    let c20 = pool.intern_int("20");
+    let c30 = pool.intern_int("30");
+
+    let mk_temp = |id: usize, ty| AmirTemp {
+        id: TempId::from_usize(id),
+        ty,
+        is_copy: true,
+        is_nullable: false,
+        span: crate::Span::new(0, 0, 0),
+    };
+
+    // Callee: if cond1 { return 10 } else { if cond2 { return 20 } else { return 30 } }
+    let leaf = make_func(
+        70,
+        vec![
+            (
+                vec![],
+                AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId(1)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: vec![],
+                    if_false: BlockId::from_usize(2),
+                    false_args: vec![],
+                },
+            ),
+            (
+                vec![AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(c10))),
+                }],
+                AmirTerminator::Return,
+            ),
+            (
+                vec![],
+                AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId(2)),
+                    if_true: BlockId::from_usize(3),
+                    true_args: vec![],
+                    if_false: BlockId::from_usize(4),
+                    false_args: vec![],
+                },
+            ),
+            (
+                vec![AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(c20))),
+                }],
+                AmirTerminator::Return,
+            ),
+            (
+                vec![AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(c30))),
+                }],
+                AmirTerminator::Return,
+            ),
+        ],
+        vec![mk_temp(0, int_ty), mk_temp(1, bool_ty), mk_temp(2, bool_ty)],
+        vec![TempId(1), TempId(2)],
+    );
+
+    let caller = make_func(
+        71,
+        vec![(
+            vec![
+                AmirStmt::Call {
+                    lhs: Some(TempId(3)),
+                    callee: AmirOperand::FunctionRef(SymbolId::new(0, 70)),
+                    args: smallvec::smallvec![
+                        AmirOperand::Copy(TempId(1)),
+                        AmirOperand::Copy(TempId(2)),
+                    ],
+                    return_borrow: None,
+                },
+                AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Copy(TempId(3))),
+                },
+            ],
+            AmirTerminator::Return,
+        )],
+        vec![
+            mk_temp(0, int_ty),
+            mk_temp(1, bool_ty),
+            mk_temp(2, bool_ty),
+            mk_temp(3, int_ty),
+        ],
+        vec![TempId(1), TempId(2)],
+    );
+
+    let mut program = AmirProgram {
+        funcs: vec![caller, leaf],
+        literal_pool: pool,
+        extern_funcs: FxHashMap::default(),
+        debug_bindings: vec![],
+        debug_blocks: vec![],
+        statics: vec![],
+    };
+    assert_eq!(inline_leaf_functions(&mut program), 1);
+    crate::verify::verify_ssa(&program.funcs[0])
+        .expect("inlined multi-return caller must preserve strict SSA");
+    assert!(
+        program.funcs[0]
+            .blocks
+            .iter()
+            .any(|b| b.params.len_usize() == 1),
+        "resume block must receive SSA block param for multi-return callee"
+    );
+}
+
+#[test]
+fn inlining_shared_epilogue_multi_def_temp0_preserves_ssa() {
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+    let mut pool = AmirLiteralPool::default();
+    let c10 = pool.intern_int("10");
+    let c20 = pool.intern_int("20");
+
+    let mk_temp = |id: usize, ty| AmirTemp {
+        id: TempId::from_usize(id),
+        ty,
+        is_copy: true,
+        is_nullable: false,
+        span: crate::Span::new(0, 0, 0),
+    };
+
+    // Callee writes TempId(0) in two branches, jumps to shared cleanup Return block (Case C).
+    let leaf = make_func(
+        72,
+        vec![
+            (
+                vec![],
+                AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId(1)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: vec![],
+                    if_false: BlockId::from_usize(2),
+                    false_args: vec![],
+                },
+            ),
+            (
+                vec![AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(c10))),
+                }],
+                AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: vec![],
+                },
+            ),
+            (
+                vec![AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(c20))),
+                }],
+                AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: vec![],
+                },
+            ),
+            (vec![AmirStmt::Nop], AmirTerminator::Return),
+        ],
+        vec![mk_temp(0, int_ty), mk_temp(1, bool_ty)],
+        vec![TempId(1)],
+    );
+
+    let caller = make_func(
+        73,
+        vec![(
+            vec![
+                AmirStmt::Call {
+                    lhs: Some(TempId(2)),
+                    callee: AmirOperand::FunctionRef(SymbolId::new(0, 72)),
+                    args: smallvec::smallvec![AmirOperand::Copy(TempId(1))],
+                    return_borrow: None,
+                },
+                AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Copy(TempId(2))),
+                },
+            ],
+            AmirTerminator::Return,
+        )],
+        vec![mk_temp(0, int_ty), mk_temp(1, bool_ty), mk_temp(2, int_ty)],
+        vec![TempId(1)],
+    );
+
+    let mut program = AmirProgram {
+        funcs: vec![caller, leaf],
+        literal_pool: pool,
+        extern_funcs: FxHashMap::default(),
+        debug_bindings: vec![],
+        debug_blocks: vec![],
+        statics: vec![],
+    };
+    assert_eq!(inline_leaf_functions(&mut program), 1);
+    crate::verify::verify_ssa(&program.funcs[0])
+        .expect("inlined shared-epilogue multi-def caller must preserve strict SSA");
 }

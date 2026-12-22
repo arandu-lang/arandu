@@ -168,8 +168,18 @@ impl AmirPlace {
                 AmirProjection::TupleField(index) => {
                     path.push_str(&format!(".{index}"));
                 }
-                AmirProjection::Index(op) => {
-                    path.push_str(&format!("[{}]", op.to_pretty_string(symbols, pool)));
+                AmirProjection::Index {
+                    index: op,
+                    in_bounds,
+                } => {
+                    if *in_bounds {
+                        path.push_str(&format!(
+                            "[{} in bounds]",
+                            op.to_pretty_string(symbols, pool)
+                        ));
+                    } else {
+                        path.push_str(&format!("[{}]", op.to_pretty_string(symbols, pool)));
+                    }
                 }
                 AmirProjection::IndexConstant(index) => {
                     path.push_str(&format!("[{index}]"));
@@ -215,6 +225,13 @@ impl AmirStmt {
                 out.push_str(&format!(
                     "arena_rewind({})",
                     op.to_pretty_string(symbols, pool)
+                ));
+            }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                out.push_str(&format!(
+                    "vector_store_unaligned({}, {})",
+                    dest.to_pretty_string(symbols, pool),
+                    value.to_pretty_string(symbols, pool)
                 ));
             }
             AmirStmt::StorageLive(local) => {
@@ -280,6 +297,18 @@ impl AmirRvalue {
             }
             AmirRvalue::VectorLoadUnaligned { source } => {
                 let _ = write!(out, "vector.load_unaligned {source:?}");
+            }
+            AmirRvalue::VectorUnary { op, operand } => {
+                let _ = write!(out, "vector.{op:?} {operand:?}");
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                let _ = write!(out, "vector.{op:?} {vector:?}, {amount:?}");
+            }
+            AmirRvalue::VectorFma { a, b, c } => {
+                let _ = write!(out, "vector.fma {a:?}, {b:?}, {c:?}");
+            }
+            AmirRvalue::VectorReduce { op, vector } => {
+                let _ = write!(out, "vector.reduce.{op:?} {vector:?}");
             }
             AmirRvalue::VectorInsertLane {
                 vector,
@@ -412,6 +441,14 @@ impl AmirRvalue {
                 out.push_str(&format!(
                     "str_bytes({})",
                     source.to_pretty_string(symbols, pool)
+                ));
+            }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                out.push_str(&format!(
+                    "str_subslice({}, {}, {})",
+                    source.to_pretty_string(symbols, pool),
+                    start.to_pretty_string(symbols, pool),
+                    len.to_pretty_string(symbols, pool)
                 ));
             }
             AmirRvalue::StrView { owner } => {

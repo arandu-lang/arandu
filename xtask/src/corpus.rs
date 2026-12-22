@@ -243,7 +243,7 @@ fn validate_discovery(root: &Path, cases: &[CorpusCase]) -> Result<(), String> {
     let mut discovered = BTreeSet::new();
     for class in sorted_dirs(root)? {
         for project in sorted_dirs(&class)? {
-            if project.join("Arandu.toml").is_file() {
+            if has_exact_file(&project, "Arandu.toml")? {
                 let relative = project
                     .strip_prefix(root)
                     .map_err(|error| error.to_string())?;
@@ -260,6 +260,18 @@ fn validate_discovery(root: &Path, cases: &[CorpusCase]) -> Result<(), String> {
             "corpus manifest mismatch: missing={missing:?}, orphaned={orphaned:?}"
         ))
     }
+}
+
+fn has_exact_file(dir: &Path, exact_name: &str) -> Result<bool, String> {
+    for entry in
+        fs::read_dir(dir).map_err(|error| format!("failed to list {}: {error}", dir.display()))?
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_name().to_str() == Some(exact_name) && entry.path().is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn load_source_state(project_root: &Path, crlf: bool) -> Result<BTreeMap<String, String>, String> {

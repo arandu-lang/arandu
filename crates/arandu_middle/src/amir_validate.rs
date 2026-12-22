@@ -461,6 +461,9 @@ fn validate_borrowed_gen_result(
                 AmirStmt::Call { callee, args, .. } => {
                     references(callee) || args.iter().any(references)
                 }
+                AmirStmt::VectorStoreUnaligned { dest, value } => {
+                    references(dest) || references(value)
+                }
                 AmirStmt::Destroy(_)
                 | AmirStmt::StorageLive(_)
                 | AmirStmt::StorageDead(_)
@@ -696,6 +699,23 @@ fn validate_vector_operations(
     diags: &mut Vec<Diagnostic>,
 ) {
     for stmt in func.stmts.payloads.iter() {
+        if let AmirStmt::VectorStoreUnaligned { dest, value } = stmt {
+            let dest_ty = operand_type(func, dest, interner).map(|id| interner.resolve(id));
+            let val_ty = operand_type(func, value, interner).map(|id| interner.resolve(id));
+            let ok = matches!(
+                (dest_ty, val_ty),
+                (Some(ArType::MutSlice(elem)), Some(ArType::Vector(shape)))
+                    if interner.resolve(elem) == ArType::Primitive(shape.lane())
+            );
+            if !ok {
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    "invalid VectorStoreUnaligned operand types (SIMD-TYPE)",
+                    span,
+                ));
+            }
+            continue;
+        }
         let AmirStmt::Assign { lhs, rhs } = stmt else {
             continue;
         };
@@ -757,10 +777,31 @@ fn validate_vector_operations(
             }
             AmirRvalue::VectorLoadUnaligned { source } => {
                 matches!(
-                    operand(source),
-                    Some(ArType::Slice(elem))
-                        if matches!(interner.resolve(elem), ArType::Primitive(crate::types::Primitive::U8))
-                ) && result == ArType::Vector(crate::types::VectorType::U8x16)
+                    (operand(source), &result),
+                    (Some(ArType::Slice(elem)), ArType::Vector(shape))
+                        if interner.resolve(elem) == ArType::Primitive(shape.lane())
+                )
+            }
+            AmirRvalue::VectorUnary { op, operand: arg } => {
+                matches!(result, ArType::Vector(shape) if op.supports(shape)) && same(arg)
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                matches!(result, ArType::Vector(shape) if op.supports(shape))
+                    && same(vector)
+                    && operand(amount) == Some(ArType::Primitive(crate::types::Primitive::U32))
+            }
+            AmirRvalue::VectorFma { a, b, c } => {
+                matches!(result, ArType::Vector(shape) if shape.lane().is_float())
+                    && same(a)
+                    && same(b)
+                    && same(c)
+            }
+            AmirRvalue::VectorReduce { op, vector } => {
+                matches!(
+                    (operand(vector), &result),
+                    (Some(ArType::Vector(shape)), ArType::Primitive(lane))
+                        if op.supports(shape) && *lane == shape.lane()
+                )
             }
             _ => continue,
         };

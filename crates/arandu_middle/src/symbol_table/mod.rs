@@ -392,6 +392,8 @@ pub struct SymbolTable {
     pub exported_functions: FxHashSet<SymbolId>,
     /// Functions marked `@Cold` to suppress inlining and emit cold-path hints.
     pub cold_functions: FxHashSet<SymbolId>,
+    /// Functions marked `@TargetFeature(...)` with canonical, sorted, deduplicated feature names.
+    pub target_feature_functions: FxHashMap<SymbolId, Vec<String>>,
     /// Functions invoked by tooling rather than source calls (`@Test`, `@Benchmark`).
     pub tooling_entrypoints: FxHashSet<SymbolId>,
     pub module_scopes: FxHashMap<SymbolId, ScopeId>,
@@ -435,6 +437,7 @@ impl SymbolTable {
             host_function_names: FxHashMap::default(),
             exported_functions: FxHashSet::default(),
             cold_functions: FxHashSet::default(),
+            target_feature_functions: FxHashMap::default(),
             tooling_entrypoints: FxHashSet::default(),
             module_scopes: FxHashMap::default(),
             type_params: std::sync::Arc::default(),

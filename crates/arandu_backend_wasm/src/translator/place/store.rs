@@ -121,7 +121,7 @@ impl<'a> FuncTranslator<'a> {
                 AmirProjection::Deref => {
                     cur_ty = self.strip_ref(cur_ty).unwrap_or(cur_ty);
                 }
-                AmirProjection::Index(_) | AmirProjection::IndexConstant(_) => {
+                AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => {
                     let owner_ty = self.strip_ref(cur_ty).unwrap_or(cur_ty);
                     let owner = self.interner.resolve(owner_ty);
                     match owner {

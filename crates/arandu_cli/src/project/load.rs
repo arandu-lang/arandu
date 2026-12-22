@@ -80,6 +80,10 @@ pub struct ProjectFlags {
     pub accept_lock: bool,
     pub color: crate::args::ColorChoice,
     pub target: Option<String>,
+    /// Target CPU preset or microarchitecture (`baseline`, `native`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`, ...).
+    pub cpu: Option<String>,
+    /// Comma-separated target ISA feature overrides (`+avx2,+fma,-bmi1`).
+    pub target_feature: Option<String>,
     pub quiet: bool,
     /// `obj` or `llvm-ir`. Bare-metal LLVM builds default to an object file.
     pub emit: Option<String>,
@@ -171,6 +175,28 @@ pub fn parse_project_flags(args: &[String]) -> Result<(ProjectFlags, Vec<String>
             return Err(format!(
                 "unknown --color option: '{v}' (use auto|always|never)"
             ));
+        } else if let Some(v) = a.strip_prefix("--cpu=") {
+            if v.is_empty() {
+                return Err("--cpu requires a CPU or ISA level".into());
+            }
+            flags.cpu = Some(v.to_string());
+        } else if a == "--cpu" {
+            if missing_option_value(args, i) {
+                return Err("--cpu requires a CPU or ISA level".into());
+            }
+            i += 1;
+            flags.cpu = Some(args[i].clone());
+        } else if let Some(v) = a.strip_prefix("--target-feature=") {
+            if v.is_empty() {
+                return Err("--target-feature requires comma-separated features".into());
+            }
+            flags.target_feature = Some(v.to_string());
+        } else if a == "--target-feature" {
+            if i + 1 >= args.len() || args[i + 1].is_empty() {
+                return Err("--target-feature requires comma-separated features".into());
+            }
+            i += 1;
+            flags.target_feature = Some(args[i].clone());
         } else if let Some(v) = a.strip_prefix("--target=") {
             if v.is_empty() {
                 return Err("--target requires a target triple argument".into());

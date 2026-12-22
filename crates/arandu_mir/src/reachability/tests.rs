@@ -430,3 +430,104 @@ fn inconsistent_generic_field_metadata_disables_pruning() {
     assert!(live.contains(&SymbolId::new(999, 1)));
     assert!(live.contains(&external));
 }
+
+#[test]
+fn prune_unreachable_program_removes_dead_private_funcs_and_statics_while_preserving_live_and_library()
+ {
+    use super::prune_unreachable_program;
+    use arandu_middle::amir::AmirStatic;
+    use arandu_middle::ctfe::ConstValue;
+
+    let mut symbols = SymbolTable::new(0);
+    let info = TypeInfo::default();
+    let void = info.type_interner.intern(ArType::Void);
+
+    let main = function(&mut symbols, 0, "main", void);
+    let dead = function(&mut symbols, 1, "unused_helper", void);
+    let dead_sym = dead.symbol;
+    let main_sym = main.symbol;
+
+    let live_static_sym = symbols
+        .define(
+            symbols.global_scope(),
+            "LIVE_S",
+            SymbolKind::StaticMut,
+            Span::new(0, 10, 11),
+        )
+        .unwrap();
+    let dead_static_sym = symbols
+        .define(
+            symbols.global_scope(),
+            "DEAD_S",
+            SymbolKind::StaticMut,
+            Span::new(0, 12, 13),
+        )
+        .unwrap();
+
+    let mut main_fn = main;
+    main_fn.blocks[0].statements = DenseRange::new(0, 1);
+    let _ = main_fn.stmts.push(AmirStmt::Assign {
+        lhs: TempId::from_usize(0),
+        rhs: AmirRvalue::StaticAddr(live_static_sym),
+    });
+
+    let mut prog = program(vec![main_fn, dead]);
+    prog.statics.push(AmirStatic {
+        symbol: live_static_sym,
+        name: "LIVE_S".into(),
+        ty: void,
+        init: ConstValue::Void,
+    });
+    prog.statics.push(AmirStatic {
+        symbol: dead_static_sym,
+        name: "DEAD_S".into(),
+        ty: void,
+        init: ConstValue::Void,
+    });
+
+    let mut remarks = crate::remarks::RemarkCollector::new();
+    let stats = prune_unreachable_program(
+        &mut prog,
+        &symbols,
+        &info.type_interner,
+        &info,
+        Some(&mut remarks),
+    );
+    assert_eq!(stats.pruned_funcs, 1);
+    assert_eq!(stats.pruned_statics, 1);
+    assert_eq!(prog.funcs.len(), 1);
+    assert_eq!(prog.funcs[0].symbol, main_sym);
+    assert!(!prog.funcs.iter().any(|f| f.symbol == dead_sym));
+    assert_eq!(prog.statics.len(), 1);
+    assert_eq!(prog.statics[0].symbol, live_static_sym);
+    assert!(!remarks.is_empty());
+
+    // Library mode (no `main`): preserves private functions and statics.
+    let mut lib_symbols = SymbolTable::new(0);
+    let helper = function(&mut lib_symbols, 0, "helper", void);
+    let lib_static = lib_symbols
+        .define(
+            lib_symbols.global_scope(),
+            "LIB_S",
+            SymbolKind::StaticMut,
+            Span::new(0, 20, 21),
+        )
+        .unwrap();
+    let mut lib_prog = program(vec![helper]);
+    lib_prog.statics.push(AmirStatic {
+        symbol: lib_static,
+        name: "LIB_S".into(),
+        ty: void,
+        init: ConstValue::Void,
+    });
+    let lib_stats = prune_unreachable_program(
+        &mut lib_prog,
+        &lib_symbols,
+        &info.type_interner,
+        &info,
+        None,
+    );
+    assert_eq!(lib_stats.total_pruned(), 0);
+    assert_eq!(lib_prog.funcs.len(), 1);
+    assert_eq!(lib_prog.statics.len(), 1);
+}

@@ -132,10 +132,17 @@ pub(super) fn emit_llvm_artifact(
         )
         .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
     } else {
-        arandu_backend_llvm::emit_llvm_ir(
+        let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+            amir,
+            type_check.symbols.as_ref(),
+            &type_check.type_info.type_interner,
+            Some(type_check.type_info.as_ref()),
+        );
+        arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
             amir,
             type_check.symbols.as_ref(),
             type_check.type_info.as_ref(),
+            Some(&alias_meta),
         )
         .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
     };
@@ -179,8 +186,7 @@ pub(super) fn emit_llvm_artifact(
             format!("failed to write temporary LLVM IR: {error}"),
         ));
     }
-    // Keep a copy under the package target for inspection (`emit-llvm` is
-    // file-scoped and cannot resolve `self.*` package modules).
+    // Keep a copy under the package target for direct inspection.
     let ir_dump = ctx.root.join("target").join("llvm-ir").join(format!(
         "{}-{}.ll",
         ctx.name,
@@ -191,8 +197,24 @@ pub(super) fn emit_llvm_artifact(
         let _ = fs::write(&ir_dump, &ir);
     }
 
+    let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+        flags.cpu.as_deref(),
+        flags.target_feature.as_deref(),
+    )
+    .map_err(CliFailure::usage)?;
+    let clang_cpu_args = cpu_config
+        .clang_args_for_host(std::env::consts::ARCH)
+        .map_err(CliFailure::usage)?;
+
     let mut compile = std::process::Command::new("clang");
-    compile.args(["-c", "-O3"]);
+    compile.args([
+        "-c",
+        "-O3",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-Wno-override-module",
+    ]);
+    compile.args(&clang_cpu_args);
     compile.arg(&temp_ll).arg("-o").arg(&temp_obj);
     let compile_status = compile.status().map_err(|error| {
         let _ = fs::remove_file(&temp_ll);
@@ -245,6 +267,10 @@ pub(super) fn emit_llvm_artifact(
                 let runtime = linker::runtime_library()?;
                 command.arg(runtime);
                 command.args(linker::host_runtime_link_args());
+                #[cfg(target_os = "linux")]
+                command.arg("-Wl,--gc-sections");
+                #[cfg(target_os = "macos")]
+                command.arg("-Wl,-dead_strip");
                 command.arg("-o").arg(output);
                 let status = command.status().map_err(|error| {
                     CliFailure::operational(
@@ -351,6 +377,12 @@ pub(super) fn emit_native_artifact(
         (target, optimization)
     };
 
+    let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+        flags.cpu.as_deref(),
+        flags.target_feature.as_deref(),
+    )
+    .map_err(CliFailure::usage)?;
+
     if profile == artifact::NativeProfile::Dev && !debug_info {
         let layout = artifact::layout(&ctx.root, profile.directory());
         let cgu_cache_dir = layout.incremental.join("cgu");
@@ -362,6 +394,7 @@ pub(super) fn emit_native_artifact(
                 type_check.type_info.as_ref(),
                 &target,
                 optimization,
+                &cpu_config,
                 toolchain_fingerprint.as_ref(),
                 &cgu_cache_dir,
                 cgu_trust,
@@ -540,11 +573,11 @@ pub(super) fn emit_native_artifact(
         return Ok(CliSuccess::Done);
     }
 
-    let backend_impl =
-        arandu_backend_cranelift::CraneliftObjectBackend::for_target_with_optimization(
-            target,
-            optimization,
-        );
+    let backend_impl = arandu_backend_cranelift::CraneliftObjectBackend::for_target_with_config(
+        target,
+        optimization,
+        &cpu_config,
+    );
     let backend_impl = match backend_impl {
         Ok(b) => b,
         Err(diag) => return Err(diagnostics_failure(std::iter::once(diag), &filepath)),

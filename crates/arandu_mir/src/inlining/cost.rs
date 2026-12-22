@@ -4,8 +4,26 @@ use crate::SymbolId;
 use crate::amir::{AmirFunc, AmirOperand, AmirStmt, AmirTerminator, BlockId};
 use rustc_hash::FxHashSet;
 
-/// Default maximum statement/operation budget for inlining a leaf function.
+/// Default maximum statement/operation budget for inlining a leaf function (`O1`).
 pub const INLINE_LEAF_BUDGET: usize = 32;
+
+/// Expanded leaf/wrapper inlining budget for release builds (`O2`).
+pub const INLINE_LEAF_BUDGET_O2: usize = 48;
+
+/// Bonus reduction per compile-time constant argument at a call site.
+const CONSTANT_ARG_BONUS: usize = 2;
+
+/// Computes effective call-site inlining cost, prioritizing sites where constant
+/// arguments unlock downstream constant propagation / DCE after splicing.
+#[must_use]
+pub fn call_site_effective_cost(base_cost: usize, args: &[AmirOperand]) -> usize {
+    let const_bonus = args
+        .iter()
+        .filter(|arg| matches!(arg, AmirOperand::Constant(_)))
+        .count()
+        .saturating_mul(CONSTANT_ARG_BONUS);
+    base_cost.saturating_sub(const_bonus).max(1)
+}
 
 /// Maximum number of basic blocks allowed in an inlinable leaf function.
 /// Short-circuit predicates and small branch-only classification helpers can
@@ -160,9 +178,10 @@ fn evaluate_inlining(
                 }
                 AmirStmt::Assign { .. } => total_cost += 1,
                 AmirStmt::Store { .. } => total_cost += 1,
-                AmirStmt::Free(_) | AmirStmt::ArenaRewind(_) | AmirStmt::Destroy(_) => {
-                    total_cost += 1
-                }
+                AmirStmt::Free(_)
+                | AmirStmt::ArenaRewind(_)
+                | AmirStmt::Destroy(_)
+                | AmirStmt::VectorStoreUnaligned { .. } => total_cost += 1,
                 AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
             }
         }
@@ -177,6 +196,50 @@ fn evaluate_inlining(
     }
 
     Some(total_cost)
+}
+
+/// Returns `true` for very small acyclic single-call wrappers (`<= 4` blocks,
+/// `<= 12` effective statements, at most 1 non-intrinsic call) so thin adapters
+/// like `String.pushStr` / `HashMap.getOrDefault` / `SmallVec4.getCopy` inline
+/// cleanly without multiplying nested call counts.
+#[must_use]
+pub fn is_thin_single_call_wrapper(
+    func: &AmirFunc,
+    inline_intrinsics: &FxHashSet<SymbolId>,
+) -> bool {
+    if func.blocks.is_empty() || func.blocks.len() > 4 || has_cycles(func) {
+        return false;
+    }
+    let mut effective_stmts = 0usize;
+    let mut non_intrinsic_calls = 0usize;
+    for block in &func.blocks {
+        if matches!(block.terminator, AmirTerminator::Suspend { .. }) {
+            return false;
+        }
+        for instr_id in block.statements.iter_ids::<crate::amir::InstrId>() {
+            let Some(stmt) = func.stmts.get(instr_id) else {
+                return false;
+            };
+            match stmt {
+                AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
+                AmirStmt::Call {
+                    callee: AmirOperand::FunctionRef(sym),
+                    ..
+                } if inline_intrinsics.contains(sym) => {
+                    effective_stmts += 1;
+                }
+                AmirStmt::Call { .. } => {
+                    non_intrinsic_calls += 1;
+                    effective_stmts += 1;
+                }
+                _ => effective_stmts += 1,
+            }
+            if non_intrinsic_calls > 1 || effective_stmts > 12 {
+                return false;
+            }
+        }
+    }
+    non_intrinsic_calls <= 1
 }
 
 /// Detects if `func` contains any cycles (loops) in its control flow graph.

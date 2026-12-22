@@ -206,6 +206,27 @@ static void ar_rt_free_aligned(uint8_t *pointer, size_t size, size_t align) {{
         return;
     }}
     free(((void**)pointer)[-1]);
+}}
+
+static uint8_t *ar_rt_realloc_aligned(uint8_t *pointer, size_t old_size, size_t new_size, size_t align) {{
+    if (align == 0 || (align & (align - 1)) != 0) {{
+        return NULL;
+    }}
+    if (new_size == 0) {{
+        ar_rt_free_aligned(pointer, old_size, align);
+        return NULL;
+    }}
+    if (!pointer || old_size == 0) {{
+        return ar_rt_alloc_aligned(new_size, align);
+    }}
+    uint8_t *next = ar_rt_alloc_aligned(new_size, align);
+    if (!next) {{
+        return NULL;
+    }}
+    size_t copied = old_size < new_size ? old_size : new_size;
+    memcpy(next, pointer, copied);
+    ar_rt_free_aligned(pointer, old_size, align);
+    return next;
 }}"#
         );
     }

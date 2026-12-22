@@ -40,9 +40,15 @@ impl Mutation {
         let value = seed % 127 + 1;
         let (valid, from, to, expected) = match self {
             Self::GuardedWildcard | Self::GuardedBinding => (
-                format!("enum Color {{ Red, Blue }}\nfunc pick(c: Color): int {{ return match c {{ _ => {value} }} }}\n"),
+                format!(
+                    "enum Color {{ Red, Blue }}\nfunc pick(c: Color): int {{ return match c {{ _ => {value} }} }}\n"
+                ),
                 "_ =>",
-                if self == Self::GuardedWildcard { "_ if false =>" } else { "value if false =>" },
+                if self == Self::GuardedWildcard {
+                    "_ if false =>"
+                } else {
+                    "value if false =>"
+                },
                 DiagCode::T024NonExhaustiveMatch,
             ),
             Self::MissingBrace => (
@@ -58,7 +64,9 @@ impl Mutation {
                 DiagCode::LX001UnterminatedString,
             ),
             Self::RuntimeCapture => (
-                format!("func main(): int {{ let outside = {value}; return comptime ({value} + 1) }}\n"),
+                format!(
+                    "func main(): int {{ let outside = {value}; return comptime ({value} + 1) }}\n"
+                ),
                 "return comptime (",
                 "return comptime (outside + ",
                 DiagCode::T043ComptimeRuntimeCapture,

@@ -282,9 +282,10 @@ impl LowerCtx<'_> {
                             format!("cannot lower field projection `{name}`: symbol not resolved"),
                             *span,
                         )),
-                        HirPlaceSuffix::Index { expr, .. } => Ok(AmirProjection::Index(
-                            this.lower_expr(*expr, None, symbols)?,
-                        )),
+                        HirPlaceSuffix::Index { expr, .. } => Ok(AmirProjection::Index {
+                            index: this.lower_expr(*expr, None, symbols)?,
+                            in_bounds: false,
+                        }),
                         HirPlaceSuffix::Deref { .. } => Ok(AmirProjection::Deref),
                     })
                     .collect();
@@ -414,7 +415,10 @@ impl LowerCtx<'_> {
                         projections: projections.clone().into(),
                     };
                     self.check_vec_index(&container, &container_ty, index, index_ty, symbols)?;
-                    AmirProjection::Index(index)
+                    AmirProjection::Index {
+                        index,
+                        in_bounds: false,
+                    }
                 }
                 HirPlaceSuffix::Deref { .. } => AmirProjection::Deref,
             };

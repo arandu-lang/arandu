@@ -2879,3 +2879,286 @@ public func pick_never(cond: bool): int {
     };
     assert_eq!(observed, 77);
 }
+
+#[test]
+fn jit_cold_wrapper_calling_cold_in_entry_block_passes_verifier() {
+    let src = r#"
+@Cold
+func inner_cold(): int {
+    return 99
+}
+
+@Cold
+func outer_cold(): int {
+    return inner_cold()
+}
+
+public func main_cold(trigger: bool): int {
+    if trigger {
+        return outer_cold()
+    }
+    return 7
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend
+        .compile(&amir, &symbols, &type_info)
+        .expect("cold wrapper calling @Cold in entry block must pass Cranelift verifier");
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn(u8) -> i64 = module.get_fn("main_cold").unwrap();
+        f(0)
+    };
+    assert_eq!(observed, 7);
+}
+
+#[test]
+fn jit_void_generic_ref_and_deref() {
+    let src = r#"
+func mkVoid(): void {
+    return
+}
+
+func helper<A, B>(a: A, b: B): B {
+    let mut mut_a: A = a
+    let r: ref A = ref mut_a
+    let _loaded: A = *r
+    return b
+}
+
+public func main_void_ref(): int {
+    return helper<void, int>(mkVoid(), 42)
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend
+        .compile(&amir, &symbols, &type_info)
+        .expect("&void local stack slot and deref must compile cleanly in Cranelift");
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_void_ref").unwrap();
+        f()
+    };
+    assert_eq!(observed, 42);
+}
+
+#[test]
+fn jit_ptr_write_u8_const_does_not_clobber_adjacent_bytes() {
+    let src = r#"
+const TAG: u8 = 0x80 as u8
+
+extern "arandu-intrinsic" {
+    func ptrWrite<T>(p: ptr[T], val: T): void
+}
+
+public func main_ptr_write_u8(): int {
+    let mut buf: [4]u8 = [0x11 as u8, 0x22 as u8, 0x33 as u8, 0x44 as u8]
+    unsafe {
+        let p = (mut ref buf[0]) as ptr[u8]
+        ptrWrite<u8>(p, TAG)
+    }
+    if buf[0] != (0x80 as u8) { return 1 }
+    if buf[1] != (0x22 as u8) { return 2 }
+    if buf[2] != (0x33 as u8) { return 3 }
+    if buf[3] != (0x44 as u8) { return 4 }
+    return 0
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend.compile(&amir, &symbols, &type_info).unwrap();
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_ptr_write_u8").unwrap();
+        f()
+    };
+    assert_eq!(observed, 0);
+}
+
+#[test]
+fn jit_bulk_memory_intrinsics_write_bytes_and_copy_non_overlapping() {
+    let src = r#"
+extern "arandu-intrinsic" {
+    func copyNonOverlapping<T>(dst: ptr[T], src: ptr[T], count: usize): void
+    func writeBytes<T>(dst: ptr[T], val: u8, count: usize): void
+}
+
+public func main_bulk_mem(): int {
+    let mut bytes: [8]u8 = [1 as u8; 8]
+    unsafe {
+        let null_u8: ptr[u8] = nil
+        writeBytes<u8>(null_u8, 0xAA as u8, 0 as usize)
+        let bp = (mut ref bytes[0]) as ptr[u8]
+        writeBytes<u8>(bp, 0x5A as u8, 8 as usize)
+    }
+    if bytes[0] != (0x5A as u8) || bytes[7] != (0x5A as u8) { return 1 }
+
+    let src_words: [4]u64 = [10 as u64, 20 as u64, 30 as u64, 40 as u64]
+    let mut dst_words: [4]u64 = [0 as u64; 4]
+    unsafe {
+        let sp = (ref src_words[0]) as ptr[u64]
+        let dp = (mut ref dst_words[0]) as ptr[u64]
+        copyNonOverlapping<u64>(dp, sp, 4 as usize)
+    }
+    if dst_words[0] != (10 as u64) || dst_words[3] != (40 as u64) { return 2 }
+    return 0
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend.compile(&amir, &symbols, &type_info).unwrap();
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_bulk_mem").unwrap();
+        f()
+    };
+    assert_eq!(observed, 0);
+}
+
+#[test]
+fn jit_inline_copy_non_overlapping_lengths_and_large_stack_promotion() {
+    let src = r#"
+extern "arandu-intrinsic" {
+    func copyNonOverlapping<T>(dst: ptr[T], src: ptr[T], count: usize): void
+    func writeBytes<T>(dst: ptr[T], val: u8, count: usize): void
+}
+
+struct Big1900 {
+    bytes: [1900]u8
+}
+
+func test_copy_len(n: usize): bool {
+    let mut src: [72]u8 = [0 as u8; 72]
+    let mut dst: [72]u8 = [0xAA as u8; 72]
+    let mut i: usize = 0 as usize
+    while i < 72 as usize {
+        src[i] = ((i + 1) as u8)
+        i = i + 1 as usize
+    }
+    unsafe {
+        let sp = (ref src[0]) as ptr[u8]
+        let dp = (mut ref dst[0]) as ptr[u8]
+        copyNonOverlapping<u8>(dp, sp, n)
+    }
+    i = 0 as usize
+    while i < n {
+        if dst[i] != ((i + 1) as u8) { return false }
+        i = i + 1 as usize
+    }
+    while i < 72 as usize {
+        if dst[i] != (0xAA as u8) { return false }
+        i = i + 1 as usize
+    }
+    return true
+}
+
+public func main_inline_bulk(): int {
+    let lens: [16]usize = [
+        0 as usize, 1 as usize, 2 as usize, 3 as usize,
+        4 as usize, 5 as usize, 7 as usize, 8 as usize,
+        9 as usize, 15 as usize, 16 as usize, 17 as usize,
+        31 as usize, 32 as usize, 33 as usize, 64 as usize
+    ]
+    let mut idx = 0
+    while idx < 16 {
+        if !test_copy_len(lens[idx as usize]) {
+            return idx + 1
+        }
+        idx = idx + 1
+    }
+
+    let mut const_buf: [27]u8 = [0 as u8; 27]
+    unsafe {
+        writeBytes<u8>((mut ref const_buf[0]) as ptr[u8], 0x5C as u8, 27 as usize)
+    }
+    if const_buf[0] != (0x5C as u8) || const_buf[26] != (0x5C as u8) {
+        return 100
+    }
+
+    let big = Big1900 { bytes: [0 as u8; 1900] }
+    if big.bytes[1899] != (0 as u8) {
+        return 101
+    }
+    return 0
+}
+"#;
+    let (amir, symbols, type_info) = compile_src_mono(src);
+    let backend = backend_for_test();
+    let module = backend.compile(&amir, &symbols, &type_info).unwrap();
+
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_inline_bulk").unwrap();
+        f()
+    };
+    assert_eq!(observed, 0);
+}
+
+#[test]
+fn cranelift_executes_inlined_multi_return_enum_struct_after_o1() {
+    let src = r#"
+    extern "arandu-intrinsic" {
+        func strSubslice(source: str, start: usize, len: usize): str
+    }
+
+    struct Pair {
+        a: i64,
+        b: i64,
+    }
+
+    enum MaybePair {
+        Some(Pair),
+        None,
+    }
+
+    func checked_add_pair(x: i64, y: i64): MaybePair {
+        if x < 0 {
+            return MaybePair.None
+        }
+        if x == 0 {
+            return MaybePair.Some(Pair { a: y, b: y + 1 })
+        }
+        return MaybePair.Some(Pair { a: x + y, b: x - y })
+    }
+
+    func slice_view(s: str): str {
+        unsafe { return strSubslice(s, 1 as usize, 3 as usize) }
+    }
+
+    public func main_wave6a(): i64 {
+        let mut acc: i64 = 0
+        let mut i: i64 = 0
+        while i < 10 {
+            match checked_add_pair(i, 3) {
+                MaybePair.Some(p) => { acc = acc + p.a + p.b }
+                MaybePair.None => { return -1 }
+            }
+            i = i + 1
+        }
+        if slice_view("xabcd") == "abc" {
+            return acc
+        }
+        return -2
+    }
+    "#;
+    let (mut amir, symbols, type_info) = compile_src_mono(src);
+    arandu_mir::optimize_amir_checked_with_level(
+        &mut amir,
+        &symbols,
+        &type_info.type_interner,
+        arandu_mir::OptLevel::O1,
+    )
+    .expect("O1 MIR optimization should preserve multi-return SSA");
+    for func in &amir.funcs {
+        arandu_mir::verify_ssa(func).expect("post-O1 SSA check");
+    }
+    let backend = backend_for_test();
+    let module = backend.compile(&amir, &symbols, &type_info).unwrap();
+    let observed = unsafe {
+        let f: unsafe extern "C" fn() -> i64 = module.get_fn("main_wave6a").unwrap();
+        f()
+    };
+    // i=0 => 3 + 4 = 7; i=1..9 => sum((i+3) + (i-3)) = sum(2i) = 2*(45) = 90 => total 97
+    assert_eq!(observed, 97);
+}

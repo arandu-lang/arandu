@@ -147,7 +147,7 @@ pub unsafe extern "C" fn ar_rt_native_thread_spawn(
         },
         entry: entry_fn,
     };
-    let Ok(id) = NEXT_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+    let Ok(id) = NEXT_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
     else {
         return 0;
     };

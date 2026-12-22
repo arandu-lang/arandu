@@ -37,14 +37,14 @@ import std.core.mem as mem
 import std.core.slice as slice
 
 extern "C" {
-    func ar_rt_alloc_aligned(size: usize, align: usize): ptr[u8]
-    func ar_rt_free_aligned(data: ptr[u8], size: usize, align: usize): void
     /// Fills buffer with hardware entropy from the host OS (/dev/urandom or BCryptGenRandom).
     func ar_rt_get_entropy(buf: ptr[u8], len: usize): int
 }
 
 func rotl64(x: u64, k: u64): u64 {
-    return (x << k) | (x >> ((64 as u64) - k))
+    unsafe {
+        return intrinsics.bitRotateLeft64(x, k as u32)
+    }
 }
 
 /// 64-bit generator used to expand seeds into 256-bit generator state.
@@ -133,40 +133,22 @@ public func Xoshiro256PlusPlus.fromEntropy(): Xoshiro256PlusPlus {
 
 /// Attempts to initialize a generator exclusively from OS entropy.
 public func Xoshiro256PlusPlus.tryFromEntropy(): Result<Xoshiro256PlusPlus, EntropyError> {
+    let mut words: [4]u64 = [0 as u64, 0 as u64, 0 as u64, 0 as u64]
     unsafe {
-        let raw = ar_rt_alloc_aligned(32 as usize, 1 as usize)
-        let nullp: ptr[u8] = nil
-        if raw != nullp {
-            let ret = ar_rt_get_entropy(raw, 32 as usize)
-            if ret == 0 {
-                let mut s0: u64 = 0 as u64
-                let mut s1: u64 = 0 as u64
-                let mut s2: u64 = 0 as u64
-                let mut s3: u64 = 0 as u64
-                let mut i: usize = 0
-                while i < 8 {
-                    let b0 = mem.ptrRead<u8>(mem.ptrOffset<u8>(raw, i as isize)) as u64
-                    let b1 = mem.ptrRead<u8>(mem.ptrOffset<u8>(raw, (i + 8) as isize)) as u64
-                    let b2 = mem.ptrRead<u8>(mem.ptrOffset<u8>(raw, (i + 16) as isize)) as u64
-                    let b3 = mem.ptrRead<u8>(mem.ptrOffset<u8>(raw, (i + 24) as isize)) as u64
-                    let shift = (i * 8) as u64
-                    s0 = s0 | (b0 << shift)
-                    s1 = s1 | (b1 << shift)
-                    s2 = s2 | (b2 << shift)
-                    s3 = s3 | (b3 << shift)
-                    i = i + 1
-                }
-                ar_rt_free_aligned(raw, 32 as usize, 1 as usize)
-                if s0 != (0 as u64) || s1 != (0 as u64) || s2 != (0 as u64) || s3 != (0 as u64) {
-                    return Result.Ok(Xoshiro256PlusPlus { s0: s0, s1: s1, s2: s2, s3: s3 })
-                }
-                return Result.Err(EntropyError.InvalidState)
-            }
-            ar_rt_free_aligned(raw, 32 as usize, 1 as usize)
+        let raw = intrinsics.addressOf<u64>(mut ref words[0]) as ptr[u8]
+        let ret = ar_rt_get_entropy(raw, 32 as usize)
+        if ret != 0 {
             return Result.Err(EntropyError.Unavailable)
         }
     }
-    return Result.Err(EntropyError.AllocationFailed)
+    let s0 = words[0]
+    let s1 = words[1]
+    let s2 = words[2]
+    let s3 = words[3]
+    if s0 != (0 as u64) || s1 != (0 as u64) || s2 != (0 as u64) || s3 != (0 as u64) {
+        return Result.Ok(Xoshiro256PlusPlus { s0: s0, s1: s1, s2: s2, s3: s3 })
+    }
+    return Result.Err(EntropyError.InvalidState)
 }
 
 /// Returns the next pseudorandom boolean value with equal 50% probability.
@@ -200,13 +182,29 @@ public func Xoshiro256PlusPlus.genRangeFloat(self: mut ref Xoshiro256PlusPlus, m
 public func Xoshiro256PlusPlus.nextBytes(self: mut ref Xoshiro256PlusPlus, dest: mut []u8): void {
     let len = slice.len<u8>(dest)
     let mut i: usize = 0
+    if len >= (8 as usize) {
+        let ptrBase = unsafe { intrinsics.addressOf<u8>(mut ref dest[0]) }
+        while len - i >= (8 as usize) {
+            let chunk = self.nextU64()
+            unsafe {
+                let dst = mem.ptrOffset<u8>(ptrBase, i as isize)
+                mem.copyNonOverlapping<u8>(
+                    dst,
+                    intrinsics.addressOfShared<u64>(ref chunk) as ptr[u8],
+                    8 as usize
+                )
+            }
+            i = i + (8 as usize)
+        }
+    }
     while i < len {
-        let chunk = self.nextU64()
+        let mut chunk = self.nextU64()
         let mut b: usize = 0
-        while b < 8 && i < len {
-            dest[i] = ((chunk >> (((b * 8) as u64))) & (0xff as u64)) as u8
-            i = i + 1
-            b = b + 1
+        while b < (8 as usize) && i < len {
+            dest[i] = (chunk & (0xff as u64)) as u8
+            chunk = chunk >> (8 as u64)
+            i = i + (1 as usize)
+            b = b + (1 as usize)
         }
     }
 }

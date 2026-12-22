@@ -129,8 +129,8 @@ impl<I: IdIndex> BitSet<I> {
                 return false;
             }
         }
-        for i in min_len..other.words.len() {
-            if other.words[i] != 0 {
+        for &word in &other.words[min_len..] {
+            if word != 0 {
                 return false;
             }
         }
@@ -170,9 +170,9 @@ impl<I: IdIndex> BitSet<I> {
                 changed = true;
             }
         }
-        for i in min_len..len_self {
-            if self.words[i] != 0 {
-                self.words[i] = 0;
+        for word in &mut self.words[min_len..] {
+            if *word != 0 {
+                *word = 0;
                 changed = true;
             }
         }

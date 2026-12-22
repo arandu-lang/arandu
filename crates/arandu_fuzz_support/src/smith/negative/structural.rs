@@ -374,9 +374,15 @@ fn generated(seed: u64) -> String {
         let value = bytes[usize::from(index) + 1] % 31 + 1;
         let denominator = value % 7 + 1;
         let body = match index % 3 {
-            0 => "if input > 0 { let nested: int = values[0]; return nested } else { return values[1] }",
-            1 => "let mut total: int = 0; let mut i: int = 0; while i < 2 { let nested: int = values[i]; total += nested; i += 1 }; return total",
-            _ => "if input > 0 { if input > 2 { let nested: int = values[0]; return nested }; return values[1] }; return quotient",
+            0 => {
+                "if input > 0 { let nested: int = values[0]; return nested } else { return values[1] }"
+            }
+            1 => {
+                "let mut total: int = 0; let mut i: int = 0; while i < 2 { let nested: int = values[i]; total += nested; i += 1 }; return total"
+            }
+            _ => {
+                "if input > 0 { if input > 2 { let nested: int = values[0]; return nested }; return values[1] }; return quotient"
+            }
         };
         source.push_str(&format!("func helper_{index}(input: int): int {{ let local: int = input + {value}; let quotient: int = local / {denominator}; let values = [quotient, local]; {body} }}\n"));
     }
@@ -575,7 +581,10 @@ mod tests {
             "func main(): float { return 2.0 / 1.0 }",
             "func main(): int { let values: [comptime (2)]int = [1, 2]; return values[0] / 1 }",
         ] {
-            assert!(matches!(verify_source(source, Some("zero-divisor")), Err(NegativeSourceError::NoEligibleMutation(_))));
+            assert!(matches!(
+                verify_source(source, Some("zero-divisor")),
+                Err(NegativeSourceError::NoEligibleMutation(_))
+            ));
         }
         assert!(matches!(
             verify_source(

@@ -22,6 +22,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         for (index, param) in params.iter().enumerate() {
             let ty = self.module.interner.resolve(param.ty);
             let ty_text = self.module.llvm_ty(&ty)?;
+            if ty_text == "void" || self.module.is_void(&ty) {
+                self.bind_temp(param.id, TypedValue::new("void".to_owned(), String::new()))?;
+                continue;
+            }
             let mut entries = Vec::with_capacity(incoming.len());
             let mut seen = Vec::new();
             for (predecessor, args) in &incoming {
@@ -169,6 +173,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 let ty = self.temp_type(*lhs);
                 let result = self.destination(*lhs);
                 self.emit_rvalue(&result, &ty, rhs, Some(*lhs))?;
+                self.current_stmt_id = None;
                 if let Some(slot) = self.temp_slot(*lhs).map(str::to_owned) {
                     let ty_text = self.temp_llvm_ty[lhs.as_usize()]
                         .clone()
@@ -185,9 +190,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 Ok(())
             }
             AmirStmt::Store { lhs, rhs } => {
-                let (address, ty) = self.place(lhs)?;
+                let (address, ty, owner_info) = self.place_with_owner(lhs)?;
                 let value = self.operand(rhs, &ty)?;
-                self.store_value(&address, &value, &ty)
+                let suffix = self.mem_field_metadata_suffix(owner_info.as_ref(), &ty);
+                self.store_value_with_suffix(&address, &value, &ty, &suffix)
             }
             AmirStmt::Call {
                 lhs, callee, args, ..
@@ -239,6 +245,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     checkpoint.render()
                 ));
                 Ok(())
+            }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                self.emit_vector_store_unaligned(dest, value)
             }
             AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => Ok(()),
         }

@@ -171,6 +171,10 @@ fn collect_moved_origins_for_stmt(
                 record_op(arg);
             }
         }
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            record_op(dest);
+            record_op(value);
+        }
         AmirStmt::Destroy(_)
         | AmirStmt::StorageLive(_)
         | AmirStmt::StorageDead(_)

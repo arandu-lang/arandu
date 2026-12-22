@@ -126,6 +126,9 @@ mod cli_syn2_syn4;
 #[path = "cli_suite/cli_test_adversarial.rs"]
 mod cli_test_adversarial;
 
+#[path = "cli_suite/cli_test_daemon.rs"]
+mod cli_test_daemon;
+
 #[path = "cli_suite/cli_typed_holes.rs"]
 mod cli_typed_holes;
 
@@ -175,3 +178,9 @@ mod cli_big_simd;
 
 #[path = "cli_suite/cli_bigint_oracle.rs"]
 mod cli_bigint_oracle;
+
+#[path = "cli_suite/cli_simd_v2.rs"]
+mod cli_simd_v2;
+
+#[path = "cli_suite/cli_target_feature.rs"]
+mod cli_target_feature;

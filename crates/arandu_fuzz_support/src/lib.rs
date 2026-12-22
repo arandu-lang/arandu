@@ -12,6 +12,7 @@ pub mod host_diff;
 mod incremental;
 mod lsp_session;
 mod module_graph;
+pub mod opt_fuzz;
 pub mod process_job;
 mod runtime_abi;
 pub mod shrinker;

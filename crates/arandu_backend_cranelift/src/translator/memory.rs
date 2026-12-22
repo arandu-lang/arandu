@@ -310,6 +310,19 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         }
     }
 
+    pub(super) fn memset_func_id(&mut self) -> Option<FuncId> {
+        match self.resolve_function("memset") {
+            Some(func_id) => Some(func_id),
+            None => {
+                self.record_ice(
+                    "memset was not declared in the JIT module",
+                    self.func_span(),
+                );
+                None
+            }
+        }
+    }
+
     pub(super) fn memcmp_func_id(&mut self) -> Option<FuncId> {
         match self.resolve_function("memcmp") {
             Some(func_id) => Some(func_id),

@@ -17,7 +17,7 @@ use crate::artifact::{self, NativeProfile};
 use crate::cli_error::CliFailure;
 use crate::incremental::compiler_artifacts::compiler_artifact_path;
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 const FINGERPRINT_FILENAME: &str = "session-fingerprint.json";
 
 /// One external input participating in the end-to-end build closure.
@@ -75,6 +75,7 @@ pub struct SessionFingerprint {
     pub profile: String,
     pub backend: String,
     pub target: String,
+    pub cpu_config: String,
     pub pointer_width: u64,
     pub ctfe_limits: [u64; 3],
     pub opt: bool,
@@ -136,6 +137,7 @@ pub struct SessionConfig<'a> {
     pub ctfe_limits: arandu_query::ctfe::CtfeLimits,
     pub opt: bool,
     pub debug_info: bool,
+    pub cpu_config: &'a str,
     pub toolchain: &'a str,
     pub manifest_path: &'a Path,
     pub extra_inputs: &'a [IncrementalInput],
@@ -150,6 +152,7 @@ struct SessionIdentity<'a> {
     profile: &'a str,
     backend: &'a str,
     target: &'a str,
+    cpu_config: &'a str,
     pointer_width: u64,
     ctfe_limits: [u64; 3],
     opt: bool,
@@ -168,6 +171,7 @@ fn session_configuration_changed(
         || session.profile != current.profile
         || session.backend != current.backend
         || session.target != current.target
+        || session.cpu_config != current.cpu_config
         || session.pointer_width != current.pointer_width
         || session.ctfe_limits != current.ctfe_limits
         || session.opt != current.opt
@@ -208,6 +212,7 @@ pub fn check_incremental(config: &SessionConfig<'_>) -> IncrementalCheck {
             profile: config.profile.directory(),
             backend: config.backend,
             target: &layout.triple,
+            cpu_config: config.cpu_config,
             pointer_width: config.pointer_width,
             ctfe_limits: budget_key(config.ctfe_limits),
             opt: config.opt,
@@ -369,6 +374,7 @@ pub fn record_session(
         profile: config.profile.directory().to_owned(),
         backend: config.backend.to_owned(),
         target: layout.triple,
+        cpu_config: config.cpu_config.to_owned(),
         pointer_width: config.pointer_width,
         ctfe_limits: budget_key(config.ctfe_limits),
         opt: config.opt,
@@ -628,6 +634,7 @@ mod tests {
             opt: false,
             debug_info: false,
             toolchain: "test",
+            cpu_config: "cpu=baseline;features=",
             manifest_path: &manifest,
             extra_inputs: &inputs,
             target_triple: None,
@@ -682,6 +689,7 @@ mod tests {
             profile: "debug".to_owned(),
             backend: backend.to_owned(),
             target: "x86_64-unknown-linux-gnu".to_owned(),
+            cpu_config: "cpu=baseline;features=".to_owned(),
             pointer_width: 8,
             ctfe_limits: [1, 2, 3],
             opt: false,
@@ -711,6 +719,7 @@ mod tests {
             profile: &session.profile,
             backend,
             target: &session.target,
+            cpu_config: &session.cpu_config,
             pointer_width: session.pointer_width,
             ctfe_limits: session.ctfe_limits,
             opt: session.opt,
@@ -735,9 +744,15 @@ mod tests {
             &identity_for(&llvm, "llvm", "clang version 18.1.0")
         ));
         let mut stale = llvm.clone();
-        stale.schema_version = 6;
+        stale.schema_version = 7;
         assert!(session_configuration_changed(
             &stale,
+            &identity_for(&llvm, "llvm", "clang version 18.1.0")
+        ));
+        let mut diff_cpu = llvm.clone();
+        diff_cpu.cpu_config = "cpu=x86-64-v3;features=+avx2".to_owned();
+        assert!(session_configuration_changed(
+            &diff_cpu,
             &identity_for(&llvm, "llvm", "clang version 18.1.0")
         ));
     }

@@ -401,6 +401,10 @@ pub fn function_scratch_safe(
                     | AmirRvalue::VectorInsertLane { .. }
                     | AmirRvalue::VectorBitmask { .. }
                     | AmirRvalue::VectorLoadUnaligned { .. }
+                    | AmirRvalue::VectorUnary { .. }
+                    | AmirRvalue::VectorShift { .. }
+                    | AmirRvalue::VectorFma { .. }
+                    | AmirRvalue::VectorReduce { .. }
                     | AmirRvalue::Use(_)
                     | AmirRvalue::Binary { .. }
                     | AmirRvalue::Unary { .. }
@@ -417,6 +421,7 @@ pub fn function_scratch_safe(
                     | AmirRvalue::SliceView { .. }
                     | AmirRvalue::SliceSubslice { .. }
                     | AmirRvalue::StrBytes { .. }
+                    | AmirRvalue::StrSubslice { .. }
                     | AmirRvalue::StrView { .. }
                     | AmirRvalue::Alloc(_)
                     | AmirRvalue::Load(_)
@@ -491,6 +496,7 @@ pub fn function_scratch_safe(
                 | AmirStmt::Destroy(_)
                 | AmirStmt::StorageLive(_)
                 | AmirStmt::StorageDead(_)
+                | AmirStmt::VectorStoreUnaligned { .. }
                 | AmirStmt::Nop => true,
             };
             if !safe {

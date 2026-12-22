@@ -21,9 +21,19 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let slot = self.scratch_alloca(lhs_ty)?;
         let aggregate = self.module.llvm_ty(lhs_ty)?;
         let align = self.module.align_of(lhs_ty);
-        self.writer.line(format!(
-            "store {aggregate} zeroinitializer, ptr {slot}, align {align}"
-        ));
+        if layout.size > 32 {
+            self.module.require_memset();
+            let memset = self.module.memset_intrinsic();
+            let len_ty = self.module.ptr_int_ty();
+            self.writer.line(format!(
+                "call void @{memset}(ptr align {align} {slot}, i8 0, {len_ty} {}, i1 false)",
+                layout.size
+            ));
+        } else {
+            self.writer.line(format!(
+                "store {aggregate} zeroinitializer, ptr {slot}, align {align}"
+            ));
+        }
         match layout.tag_encoding {
             Some(TagEncoding::PointerTag {
                 tag_mask,
@@ -256,6 +266,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         // Scalars / pointers load by value. Everything else uses Cranelift's
         // pointer-repr into the enum payload so a later coerce can copy the
         // full destination layout (e.g. thin AMIR projection → BumpArena).
+        if self.module.is_void(lhs_ty) {
+            return self.assign_coerced(
+                result,
+                TypedValue::new("void".to_owned(), String::new()),
+                lhs_ty,
+            );
+        }
         if self.module.is_pointer(lhs_ty) {
             let align = self.module.pointer_align();
             let loaded = self.new_value();

@@ -188,6 +188,18 @@ fn lower_decl_with_body(
             if annotations.contains(crate::attributes::AnnotationId::Cold) {
                 type_check.symbols_mut().cold_functions.insert(symbol);
             }
+            if annotations.contains(crate::attributes::AnnotationId::TargetFeature)
+                && let Some(features) = type_check
+                    .type_info
+                    .target_feature_functions
+                    .get(&symbol)
+                    .cloned()
+            {
+                type_check
+                    .symbols_mut()
+                    .target_feature_functions
+                    .insert(symbol, features);
+            }
             Ok(Some(HirDecl::Func(HirFunc {
                 symbol,
                 params,

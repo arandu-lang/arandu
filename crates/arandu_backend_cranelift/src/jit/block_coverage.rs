@@ -54,7 +54,7 @@ pub(crate) struct BlockCoverageSession {
 impl BlockCoverageSession {
     pub(crate) fn new(program: &arandu_middle::amir::AmirProgram) -> Option<Arc<Self>> {
         let id = NEXT_SESSION_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
             })
             .ok()?;

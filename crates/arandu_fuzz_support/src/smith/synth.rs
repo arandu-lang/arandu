@@ -506,9 +506,13 @@ pub fn synthesize_with_oracle(seed: u64) -> SynthesizedProgram {
     // static tree checks parent-first exclusion in real Smith runs, not only
     // in a separate hand-picked unit fixture.
     let (static_body, static_expected) = gen_comptime_if_node(&mut Rng::new(seed), 0, 3);
-    let source = replace_once(source, "func main(): int {", &format!(
-        "func smith_static_tree(): int {{\n{static_body}\n}}\n\nfunc main(): int {{\n    if smith_static_tree() != {static_expected} {{ return -1000060 }}"
-    ));
+    let source = replace_once(
+        source,
+        "func main(): int {",
+        &format!(
+            "func smith_static_tree(): int {{\n{static_body}\n}}\n\nfunc main(): int {{\n    if smith_static_tree() != {static_expected} {{ return -1000060 }}"
+        ),
+    );
     SynthesizedProgram {
         source,
         expected_result,
@@ -524,14 +528,28 @@ pub fn synthesize_staged_arrays_and_casts(seed: u64) -> SynthesizedProgram {
     let count = i32::from(bytes[1] % 8 + 1);
     let expected_result = (value * 2 + 1) * count;
     let conversion = match seed % 8 {
-        0 => "let wide: u64 = 9223372036854775808; let real = wide as f64; if real != 9223372036854775808.0 || real as u64 != wide { return -1000062 }",
-        1 => "let wide: u64 = 18446744073709549568; let real = wide as f64; if real != 18446744073709549568.0 || real as u64 != wide { return -1000063 }",
-        2 => "let wide: i64 = -9223372036854775808; let real = wide as f64; if real != -9223372036854775808.0 || real as i64 != wide { return -1000064 }",
-        3 => "let wide: u32 = 2147483648; let real = wide as f32; if real != 2147483648.0 || real as u32 != wide { return -1000065 }",
-        4 => "let wide: i32 = -2147483648; let real = wide as f32; if real != -2147483648.0 || real as i32 != wide { return -1000066 }",
-        5 => "let real: f64 = 255.75; let narrow = real as u8; if narrow != 255 { return -1000067 }",
+        0 => {
+            "let wide: u64 = 9223372036854775808; let real = wide as f64; if real != 9223372036854775808.0 || real as u64 != wide { return -1000062 }"
+        }
+        1 => {
+            "let wide: u64 = 18446744073709549568; let real = wide as f64; if real != 18446744073709549568.0 || real as u64 != wide { return -1000063 }"
+        }
+        2 => {
+            "let wide: i64 = -9223372036854775808; let real = wide as f64; if real != -9223372036854775808.0 || real as i64 != wide { return -1000064 }"
+        }
+        3 => {
+            "let wide: u32 = 2147483648; let real = wide as f32; if real != 2147483648.0 || real as u32 != wide { return -1000065 }"
+        }
+        4 => {
+            "let wide: i32 = -2147483648; let real = wide as f32; if real != -2147483648.0 || real as i32 != wide { return -1000066 }"
+        }
+        5 => {
+            "let real: f64 = 255.75; let narrow = real as u8; if narrow != 255 { return -1000067 }"
+        }
         6 => "let narrow: u8 = 255; let real = narrow as f32; if real != 255.0 { return -1000068 }",
-        _ => "let narrow: i8 = -128; let real = narrow as f64; if real != -128.0 { return -1000069 }",
+        _ => {
+            "let narrow: i8 = -128; let real = narrow as f64; if real != -128.0 { return -1000069 }"
+        }
     };
     SynthesizedProgram {
         source: format!(
@@ -932,7 +950,6 @@ fn add_seeded_slice_iter_case(source: String, seed: u64, base: i64) -> String {
             "    if !gen_empty_sub_oob2_ok {{ return -1000107 }}\n",
             "    if !gen_empty_split_zero_ok {{ return -1000108 }}\n",
             "    if !gen_empty_split_oob_ok {{ return -1000109 }}\n",
-
             // Phase 2: Capacidade pré-alocada (8), quase cheia (7) e cheia (8), cortes extremos
             "    let mut gen_cap_v = vec.Vec<int>.withCapacity(8 as usize)\n",
             "    gen_cap_v.push({v0})\n",
@@ -979,7 +996,6 @@ fn add_seeded_slice_iter_case(source: String, seed: u64, base: i64) -> String {
             "    if !gen_cut_tail {{ return -1000115 }}\n",
             "    if !gen_cut_extending {{ return -1000116 }}\n",
             "    if !gen_cut_oob_start {{ return -1000117 }}\n",
-
             // Phase 3: splitAt disjoint windows & múltiplas partes simultâneas
             "    let gen_split_0 = match slice.splitAt<int>(gen_full_s, 0 as usize) {{\n",
             "        Some(sp) => slice.len<int>(sp.left) == (0 as usize) && slice.len<int>(sp.right) == (8 as usize) && sp.right[0] == {v0} && sp.right[7] == {v7}\n",
@@ -1001,7 +1017,6 @@ fn add_seeded_slice_iter_case(source: String, seed: u64, base: i64) -> String {
             "    if !gen_split_8 {{ return -1000119 }}\n",
             "    if !gen_split_oob {{ return -1000120 }}\n",
             "    if !gen_split_mid {{ return -1000121 }}\n",
-
             // Phase 4: Ciclo de vida e mutação pós-corte (pop 8o, novo corte, destruição)
             "    let gen_popped = gen_cap_v.pop()\n",
             "    let gen_pop_ok = match gen_popped {{\n",
@@ -1017,7 +1032,6 @@ fn add_seeded_slice_iter_case(source: String, seed: u64, base: i64) -> String {
             "    if !gen_pop_ok {{ return -1000122 }}\n",
             "    if !gen_re_len_ok {{ return -1000123 }}\n",
             "    if !gen_re_last_ok {{ return -1000124 }}\n",
-
             // Phase 5: Cadeias de iteradores e transferência de ownership
             "    let gen_chain_take = iter.take(make_range_iter({v0}, {v0} + 10), 8 as uint)\n",
             "    let gen_chain_skip = iter.skip(gen_chain_take, 2 as uint)\n",
@@ -1050,7 +1064,6 @@ fn add_seeded_slice_iter_case(source: String, seed: u64, base: i64) -> String {
             "    if !gen_enum_1 {{ return -1000128 }}\n",
             "    if !gen_enum_2 {{ return -1000129 }}\n",
             "    if !gen_enum_end {{ return -1000130 }}\n",
-
             // Phase 6: Pipelines com término antecipado, exaustão e over-skipping
             "    let mut gen_break_it = iter.take(make_range_iter({v0}, {v0} + 10), 5 as uint)\n",
             "    let mut gen_break_sum: int = 0\n",
@@ -1176,7 +1189,6 @@ fn add_seeded_option_result_cmp_case(source: String, seed: u64, base: i64) -> St
             "        None => false\n",
             "    }}\n",
             "    if !gen_nested_none_ok {{ return -1000206 }}\n",
-
             // 2. Result checks
             "    let gen_ok_res: Result<int, int> = Result.Ok({v0})\n",
             "    let gen_err_res: Result<int, int> = Result.Err({v1})\n",
@@ -1192,7 +1204,6 @@ fn add_seeded_option_result_cmp_case(source: String, seed: u64, base: i64) -> St
             "    if gen_ok_to_err.isSome() || !gen_ok_to_err.isNone() {{ return -1000213 }}\n",
             "    let gen_err_to_err = gen_err_res.err()\n",
             "    if !gen_err_to_err.isSome() || gen_err_to_err.unwrapOr(0) != {v1} {{ return -1000214 }}\n",
-
             // 3. Ordering enum & helpers
             "    if !cmp.Ordering.Less.isLess() || cmp.Ordering.Less.isEqual() || cmp.Ordering.Less.isGreater() {{ return -1000215 }}\n",
             "    if cmp.Ordering.Equal.isLess() || !cmp.Ordering.Equal.isEqual() || cmp.Ordering.Equal.isGreater() {{ return -1000216 }}\n",
@@ -1201,7 +1212,6 @@ fn add_seeded_option_result_cmp_case(source: String, seed: u64, base: i64) -> St
             "    if !cmp.Ordering.Equal.then(cmp.Ordering.Greater).isGreater() {{ return -1000219 }}\n",
             "    if !cmp.Ordering.Less.then(cmp.Ordering.Greater).isLess() {{ return -1000220 }}\n",
             "    if !cmp.Ordering.Greater.then(cmp.Ordering.Less).isGreater() {{ return -1000221 }}\n",
-
             // 4. Scalar comparison helpers
             "    if cmp.min({v0}, {v1}) != {v0} {{ return -1000222 }}\n",
             "    if cmp.min({v1}, {v0}) != {v0} {{ return -1000223 }}\n",
@@ -1210,7 +1220,6 @@ fn add_seeded_option_result_cmp_case(source: String, seed: u64, base: i64) -> St
             "    if cmp.clamp({v0} - 10, {v0}, {v1}) != {v0} {{ return -1000226 }}\n",
             "    if cmp.clamp({v0} + 5, {v0}, {v1}) != ({v0} + 5) {{ return -1000227 }}\n",
             "    if cmp.clamp({v1} + 10, {v0}, {v1}) != {v1} {{ return -1000228 }}\n",
-
             // 5. Generic Ord interface dispatch
             "    let gen_min_item = cmp.minBy(PriorityItem {{ priority: {v0}, payload: 100 }}, PriorityItem {{ priority: {v1}, payload: 200 }})\n",
             "    if gen_min_item.priority != {v0} || gen_min_item.payload != 100 {{ return -1000229 }}\n",
@@ -1298,28 +1307,23 @@ fn add_seeded_str_mem_case(source: String, seed: u64, base: i64) -> String {
             "        None => false\n",
             "    }}\n",
             "    if !gen_find_prefix_ok || !gen_find_mid_ok || !gen_find_none_ok || !gen_find_empty_ok || !gen_find_in_empty_ok || !gen_find_empty_in_empty_ok {{ return -1000306 }}\n",
-
             // 2. Memory intrinsics: sizeOf, alignOf
             "    if mem.sizeOf<int>() != 4 as usize || mem.alignOf<int>() != 4 as usize {{ return -1000307 }}\n",
             "    if mem.sizeOf<u8>() != 1 as usize || mem.alignOf<u8>() != 1 as usize {{ return -1000308 }}\n",
             "    if mem.sizeOf<u16>() != 2 as usize || mem.alignOf<u16>() != 2 as usize {{ return -1000309 }}\n",
             "    if mem.sizeOf<u64>() != 8 as usize || mem.alignOf<u64>() != 8 as usize {{ return -1000310 }}\n",
             "    if mem.sizeOf<usize>() < 4 as usize || mem.alignOf<usize>() < 4 as usize {{ return -1000311 }}\n",
-
             // 3. Memory value helpers: swap, replace, refWrite
             "    let mut gen_swap_a: int = {v0}\n",
             "    let mut gen_swap_b: int = {v1}\n",
             "    mem.swap<int>(mut ref gen_swap_a, mut ref gen_swap_b)\n",
             "    if gen_swap_a != {v1} || gen_swap_b != {v0} {{ return -1000312 }}\n",
-
             "    let mut gen_replace_dest: int = {v0}\n",
             "    let gen_old_val = mem.replace<int>(mut ref gen_replace_dest, {v2})\n",
             "    if gen_old_val != {v0} || gen_replace_dest != {v2} {{ return -1000313 }}\n",
-
             "    let mut gen_write_target: int = 0\n",
             "    mem.refWrite<int>(mut ref gen_write_target, {v0})\n",
             "    if gen_write_target != {v0} {{ return -1000314 }}\n",
-
             // 4. Raw pointer operations: ptrOffset, ptrRead, ptrWrite via heap slice
             "    let mut gen_mem_vec = vec.Vec<int>.new()\n",
             "    if !gen_mem_vec.tryPush({v0}).isOk() || !gen_mem_vec.tryPush({v1}).isOk() {{\n",

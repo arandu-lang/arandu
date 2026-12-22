@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use arandu_backend_cranelift::CraneliftBackend;
-use arandu_backend_llvm::emit_llvm_ir;
+use arandu_backend_llvm::{emit_llvm_ir, emit_llvm_ir_with_alias_metadata};
+use arandu_middle::alias_metadata::{FuncAliasMetadata, ProgramAliasMetadata};
 use arandu_middle::amir::{AmirProgram, VectorOp};
 use arandu_middle::types::VectorType;
 use arandu_semantics::{
@@ -471,8 +472,8 @@ func main(): int {
 }
 "#,
     );
-    assert!(ir.contains("sum_point([8 x i8]"));
-    assert!(ir.contains("define internal [8 x i8]"));
+    assert!(ir.contains("sum_point([2 x i32]"));
+    assert!(ir.contains("define internal [2 x i32]"));
     assert!(ir.contains("getelementptr inbounds i8"));
     verify(&ir);
     if let Some(code) = run(&ir) {
@@ -843,7 +844,7 @@ func shift(frame: Frame): Frame {
         "an 8-byte C struct crosses as one i64 lane:\n{ir}"
     );
     assert!(
-        ir.contains("alloca [8 x i8]"),
+        ir.contains("alloca [2 x i32]"),
         "the body must materialize the aggregate representation:\n{ir}"
     );
     assert!(
@@ -851,7 +852,7 @@ func shift(frame: Frame): Frame {
         "lanes are rebuilt through byte offsets:\n{ir}"
     );
     assert!(
-        !ir.contains("define [8 x i8] @shift"),
+        !ir.contains("define [2 x i32] @shift"),
         "the ABI lane type, not the memory representation, must appear in the signature:\n{ir}"
     );
     verify(&ir);
@@ -1183,8 +1184,8 @@ func main(): int {
         "expected @llvm.expect.i1 in LLVM IR:\n{ir}"
     );
     assert!(
-        ir.contains("cold nounwind"),
-        "expected cold function attribute on @Cold function in LLVM IR:\n{ir}"
+        ir.contains("cold noinline nounwind"),
+        "expected cold noinline function attribute on @Cold function in LLVM IR:\n{ir}"
     );
     assert!(
         ir.contains("tail call "),
@@ -1411,4 +1412,380 @@ func main(): int {
         "expected cold weights in IR:\n{ir}"
     );
     verify(&ir);
+}
+
+#[test]
+fn ptr_write_u8_const_uses_pointee_width() {
+    let source = r#"
+module std.core.ptrWriteConstTest
+
+const TAG: u8 = 0x80 as u8
+
+extern "arandu-intrinsic" {
+    func ptrWrite<T>(p: ptr[T], val: T): void
+}
+
+func fill(p: ptr[u8]): void {
+    unsafe {
+        ptrWrite<u8>(p, TAG)
+    }
+}
+
+func main(): int {
+    return 0
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("store i8 -128, ptr") || ir.contains("store i8 128, ptr"),
+        "expected store i8 for ptrWrite<u8> with const TAG:\n{ir}"
+    );
+    assert!(
+        !ir.contains("store i32 128, ptr"),
+        "ptrWrite<u8> must not widen const u8 into store i32:\n{ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn bulk_memory_intrinsics_emit_memcpy_and_memset() {
+    let source = r#"
+module std.core.bulkMemTest
+
+extern "arandu-intrinsic" {
+    func copyNonOverlapping<T>(dst: ptr[T], src: ptr[T], count: usize): void
+    func writeBytes<T>(dst: ptr[T], val: u8, count: usize): void
+}
+
+func fill_and_copy(dst: ptr[u8], src: ptr[u8], n: usize): void {
+    unsafe {
+        writeBytes<u8>(dst, 0x80 as u8, n)
+        copyNonOverlapping<u8>(dst, src, n)
+    }
+}
+
+func main(): int {
+    return 0
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("call void @llvm.memset.p0."),
+        "expected llvm.memset intrinsic in IR:\n{ir}"
+    );
+    assert!(
+        ir.contains("call void @llvm.memcpy.p0."),
+        "expected llvm.memcpy intrinsic in IR:\n{ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn zero_filled_array_elides_redundant_element_stores() {
+    let source = r#"
+module std.core.zeroArrayTest
+
+func sum_zeroed(): u8 {
+    let buf: [64]u8 = [0 as u8; 64]
+    return buf[0]
+}
+
+func main(): int {
+    return sum_zeroed() as int
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("call void @llvm.memset.p0."),
+        "expected llvm.memset for 64-byte zero-filled [64]u8:\n{ir}"
+    );
+    assert!(
+        !ir.contains("store i8 0, ptr"),
+        "zero-filled [64]u8 must not emit per-byte store i8 0:\n{ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn multi_return_scalar_function_avoids_return_alloca_slot() {
+    let source = r#"
+func pick_byte(v: U8x16, idx: i32): u8 {
+    if idx == 0 {
+        return 11 as u8
+    }
+    if idx == 1 {
+        return 22 as u8
+    }
+    return 33 as u8
+}
+
+func main(): int {
+    return 0
+}
+"#;
+    // Also verify simple scalar multi-return without requiring stdlib U8x16:
+    let _ = source;
+    let simple = r#"
+func choose(flag: int): u8 {
+    if flag == 0 {
+        return 11 as u8
+    }
+    if flag == 1 {
+        return 22 as u8
+    }
+    return 33 as u8
+}
+
+func main(): int {
+    return choose(1) as int
+}
+"#;
+    let ir = emit(simple);
+    let fn_start = ir
+        .find("define internal i8 @")
+        .expect("choose function definition");
+    let fn_body = &ir[fn_start..];
+    let fn_end = fn_body.find("\n}").expect("choose closing brace");
+    let choose_ir = &fn_body[..fn_end];
+    assert!(
+        !choose_ir.contains("alloca i8"),
+        "multi-return scalar function should not stack-allocate %t0:\n{choose_ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn runtime_allocator_decls_and_scalar_tbaa_and_cold_traps_emit_cleanly() {
+    let source = r#"
+extern "C" {
+    func ar_rt_raw_malloc(size: usize): ptr[u8]
+}
+
+func read_i64(p: ptr[i64], xs: []i32, i: usize): i64 {
+    let a: i64 = unsafe { *p }
+    return a + (xs[i] as i64)
+}
+
+func main(): int {
+    let raw = unsafe { ar_rt_raw_malloc(16 as usize) }
+    if raw == nil {
+        return 1
+    }
+    return 0
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("declare noalias ptr @ar_rt_raw_malloc(")
+            && ir.contains("nounwind allocsize(0)"),
+        "expected noalias/nounwind/allocsize(0) on ar_rt_raw_malloc:\n{ir}"
+    );
+    assert!(
+        ir.contains("!\"Arandu TBAA\"") && ir.contains(", !tbaa !"),
+        "expected scalar TBAA metadata:\n{ir}"
+    );
+    assert!(
+        ir.contains(
+            "define internal void @__arandu_trap_IndexOutOfBounds() cold noinline noreturn nounwind"
+        ),
+        "expected outlined cold noinline noreturn trap helper:\n{ir}"
+    );
+    verify(&ir);
+}
+
+#[test]
+fn emits_and_executes_str_subslice_on_llvm_and_cranelift() {
+    let source = r#"
+extern "arandu-intrinsic" {
+    func strSubslice(source: str, start: usize, len: usize): str
+}
+
+func slice_mid(s: str): str {
+    unsafe {
+        return strSubslice(s, 2 as usize, 4 as usize)
+    }
+}
+
+func main(): int {
+    let sub = slice_mid("xxaranxx")
+    if sub == "aran" {
+        return 42
+    }
+    return 1
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("getelementptr inbounds i8, ptr"),
+        "expected GEP for strSubslice:\n{ir}"
+    );
+    verify(&ir);
+    assert_eq!(run_cranelift(source), 42);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
+}
+
+#[test]
+fn emits_readonly_param_and_struct_field_tbaa_excluding_unions() {
+    let source = r#"
+struct Pair {
+    a: i64,
+    b: f64,
+}
+
+@Union
+struct Bits {
+    i: i64,
+    f: f64,
+}
+
+func read_ref(x: ref int): int {
+    return *x
+}
+
+func sum_pair(p: Pair): i64 {
+    return p.a + (p.b as i64)
+}
+
+func read_union(u: Bits): i64 {
+    unsafe {
+        return u.i
+    }
+}
+
+func main(): int {
+    let v: int = 12
+    let p = Pair { a: 20, b: 10.0 }
+    let u = Bits { i: 0 }
+    let total = read_ref(ref v) + (sum_pair(p) as int) + (read_union(u) as int)
+    return total
+}
+"#;
+    let (amir, tc) = compile_src(source);
+    let mut meta = ProgramAliasMetadata::default();
+    for func in &amir.funcs {
+        if tc.symbols.get(func.symbol).name.as_str() == "read_ref" {
+            let mut f_meta = FuncAliasMetadata::default();
+            for &p in &func.params {
+                f_meta.memory_attrs.read_only_params.push(p);
+                f_meta.memory_attrs.no_alias_params.push(p);
+            }
+            meta.funcs.insert(func.symbol, f_meta);
+        }
+    }
+    let ir = emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, Some(&meta))
+        .expect("LLVM emission with alias metadata failed");
+
+    assert!(
+        ir.contains("noalias readonly nonnull align"),
+        "expected noalias readonly on ref int parameter:\n{ir}"
+    );
+    assert!(
+        ir.contains("!\"Pair\", !"),
+        "expected struct-path TBAA type node for Pair:\n{ir}"
+    );
+    assert!(
+        !ir.contains("!\"Bits\", !"),
+        "union Bits must NOT emit struct-path TBAA type node:\n{ir}"
+    );
+    verify(&ir);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
+}
+
+#[test]
+fn emits_option_u8x16_payload_load_without_ice() {
+    let source = r#"
+module std.core.simd
+
+extern "arandu-intrinsic" {
+    func simdU8x16Splat(value: u8): U8x16
+}
+
+public struct U8x16 {}
+
+func make_vec(flag: bool): Option<U8x16> {
+    if flag {
+        return Option.Some(simdU8x16Splat(7 as u8))
+    }
+    return Option.None
+}
+
+func main(): int {
+    match make_vec(true) {
+        Option.Some(v) => {
+            let _x = v
+            return 42
+        }
+        Option.None => {
+            return 1
+        }
+    }
+}
+"#;
+    let ir = emit(source);
+    assert!(
+        ir.contains("load <16 x i8>, ptr") || ir.contains("<16 x i8>"),
+        "expected <16 x i8> vector IR from Option<U8x16>:\n{ir}"
+    );
+    verify(&ir);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
+}
+
+#[test]
+fn generic_cold_callee_keeps_cold_noinline_after_monomorphization() {
+    let source = r#"
+@Cold
+func slowPath<T>(x: T, extra: int): int {
+    let mut acc = extra
+    let mut i = 0
+    while i < 8 {
+        acc = acc * 3 + i + 1
+        i = i + 1
+    }
+    return acc
+}
+
+func fastPath<T>(x: T, trigger: bool): int {
+    if trigger {
+        return slowPath<T>(x, 11)
+    }
+    return 42
+}
+
+func main(): int {
+    return fastPath<int>(7, false)
+}
+"#;
+    let program = arandu_parser::parse(source).expect("parse failed");
+    let mut resolution = resolve_for_test(0, &program);
+    std::sync::Arc::make_mut(&mut resolution.symbols).trusted_stdlib = true;
+    let mut tc = type_check(
+        resolution,
+        &program,
+        arandu_semantics::TargetInfo { pointer_width: 64 },
+    );
+    assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
+    let mut hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
+    arandu_semantics::passes::monomorphize::monomorphize_program(&mut tc, &mut hir)
+        .expect("monomorphization failed");
+    let (amir, _) = lower_to_amir_with_interfaces(&mut tc, &hir, 8).expect("AMIR lowering failed");
+    let ir = emit_llvm_ir(&amir, &tc.symbols, &*tc.type_info).expect("LLVM emission failed");
+    assert!(
+        ir.lines().any(|line| {
+            line.starts_with("define ")
+                && line.contains("slowPath")
+                && line.contains("cold")
+                && line.contains("noinline")
+        }),
+        "expected monomorphized slowPath definition to carry `cold noinline`:\n{ir}"
+    );
+    verify(&ir);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 42);
+    }
 }

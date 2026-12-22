@@ -92,6 +92,10 @@ pub(super) struct FuncTranslator<'a> {
     /// Scratch local (f64) for floating-point operations and ToStr formatting.
     pub scratch_f64: u32,
 
+    /// Scratch locals (v128) allocated only when a function uses 128-bit vectors.
+    pub scratch_v128: u32,
+    pub scratch_v128b: u32,
+
     /// The wasm instruction buffer.
     pub code: Vec<Instruction<'static>>,
 
@@ -187,6 +191,8 @@ impl<'a> FuncTranslator<'a> {
             scratch_i64: 0,
             scratch_i64b: 0,
             scratch_f64: 0,
+            scratch_v128: 0,
+            scratch_v128b: 0,
             retptr_return,
             component_sig,
             param_unpacks: Vec::new(),

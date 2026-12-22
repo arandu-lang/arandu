@@ -10,7 +10,7 @@ use arandu_middle::type_context::CodegenTypeContext;
 
 /// Bound any single promoted scratch slot so oversized aggregates (`[2048]u8`)
 /// stay on lazy heap scratch rather than inflating stack frames.
-pub(super) const SINGLE_SLOT_PROMOTION_LIMIT: u32 = 1024;
+pub(super) const SINGLE_SLOT_PROMOTION_LIMIT: u32 = 1920;
 
 /// Bound cumulative promoted scratch storage per function, including existing
 /// explicit slots, so large functions with many small aggregate temporaries keep

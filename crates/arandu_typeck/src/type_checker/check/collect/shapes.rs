@@ -4,6 +4,43 @@ use crate::type_checker::TypeChecker;
 
 #[tracing::instrument(level = "trace", target = "arandu_typeck", skip(checker, program))]
 pub(crate) fn collect_type_shapes(checker: &mut TypeChecker<'_>, program: &Program) {
+    // Pass 1: Record raw (unexpanded) type alias targets so forward aliases
+    // (`type A = B; type B = int`) and cyclic aliases (`type A = B; type B = A`)
+    // resolve deterministically regardless of declaration order.
+    let mut raw_aliases: Vec<arandu_middle::SymbolId> = Vec::new();
+    program.for_each_decl_recursive(|_decl_id, decl| {
+        if let TopLevelDecl::TypeAlias(alias_decl) = decl {
+            let alias_key = crate::NodeKey::from(alias_decl.span);
+            if let Some(symbol_id) = checker.resolved.definitions.get(&alias_key).copied() {
+                let params = super::super::super::types::extract_generic_param_symbols(
+                    checker,
+                    &alias_decl.generic_params,
+                );
+                if !params.is_empty() {
+                    checker
+                        .type_info
+                        .generic_params
+                        .insert(symbol_id, std::sync::Arc::new(params));
+                }
+                let alias_ty = checker
+                    .lower_type_expr_unexpanded(alias_decl.ty, checker.symbols.global_scope());
+                let alias_id = checker.intern(alias_ty);
+                checker.record_decl_type(symbol_id, alias_id);
+                raw_aliases.push(symbol_id);
+            }
+        }
+    });
+    // Pass 2: Expand all recorded aliases now that every alias target exists.
+    // Cyclic aliases are detected cleanly in `expand_aliases` and emit T029.
+    for symbol_id in raw_aliases {
+        if let Some(raw_id) = checker.decl_type_id(symbol_id) {
+            let raw_ty = checker.resolve(raw_id);
+            let expanded = super::super::super::types::expand_aliases(checker, raw_ty);
+            let expanded_id = checker.intern(expanded);
+            checker.record_decl_type(symbol_id, expanded_id);
+        }
+    }
+    // Pass 3: Collect structs, enums, consts, and generic func headers.
     program.for_each_decl_recursive(|_decl_id, decl| {
         match decl {
             TopLevelDecl::Struct(struct_decl) => {
@@ -164,6 +201,9 @@ pub(crate) fn collect_type_shapes(checker: &mut TypeChecker<'_>, program: &Progr
                 }
                 if enum_decl.attrs.iter().any(|attr| attr.name == "UnsafeSync") {
                     checker.type_info.unsafe_sync_types.insert(enum_symbol_id);
+                }
+                if enum_decl.variants.is_empty() {
+                    checker.type_info.empty_enums.insert(enum_symbol_id);
                 }
                 let params = super::super::super::types::extract_generic_param_symbols(
                     checker,
@@ -384,25 +424,7 @@ pub(crate) fn collect_type_shapes(checker: &mut TypeChecker<'_>, program: &Progr
                     checker.diagnostics.truncate(diag_len);
                 }
             }
-            TopLevelDecl::TypeAlias(alias_decl) => {
-                let alias_ty =
-                    checker.lower_type_expr(alias_decl.ty, checker.symbols.global_scope());
-                let alias_key = crate::NodeKey::from(alias_decl.span);
-                if let Some(symbol_id) = checker.resolved.definitions.get(&alias_key).copied() {
-                    let alias_id = checker.intern(alias_ty);
-                    checker.record_decl_type(symbol_id, alias_id);
-                    let params = super::super::super::types::extract_generic_param_symbols(
-                        checker,
-                        &alias_decl.generic_params,
-                    );
-                    if !params.is_empty() {
-                        checker
-                            .type_info
-                            .generic_params
-                            .insert(symbol_id, std::sync::Arc::new(params));
-                    }
-                }
-            }
+            TopLevelDecl::TypeAlias(_) => {}
             TopLevelDecl::Func(func_decl) => {
                 let name_span = match func_decl.name {
                     arandu_parser::FuncName::Free { span, .. } => span,

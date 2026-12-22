@@ -131,7 +131,12 @@ impl<'a> FuncTranslator<'a> {
                 // `str` and `[]u8` share the target fat-pointer representation.
                 self.emit_operand(source, result_ty);
             }
-            AmirRvalue::SliceSubslice { slice, start, len } => {
+            AmirRvalue::SliceSubslice { slice, start, len }
+            | AmirRvalue::StrSubslice {
+                source: slice,
+                start,
+                len,
+            } => {
                 let elem_ty = match self.interner.resolve(result_ty) {
                     ArType::Slice(inner) | ArType::MutSlice(inner) => inner,
                     ArType::Ref(inner) | ArType::RefMut(inner) => {
@@ -142,7 +147,11 @@ impl<'a> FuncTranslator<'a> {
                     }
                     _ => result_ty,
                 };
-                let elem_size = self.layout_of(&self.interner.resolve(elem_ty)).size.max(1) as i32;
+                let elem_size = if matches!(rvalue, AmirRvalue::StrSubslice { .. }) {
+                    1
+                } else {
+                    self.layout_of(&self.interner.resolve(elem_ty)).size.max(1) as i32
+                };
                 let int_ty = self.interner.intern(ArType::Primitive(Primitive::Int));
 
                 let (slice_ptr_local, slice_len_local) = match slice {

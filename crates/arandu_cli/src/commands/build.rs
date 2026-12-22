@@ -121,6 +121,11 @@ impl BuildSession {
         let data_layout = request.data_layout;
         let is_llvm = request.backend_choice == crate::args::RunBackend::Llvm;
         let plan = llvm_product::prepare(is_llvm, flags)?;
+        let _cpu_config = arandu_codegen::TargetCpuConfig::parse(
+            flags.cpu.as_deref(),
+            flags.target_feature.as_deref(),
+        )
+        .map_err(CliFailure::usage)?;
         if flags.size && request.debug_info {
             return Err(CliFailure::usage(
                 "`--size` cannot be combined with `--debug`: size builds strip debug information",
@@ -361,6 +366,12 @@ impl BuildSession {
             semantic_source: false,
         });
 
+        let cpu_config_key = arandu_codegen::TargetCpuConfig::parse(
+            flags.cpu.as_deref(),
+            flags.target_feature.as_deref(),
+        )
+        .map_err(CliFailure::usage)?
+        .fingerprint_key();
         let session_config = crate::incremental::SessionConfig {
             project_root: &ctx.root,
             ctfe_limits: flags.ctfe_limits,
@@ -385,6 +396,7 @@ impl BuildSession {
             },
             opt,
             debug_info,
+            cpu_config: &cpu_config_key,
             toolchain: toolchain_identity,
             manifest_path: &ctx.manifest_path,
             extra_inputs: &build_inputs,
@@ -572,7 +584,7 @@ const STAMP_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// Whether a refresh must read an input: always without a stamp, when its
 /// stamp changed, and when it was touched near or after the previous scan
 /// began, which its stamp cannot tell apart from the version that scan read.
-fn needs_read(
+pub(crate) fn needs_read(
     previous: Option<&artifact::FileStat>,
     current: Option<artifact::FileStat>,
     last_scan: Option<std::time::SystemTime>,
@@ -595,14 +607,14 @@ pub(crate) fn superseded_failure() -> CliFailure {
     )
 }
 
-fn package_sources(ctx: &project::ProjectContext) -> Vec<String> {
+pub(crate) fn package_sources(ctx: &project::ProjectContext) -> Vec<String> {
     ctx.entry_path
         .parent()
         .map(arandu_query::scan_aru_entries)
         .unwrap_or_default()
 }
 
-fn manifest_digest(ctx: &project::ProjectContext) -> Option<blake3::Hash> {
+pub(crate) fn manifest_digest(ctx: &project::ProjectContext) -> Option<blake3::Hash> {
     std::fs::read(&ctx.manifest_path)
         .ok()
         .map(|bytes| blake3::hash(&bytes))

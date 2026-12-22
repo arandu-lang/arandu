@@ -353,9 +353,10 @@ impl LowerCtx<'_> {
                     projections: smallvec::SmallVec::new(),
                 };
                 self.check_vec_index(&place, &payload_resolved, index_op, index_ty, symbols)?;
-                place
-                    .projections
-                    .push(crate::amir::AmirProjection::Index(index_op));
+                place.projections.push(crate::amir::AmirProjection::Index {
+                    index: index_op,
+                    in_bounds: false,
+                });
                 self.emit_assign_temp(elem_tmp, AmirRvalue::Load(place));
             } else {
                 self.emit_assign_temp(
@@ -407,9 +408,10 @@ impl LowerCtx<'_> {
                 projections: smallvec::SmallVec::new(),
             };
             self.check_vec_index(&place, &base_resolved, index_op, index_ty, symbols)?;
-            place
-                .projections
-                .push(crate::amir::AmirProjection::Index(index_op));
+            place.projections.push(crate::amir::AmirProjection::Index {
+                index: index_op,
+                in_bounds: false,
+            });
             self.emit_assign_temp(elem_tmp, AmirRvalue::Load(place));
         } else {
             self.emit_assign_temp(

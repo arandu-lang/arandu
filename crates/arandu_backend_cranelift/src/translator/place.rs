@@ -92,35 +92,41 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                         ptr_val = self.builder.ins().iadd_imm_s(ptr_val, i64::from(offset));
                     }
                 }
-                AmirProjection::Index(op) => {
+                AmirProjection::Index {
+                    index: op,
+                    in_bounds,
+                } => {
                     let idx_val = self.translate_operand(op, Some(self.ptr_type));
                     if let ArType::Array(len, _) = &current_ty {
-                        let len_val = self.builder.ins().iconst(self.ptr_type, *len as i64);
-                        let is_oob = self.builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
-                            idx_val,
-                            len_val,
-                        );
-                        self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
+                        if !in_bounds {
+                            let len_val = self.builder.ins().iconst(self.ptr_type, *len as i64);
+                            let is_oob = self.builder.ins().icmp(
+                                cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+                                idx_val,
+                                len_val,
+                            );
+                            self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
+                        }
                     } else if matches!(current_ty, ArType::Slice(_) | ArType::MutSlice(_)) {
-                        let len_val = self.builder.ins().load(
-                            self.ptr_type,
-                            cranelift_codegen::ir::MemFlagsData::new(),
-                            ptr_val,
-                            self.ptr_type.bytes() as i32,
-                        );
-                        let is_oob = self.builder.ins().icmp(
-                            cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
-                            idx_val,
-                            len_val,
-                        );
-                        self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
-                        ptr_val = self.builder.ins().load(
-                            self.ptr_type,
-                            cranelift_codegen::ir::MemFlagsData::new(),
-                            ptr_val,
-                            0,
-                        );
+                        let desc_flags = cranelift_codegen::ir::MemFlagsData::trusted();
+                        if !in_bounds {
+                            let len_val = self.builder.ins().load(
+                                self.ptr_type,
+                                desc_flags,
+                                ptr_val,
+                                self.ptr_type.bytes() as i32,
+                            );
+                            let is_oob = self.builder.ins().icmp(
+                                cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+                                idx_val,
+                                len_val,
+                            );
+                            self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
+                        }
+                        ptr_val = self
+                            .builder
+                            .ins()
+                            .load(self.ptr_type, desc_flags, ptr_val, 0);
                     } else if matches!(current_ty, ArType::Ptr(_)) && i > 0 {
                         ptr_val = self.builder.ins().load(
                             self.ptr_type,
@@ -148,8 +154,17 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                     current_ty = inner_ty;
 
                     let layout = self.checked_layout(&current_ty);
-                    let elem_size = self.builder.ins().iconst(self.ptr_type, layout.size as i64);
-                    let offset_val = self.builder.ins().imul(idx_val, elem_size);
+                    let stride = layout.size;
+                    let offset_val = if stride == 1 {
+                        idx_val
+                    } else if stride.is_power_of_two() {
+                        self.builder
+                            .ins()
+                            .ishl_imm_u(idx_val, i64::from(stride.trailing_zeros()))
+                    } else {
+                        let elem_size = self.builder.ins().iconst(self.ptr_type, stride as i64);
+                        self.builder.ins().imul(idx_val, elem_size)
+                    };
                     ptr_val = self.builder.ins().iadd(ptr_val, offset_val);
                 }
                 AmirProjection::IndexConstant(index) => {
@@ -210,7 +225,10 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 );
                 (ptr_val, offset)
             }
-            AmirProjection::Index(op) => {
+            AmirProjection::Index {
+                index: op,
+                in_bounds,
+            } => {
                 if matches!(current_ty, ArType::Ref(_) | ArType::RefMut(_))
                     || matches!(&current_ty, ArType::Ptr(inner) if {
                         let inner_ty = self.type_info.resolve_type_id(*inner);
@@ -223,32 +241,35 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 let is_vec = is_vec_type(&current_ty, self.symbol_table);
                 let idx_val = self.translate_operand(op, Some(self.ptr_type));
                 if let ArType::Array(len, _) = &current_ty {
-                    let len_val = self.builder.ins().iconst(self.ptr_type, *len as i64);
-                    let is_oob = self.builder.ins().icmp(
-                        cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
-                        idx_val,
-                        len_val,
-                    );
-                    self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
+                    if !in_bounds {
+                        let len_val = self.builder.ins().iconst(self.ptr_type, *len as i64);
+                        let is_oob = self.builder.ins().icmp(
+                            cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+                            idx_val,
+                            len_val,
+                        );
+                        self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
+                    }
                 } else if matches!(current_ty, ArType::Slice(_) | ArType::MutSlice(_)) {
-                    let len_val = self.builder.ins().load(
-                        self.ptr_type,
-                        cranelift_codegen::ir::MemFlagsData::new(),
-                        ptr_val,
-                        self.ptr_type.bytes() as i32,
-                    );
-                    let is_oob = self.builder.ins().icmp(
-                        cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
-                        idx_val,
-                        len_val,
-                    );
-                    self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
-                    ptr_val = self.builder.ins().load(
-                        self.ptr_type,
-                        cranelift_codegen::ir::MemFlagsData::new(),
-                        ptr_val,
-                        0,
-                    );
+                    let desc_flags = cranelift_codegen::ir::MemFlagsData::trusted();
+                    if !in_bounds {
+                        let len_val = self.builder.ins().load(
+                            self.ptr_type,
+                            desc_flags,
+                            ptr_val,
+                            self.ptr_type.bytes() as i32,
+                        );
+                        let is_oob = self.builder.ins().icmp(
+                            cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+                            idx_val,
+                            len_val,
+                        );
+                        self.trap_if(is_oob, arandu_middle::amir::TrapKind::IndexOutOfBounds);
+                    }
+                    ptr_val = self
+                        .builder
+                        .ins()
+                        .load(self.ptr_type, desc_flags, ptr_val, 0);
                 } else if is_vec || (matches!(current_ty, ArType::Ptr(_)) && projs.len() > 1) {
                     ptr_val = self.builder.ins().load(
                         self.ptr_type,
@@ -310,6 +331,10 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
 
     pub(super) fn translate_store_place(&mut self, lhs: &AmirPlace, val: Value) {
         if self.error.is_some() {
+            return;
+        }
+        let place_ty = self.place_ar_ty(lhs);
+        if matches!(place_ty, ArType::Void) {
             return;
         }
         if lhs.projections.is_empty() {
@@ -501,7 +526,7 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                         return ArType::Error;
                     }
                 }
-                AmirProjection::Index(_) | AmirProjection::IndexConstant(_) => {
+                AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => {
                     if matches!(current_ty, ArType::Ref(_) | ArType::RefMut(_))
                         || matches!(&current_ty, ArType::Ptr(inner) if {
                             let inner_ty = self.type_info.resolve_type_id(*inner);

@@ -100,7 +100,11 @@ impl<'a> FuncTranslator<'a> {
             | AmirRvalue::VectorExtractLane { .. }
             | AmirRvalue::VectorInsertLane { .. }
             | AmirRvalue::VectorBitmask { .. }
-            | AmirRvalue::VectorLoadUnaligned { .. } => self.emit_vector_rvalue(rvalue, result_ty),
+            | AmirRvalue::VectorLoadUnaligned { .. }
+            | AmirRvalue::VectorUnary { .. }
+            | AmirRvalue::VectorShift { .. }
+            | AmirRvalue::VectorFma { .. }
+            | AmirRvalue::VectorReduce { .. } => self.emit_vector_rvalue(rvalue, result_ty),
             AmirRvalue::Discriminant { .. }
             | AmirRvalue::Len(_)
             | AmirRvalue::SliceData(_)
@@ -114,6 +118,7 @@ impl<'a> FuncTranslator<'a> {
             | AmirRvalue::StaticAddr(_)
             | AmirRvalue::StrView { .. }
             | AmirRvalue::StrBytes { .. }
+            | AmirRvalue::StrSubslice { .. }
             | AmirRvalue::SliceSubslice { .. }
             | AmirRvalue::RelativeBorrow { .. } => self.emit_memory_rvalue(rvalue, result_ty),
             AmirRvalue::StructLiteral { .. }

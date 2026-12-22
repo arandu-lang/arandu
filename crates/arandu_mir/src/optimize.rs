@@ -5,9 +5,11 @@
 //! bounded fixpoint driver with its ICE guardrail.
 
 use crate::amir::{AmirFunc, AmirProgram};
-use crate::pass_manager::{OptLevel, PassManager};
+use crate::pass_manager::{OptLevel, PassManager, func_remark_name, func_remark_span};
+use crate::remarks::RemarkCollector;
 use crate::types::TypeInterner;
 use crate::{Diagnostic, SymbolTable};
+use smallvec::smallvec;
 
 /// Validates AMIR before and after optimization, preventing malformed IR from
 /// reaching a mutating pass or backend.
@@ -26,6 +28,31 @@ pub fn optimize_amir_checked_with_level(
     interner: &TypeInterner,
     level: OptLevel,
 ) -> Result<(), Diagnostic> {
+    optimize_amir_checked_with_remarks(program, symbols, interner, level, None)
+}
+
+/// Validates AMIR before and after running the selected optimization pipeline,
+/// optionally emitting side-channel optimization remarks into `remarks`.
+pub fn optimize_amir_checked_with_remarks(
+    program: &mut AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    level: OptLevel,
+    remarks: Option<&mut RemarkCollector>,
+) -> Result<(), Diagnostic> {
+    optimize_amir_checked_with_context(program, symbols, interner, None, level, remarks)
+}
+
+/// Validates AMIR before and after running the selected optimization pipeline
+/// with optional struct layout metadata (`types`) and remarks.
+pub fn optimize_amir_checked_with_context(
+    program: &mut AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    types: Option<&dyn arandu_middle::layout::StructLayoutProvider>,
+    level: OptLevel,
+    mut remarks: Option<&mut RemarkCollector>,
+) -> Result<(), Diagnostic> {
     if let Some(issue) = crate::amir_validate::validate_amir_program(program, symbols, interner)
         .into_iter()
         .next()
@@ -43,10 +70,20 @@ pub fn optimize_amir_checked_with_level(
     }
     if matches!(level, OptLevel::O1 | OptLevel::O2) {
         let inline_intrinsics = inline_intrinsic_callees(program, symbols);
-        crate::inlining::inline_leaf_functions_with_options(
+        let leaf_budget = if level == OptLevel::O2 {
+            crate::inlining::cost::INLINE_LEAF_BUDGET_O2
+        } else {
+            crate::inlining::cost::INLINE_LEAF_BUDGET
+        };
+        let mut no_inline = symbols.cold_functions.clone();
+        no_inline.extend(symbols.target_feature_functions.keys().copied());
+        crate::inlining::inline_leaf_functions_with_budget_and_remarks(
             program,
-            &symbols.cold_functions,
+            &no_inline,
             &inline_intrinsics,
+            leaf_budget,
+            Some(symbols),
+            remarks.as_deref_mut(),
         );
         if let Some(issue) = crate::amir_validate::validate_amir_program(program, symbols, interner)
             .into_iter()
@@ -57,30 +94,86 @@ pub fn optimize_amir_checked_with_level(
     }
     if level == OptLevel::O2 {
         for func in &mut program.funcs {
-            if crate::scalarize_locals::scalarize(func, symbols, interner)
-                && let Some(issue) =
+            crate::dce::prune_dead_block_params(func);
+            if crate::scalarize_locals::scalarize(func, symbols, interner) {
+                if let Some(collector) = remarks.as_deref_mut() {
+                    collector.record_passed(
+                        "scalarize_locals",
+                        func_remark_span(func),
+                        Some(func.symbol),
+                        func_remark_name(Some(symbols), func.symbol),
+                        "scalarized non-escaping Copy aggregate locals",
+                        None,
+                        None,
+                        smallvec![],
+                    );
+                }
+                if let Some(issue) =
                     crate::amir_validate::validate_amir_func(func, symbols, interner)
                         .into_iter()
                         .next()
-            {
-                return Err(issue.with_note("AMIR invariant failed after `scalarize_locals`"));
+                {
+                    return Err(issue.with_note("AMIR invariant failed after `scalarize_locals`"));
+                }
             }
-            if crate::tail_calls::eliminate_self_tail_calls(func, interner)
-                && let Some(issue) =
-                    crate::amir_validate::validate_amir_func(func, symbols, interner)
-                        .into_iter()
-                        .next()
-            {
-                return Err(issue.with_note("AMIR invariant failed after `self_tail_calls`"));
+            match crate::tail_calls::eliminate_self_tail_calls_with_reason(func, interner) {
+                crate::tail_calls::TailCallOutcome::Transformed(count) => {
+                    if let Some(collector) = remarks.as_deref_mut() {
+                        collector.record_passed(
+                            "tail_calls",
+                            func_remark_span(func),
+                            Some(func.symbol),
+                            func_remark_name(Some(symbols), func.symbol),
+                            format!("eliminated {count} self-tail recursion site(s) into O(1)-stack loop"),
+                            None,
+                            None,
+                            smallvec![],
+                        );
+                    }
+                    if let Some(issue) =
+                        crate::amir_validate::validate_amir_func(func, symbols, interner)
+                            .into_iter()
+                            .next()
+                    {
+                        return Err(
+                            issue.with_note("AMIR invariant failed after `self_tail_calls`")
+                        );
+                    }
+                }
+                crate::tail_calls::TailCallOutcome::Missed(reason) => {
+                    if let Some(collector) = remarks.as_deref_mut() {
+                        collector.record_missed(
+                            "tail_calls",
+                            func_remark_span(func),
+                            Some(func.symbol),
+                            func_remark_name(Some(symbols), func.symbol),
+                            reason,
+                            None,
+                            None,
+                            smallvec![],
+                        );
+                    }
+                }
+                crate::tail_calls::TailCallOutcome::NotApplicable => {}
             }
         }
     }
-    PassManager::for_level(level).run_program_checked(program, symbols, interner)?;
+    PassManager::for_level(level)
+        .run_program_checked_with_context(program, symbols, interner, types, remarks)?;
     if let Some(issue) = crate::amir_validate::validate_amir_program(program, symbols, interner)
         .into_iter()
         .next()
     {
         return Err(issue);
+    }
+    #[cfg(debug_assertions)]
+    for func in &program.funcs {
+        if let Err(msg) = crate::verify::verify_defined_temps(func) {
+            let span = symbols
+                .try_get(func.symbol)
+                .map_or_else(|| crate::Span::new(0, 0, 0), |s| s.span);
+            return Err(Diagnostic::ice(crate::DiagCode::ICEGEN002, msg, span));
+        }
     }
     Ok(())
 }
@@ -101,7 +194,20 @@ pub fn optimize_amir_with_level(
     level: OptLevel,
 ) -> Result<(), Diagnostic> {
     if matches!(level, OptLevel::O1 | OptLevel::O2) {
-        crate::inlining::inline_leaf_functions(program);
+        let empty = rustc_hash::FxHashSet::default();
+        let leaf_budget = if level == OptLevel::O2 {
+            crate::inlining::cost::INLINE_LEAF_BUDGET_O2
+        } else {
+            crate::inlining::cost::INLINE_LEAF_BUDGET
+        };
+        crate::inlining::inline_leaf_functions_with_budget_and_remarks(
+            program,
+            &empty,
+            &empty,
+            leaf_budget,
+            None,
+            None,
+        );
     }
     PassManager::for_level(level).run_program(program)?;
     Ok(())

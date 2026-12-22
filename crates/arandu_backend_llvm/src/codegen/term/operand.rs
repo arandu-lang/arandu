@@ -17,6 +17,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             AmirOperand::Constant(constant) => self.constant(constant, expected),
             AmirOperand::Copy(temp) | AmirOperand::Move(temp) => {
                 let actual_ty = self.temp_type(*temp);
+                if self.module.is_void(&actual_ty) {
+                    return self
+                        .coerce(TypedValue::new("void".to_owned(), String::new()), expected);
+                }
                 let override_ty = self.temp_llvm_ty[temp.as_usize()].clone();
                 if let Some(slot) = self.temp_slot(*temp).map(str::to_owned) {
                     let ty_text = override_ty
@@ -72,6 +76,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         expected: &ArType,
     ) -> Result<TypedValue, Diagnostic> {
         let expected_text = self.module.llvm_ty(expected)?;
+        if expected_text == "void" || self.module.is_void(expected) {
+            return Ok(TypedValue::new("void".to_owned(), String::new()));
+        }
         match constant {
             AmirConstant::Bool(value) => {
                 // `true`/`false` are i1 tokens; integer projections (ToStr →

@@ -15,10 +15,14 @@
 //! [`PassResources`]; the manager iterates the sequence to a bounded fixpoint
 //! and reports `Diagnostic::ice` instead of looping forever.
 
+pub mod analysis;
 mod fixpoint;
 mod pipeline;
 mod stats;
 
+pub use analysis::{
+    AnalysisCounters, AnalysisId, AnalysisManager, AnalysisStats, PassOutcome, PreservedAnalyses,
+};
 pub use pipeline::pipeline_for_level;
 pub use stats::PassStats;
 
@@ -26,6 +30,7 @@ use crate::Diagnostic;
 use crate::SymbolTable;
 use crate::amir::{AmirFunc, AmirProgram};
 use crate::literal_pool::AmirLiteralPool;
+use crate::remarks::RemarkCollector;
 use crate::types::TypeInterner;
 use bumpalo::Bump;
 
@@ -50,6 +55,8 @@ pub enum OptLevel {
 pub struct PassResources<'a> {
     /// Canonical type domain. Without it numeric conversions fail closed.
     pub interner: Option<&'a TypeInterner>,
+    /// Optional struct layout provider for field/nominal projections in AMIR passes.
+    pub types: Option<&'a dyn crate::layout::StructLayoutProvider>,
     /// Literal pool shared by the whole program; interning must stay stable.
     pub literal_pool: &'a mut AmirLiteralPool,
     /// Per-function scratch arena, reset between mutating fixpoint rounds.
@@ -57,6 +64,30 @@ pub struct PassResources<'a> {
     /// Callees whose call DCE may drop when the result is unused. Empty when
     /// no symbol table is available.
     pub removable_callees: &'a rustc_hash::FxHashSet<crate::SymbolId>,
+    /// Lazy per-function analysis cache surviving across fixpoint rounds via
+    /// [`PreservedAnalyses`].
+    pub analyses: &'a mut AnalysisManager,
+    /// Optional symbol table for human-readable diagnostic/remark naming.
+    pub symbols: Option<&'a SymbolTable>,
+    /// Optional side-channel optimization remarks collector.
+    pub remarks: Option<&'a mut RemarkCollector>,
+}
+
+pub(crate) fn func_remark_name(
+    symbols: Option<&SymbolTable>,
+    symbol: crate::SymbolId,
+) -> Option<smol_str::SmolStr> {
+    symbols
+        .and_then(|s| s.try_get(symbol))
+        .map(|def| def.name.clone())
+}
+
+pub(crate) fn func_remark_span(func: &AmirFunc) -> crate::Span {
+    func.temps
+        .first()
+        .map(|temp| temp.span)
+        .or_else(|| func.locals.first().map(|local| local.span))
+        .unwrap_or_else(|| crate::Span::new(func.symbol.file_id, 0, 0))
 }
 
 /// Intrinsic callees of `func` that read no memory, cannot trap and return.
@@ -110,6 +141,22 @@ pub trait FunctionPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic>;
+
+    /// Applies the pass and reports which cached analyses remain valid.
+    ///
+    /// Defaults to delegating to [`Self::run`] and conservatively invalidating
+    /// every cached analysis when the pass mutates the IR.
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        if self.run(func, resources)? {
+            Ok(PassOutcome::Changed(PreservedAnalyses::none()))
+        } else {
+            Ok(PassOutcome::Unchanged)
+        }
+    }
 }
 
 /// Sequences [`FunctionPass`] steps over functions until convergence.
@@ -158,7 +205,10 @@ impl PassManager {
             func,
             literal_pool,
             None,
+            None,
+            None,
             &rustc_hash::FxHashSet::default(),
+            None,
             fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
             &mut |_, _| Ok(()),
         )
@@ -175,6 +225,31 @@ impl PassManager {
         symbols: &SymbolTable,
         interner: &TypeInterner,
     ) -> Result<PassStats, Diagnostic> {
+        self.run_function_checked_with_remarks(func, literal_pool, symbols, interner, None)
+    }
+
+    /// Checked per-function optimization optionally recording side-channel remarks.
+    pub fn run_function_checked_with_remarks(
+        &self,
+        func: &mut AmirFunc,
+        literal_pool: &mut AmirLiteralPool,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
+        self.run_function_checked_with_context(func, literal_pool, symbols, interner, None, remarks)
+    }
+
+    /// Checked per-function optimization with optional struct layout context and remarks.
+    pub fn run_function_checked_with_context(
+        &self,
+        func: &mut AmirFunc,
+        literal_pool: &mut AmirLiteralPool,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        types: Option<&dyn crate::layout::StructLayoutProvider>,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
         if self.passes.is_empty() {
             return Ok(PassStats::default());
         }
@@ -184,7 +259,10 @@ impl PassManager {
             func,
             literal_pool,
             Some(interner),
+            types,
+            Some(symbols),
             &removable,
+            remarks,
             fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
             &mut |func, pass| match crate::amir_validate::validate_amir_func(
                 func, symbols, interner,
@@ -229,7 +307,10 @@ impl PassManager {
                 func,
                 &mut program.literal_pool,
                 Some(interner),
+                None,
+                None,
                 &rustc_hash::FxHashSet::default(),
+                None,
                 fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
                 &mut |_, _| Ok(()),
             )?;
@@ -245,10 +326,39 @@ impl PassManager {
         symbols: &SymbolTable,
         interner: &TypeInterner,
     ) -> Result<PassStats, Diagnostic> {
+        self.run_program_checked_with_remarks(program, symbols, interner, None)
+    }
+
+    /// Checked program optimization optionally recording side-channel remarks.
+    pub fn run_program_checked_with_remarks(
+        &self,
+        program: &mut AmirProgram,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
+        self.run_program_checked_with_context(program, symbols, interner, None, remarks)
+    }
+
+    /// Checked program optimization with optional struct layout context and remarks.
+    pub fn run_program_checked_with_context(
+        &self,
+        program: &mut AmirProgram,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        types: Option<&dyn crate::layout::StructLayoutProvider>,
+        mut remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
         let mut total = PassStats::default();
         for func in &mut program.funcs {
-            let stats =
-                self.run_function_checked(func, &mut program.literal_pool, symbols, interner)?;
+            let stats = self.run_function_checked_with_context(
+                func,
+                &mut program.literal_pool,
+                symbols,
+                interner,
+                types,
+                remarks.as_deref_mut(),
+            )?;
             total.merge(stats);
         }
         Ok(total)
@@ -500,6 +610,8 @@ mod tests {
             PassManager::for_level(OptLevel::O1).pass_names(),
             vec![
                 "sccp",
+                "inst_simplify",
+                "memory_opt",
                 "bounds_check_elim",
                 "loop_deletion",
                 "mark_sweep_dce",
@@ -511,6 +623,8 @@ mod tests {
             PassManager::for_level(OptLevel::Os).pass_names(),
             vec![
                 "sccp",
+                "inst_simplify",
+                "memory_opt",
                 "bounds_check_elim",
                 "loop_deletion",
                 "mark_sweep_dce",
@@ -523,8 +637,11 @@ mod tests {
             PassManager::for_level(OptLevel::O2).pass_names(),
             vec![
                 "sroa",
+                "inst_simplify",
                 "gvn",
                 "sccp",
+                "partial_escape",
+                "memory_opt",
                 "licm",
                 "bounds_check_elim",
                 "loop_deletion",
@@ -634,5 +751,123 @@ mod tests {
                 assert!(target.as_usize() < f.blocks.len());
             }
         }
+    }
+
+    #[test]
+    fn o2_shares_cached_analyses_across_passes_and_fixpoint_rounds() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let mut pool = AmirLiteralPool::default();
+        let c1 = AmirConstant::Pool(pool.intern_int("1"));
+        let c2 = AmirConstant::Pool(pool.intern_int("2"));
+
+        // Loop: b0 -> b1 (header) -> b2 (body: t3 = t0 + c2) -> b1; exit -> b3
+        let mut stmts = AmirStmtTable::new();
+        let mut b2_range = DenseRange::empty();
+        let s0 = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(3),
+            rhs: AmirRvalue::Binary {
+                op: crate::ops::BinaryOp::Add,
+                left: AmirOperand::Copy(TempId::from_usize(1)),
+                right: AmirOperand::Constant(c2),
+            },
+        });
+        crate::amir::program::extend_block_range(&mut b2_range, s0);
+
+        let mk_temp = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span: crate::Span::new(0, 0, 0),
+        };
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(TempId::from_usize(2)),
+                    if_true: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(3),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: b2_range,
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let f = AmirFunc {
+            symbol: crate::SymbolId::new(0, 0),
+            return_type: int_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(1), TempId::from_usize(2)],
+            locals: Vec::new(),
+            temps: vec![
+                mk_temp(0, int_ty),
+                mk_temp(1, int_ty),
+                mk_temp(2, bool_ty),
+                mk_temp(3, int_ty),
+            ],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+        let _ = c1;
+
+        let mut program = AmirProgram {
+            funcs: vec![f],
+            literal_pool: pool,
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let stats = PassManager::for_level(OptLevel::O2)
+            .run_program_with_types(&mut program, &interner)
+            .unwrap();
+
+        assert!(stats.iterations >= 2);
+        // GVN builds Dominators once in iteration 1; LICM + LoopDeletion + iteration 2
+        // reuse the cached Dominators and LoopForest cleanly with zero CFG invalidations.
+        let dom_stats = stats.analysis.get(AnalysisId::Dominators);
+        let loop_stats = stats.analysis.get(AnalysisId::LoopForest);
+        assert_eq!(dom_stats.builds, 1);
+        assert_eq!(dom_stats.invalidations, 0);
+        assert!(
+            dom_stats.hits >= 3,
+            "expected cached Dominators hits, got {dom_stats:?}"
+        );
+        assert_eq!(loop_stats.builds, 1);
+        assert_eq!(loop_stats.invalidations, 0);
+        assert!(
+            loop_stats.hits >= 2,
+            "expected cached LoopForest hits, got {loop_stats:?}"
+        );
     }
 }

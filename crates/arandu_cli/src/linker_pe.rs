@@ -860,12 +860,12 @@ fn refresh_pe_checksum_if_present(bytes: &mut [u8]) {
     }
     bytes[checksum_off..checksum_off + 4].fill(0);
     let mut sum: u64 = 0;
-    let mut chunks = bytes.chunks_exact(2);
-    for chunk in &mut chunks {
-        sum += u64::from(u16::from_le_bytes([chunk[0], chunk[1]]));
+    let (chunks, remainder) = bytes.as_chunks::<2>();
+    for &[lo, hi] in chunks {
+        sum += u64::from(u16::from_le_bytes([lo, hi]));
         sum = (sum & 0xFFFF) + (sum >> 16);
     }
-    if let Some(&last) = chunks.remainder().first() {
+    if let Some(&last) = remainder.first() {
         sum += u64::from(last);
         sum = (sum & 0xFFFF) + (sum >> 16);
     }

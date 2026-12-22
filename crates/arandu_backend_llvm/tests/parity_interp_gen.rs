@@ -66,30 +66,39 @@ fn locate_runtime() -> Option<PathBuf> {
         return path.is_file().then_some(path);
     }
     let exe = std::env::current_exe().ok()?;
-    let (prefix, extension) = if cfg!(windows) {
-        ("arandu_runtime-", "lib")
+    let (filename, prefix, extension) = if cfg!(windows) {
+        ("arandu_runtime.lib", "arandu_runtime-", "lib")
     } else {
-        ("libarandu_runtime-", "a")
+        ("libarandu_runtime.a", "libarandu_runtime-", "a")
     };
     for ancestor in exe.ancestors().take(6) {
-        let deps = if ancestor.join("deps").is_dir() {
-            ancestor.join("deps")
-        } else {
-            ancestor.to_path_buf()
-        };
-        let Ok(entries) = fs::read_dir(&deps) else {
-            continue;
-        };
-        let mut candidates = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_stem()
+        let mut search_dirs = vec![ancestor.join("deps"), ancestor.to_path_buf()];
+        let build_rt = ancestor.join("build").join("arandu_runtime");
+        if let Ok(entries) = fs::read_dir(build_rt) {
+            for entry in entries.filter_map(Result::ok) {
+                let out_dir = entry.path().join("out");
+                if out_dir.is_dir() {
+                    search_dirs.push(out_dir);
+                }
+            }
+        }
+        let mut candidates = Vec::new();
+        for dir in search_dirs {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+                let is_exact = path.file_name().and_then(|name| name.to_str()) == Some(filename);
+                let is_hashed = path
+                    .file_stem()
                     .and_then(|stem| stem.to_str())
                     .is_some_and(|stem| stem.starts_with(prefix))
-                    && path.extension().and_then(|ext| ext.to_str()) == Some(extension)
-            })
-            .collect::<Vec<_>>();
+                    && path.extension().and_then(|ext| ext.to_str()) == Some(extension);
+                if (is_exact || is_hashed) && path.is_file() {
+                    candidates.push(path);
+                }
+            }
+        }
         candidates.sort_by(|left, right| {
             let modified = |path: &Path| {
                 fs::metadata(path)

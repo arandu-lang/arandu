@@ -40,6 +40,7 @@ pub(crate) const fn host_runtime_link_args() -> &'static [&'static str] {
             "-lws2_32",
             "-lbcrypt",
             "-ldbghelp",
+            "-lsynchronization",
             "-llegacy_stdio_definitions",
         ]
     }
@@ -81,29 +82,27 @@ pub fn runtime_library() -> Result<PathBuf, CliFailure> {
         };
     }
     let mut candidates = Vec::new();
-    if let Ok(executable) = std::env::current_exe()
-        && let Some(bin) = executable.parent()
-    {
-        // Cargo development layout: target/{debug,release}/arandu_cli, or a
-        // test harness that itself lives in target/{debug,release}/deps.
-        let profile_dir = if bin.file_name().is_some_and(|name| name == "deps") {
-            bin.parent().unwrap_or(bin)
-        } else {
-            bin
-        };
-        if let Some(hashed) = hashed_development_runtime(profile_dir, filename) {
-            candidates.push(hashed);
+    if let Ok(executable) = std::env::current_exe() {
+        // Cargo development layout: target/{debug,release}/arandu_cli, legacy
+        // test harnesses under deps/, and Cargo 1.100+ build-dir outputs under
+        // target/{debug,release}/build/<crate>/<hash>/out/.
+        for ancestor in executable.ancestors().take(6) {
+            if let Some(hashed) = hashed_development_runtime(ancestor, filename) {
+                candidates.push(hashed);
+            }
+            candidates.push(ancestor.join(filename));
         }
-        candidates.push(bin.join(filename));
-        // Installed SDK layout: bin/arandu + lib/<host>/runtime.
-        if let Some(prefix) = bin.parent() {
-            candidates.push(
-                prefix
-                    .join("lib")
-                    .join(artifact::host_triple())
-                    .join(filename),
-            );
-            candidates.push(prefix.join("lib").join(filename));
+        if let Some(bin) = executable.parent() {
+            // Installed SDK layout: bin/arandu + lib/<host>/runtime.
+            if let Some(prefix) = bin.parent() {
+                candidates.push(
+                    prefix
+                        .join("lib")
+                        .join(artifact::host_triple())
+                        .join(filename),
+                );
+                candidates.push(prefix.join("lib").join(filename));
+            }
         }
     }
 
@@ -139,19 +138,33 @@ fn hashed_development_runtime(profile_dir: &Path, filename: &str) -> Option<Path
     } else {
         ("libarandu_runtime-", "a")
     };
-    let deps = profile_dir.join("deps");
-    let mut candidates = fs::read_dir(deps)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_stem()
+    let mut search_dirs = vec![profile_dir.join("deps"), profile_dir.to_path_buf()];
+    let build_rt = profile_dir.join("build").join("arandu_runtime");
+    if let Ok(entries) = fs::read_dir(build_rt) {
+        for entry in entries.filter_map(Result::ok) {
+            let out_dir = entry.path().join("out");
+            if out_dir.is_dir() {
+                search_dirs.push(out_dir);
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for dir in search_dirs {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+            let is_hashed = path
+                .file_stem()
                 .and_then(|stem| stem.to_str())
                 .is_some_and(|stem| stem.starts_with(prefix))
                 && path.extension().and_then(|ext| ext.to_str()) == Some(extension)
-                && path.file_name().and_then(|name| name.to_str()) != Some(filename)
-        })
-        .collect::<Vec<_>>();
+                && path.file_name().and_then(|name| name.to_str()) != Some(filename);
+            if is_hashed && path.is_file() {
+                candidates.push(path);
+            }
+        }
+    }
     candidates.sort_by(|left, right| {
         let modified = |path: &Path| {
             fs::metadata(path)
@@ -522,6 +535,7 @@ mod tests {
             assert!(args.contains(&"-luserenv"));
             assert!(args.contains(&"-lkernel32"));
             assert!(args.contains(&"-ldbghelp"));
+            assert!(args.contains(&"-lsynchronization"));
             #[cfg(target_env = "msvc")]
             assert!(args.contains(&"-llegacy_stdio_definitions"));
         }

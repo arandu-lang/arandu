@@ -68,5 +68,10 @@ pub(in crate::stable_hash) fn hash_stmt(hasher: &mut Hasher, stmt: &arandu_middl
             hasher.update(&[8]);
             hash_amir_operand(hasher, checkpoint);
         }
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            hasher.update(&[9]);
+            hash_amir_operand(hasher, dest);
+            hash_amir_operand(hasher, value);
+        }
     }
 }

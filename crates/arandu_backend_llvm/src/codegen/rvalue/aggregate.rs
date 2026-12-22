@@ -170,6 +170,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     _ => (base_ty.clone(), self.aggregate_address(base, &base_ty)?),
                 };
                 let (address, field_ty) = self.aggregate_field_address(&owner, &address, *field)?;
+                if self.module.is_void(lhs_ty) || self.module.is_void(&field_ty) {
+                    return self.assign_coerced(
+                        result,
+                        super::super::TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 // Result/Option/enum payload fields often lower as `.1` FieldAccess
                 // (not EnumPayload). Non-scalar payloads use pointer-repr so a
                 // later coerce can copy the full destination layout.
@@ -227,9 +234,25 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 };
                 let field_text = self.module.llvm_ty(&field_ty)?;
                 let align = self.module.align_of(&field_ty);
+                let owner_is_union =
+                    matches!(&owner, ArType::Named(sym, _) if self.module.info.is_union(*sym));
+                let field_offset = self
+                    .module
+                    .layout
+                    .layout_of_type(&owner, self.module.interner, self.module.info)
+                    .ok()
+                    .and_then(|l| l.field_offsets.get(*field).copied());
+                let suffix = if owner_is_union {
+                    self.mem_alias_suffix()
+                } else if !owner_is_enum && let Some(off) = field_offset {
+                    let owner_info = (owner, off);
+                    self.mem_field_metadata_suffix(Some(&owner_info), &field_ty)
+                } else {
+                    self.mem_metadata_suffix(&field_ty)
+                };
                 let raw = self.new_value();
                 self.writer.line(format!(
-                    "{raw} = load {field_text}, ptr {address}, align {align}"
+                    "{raw} = load {field_text}, ptr {address}, align {align}{suffix}"
                 ));
                 self.assign_coerced(
                     result,
@@ -331,10 +354,18 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     "{address} = getelementptr inbounds i8, ptr {base_address}, {index_ll} {offset}"
                 ));
                 let element_text = self.module.llvm_ty(&element_ty)?;
+                if element_text == "void" || self.module.is_void(&element_ty) {
+                    return self.assign_coerced(
+                        result,
+                        super::super::TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 let align = self.module.align_of(&element_ty);
+                let suffix = self.mem_metadata_suffix(&element_ty);
                 let raw = self.new_value();
                 self.writer.line(format!(
-                    "{raw} = load {element_text}, ptr {address}, align {align}"
+                    "{raw} = load {element_text}, ptr {address}, align {align}{suffix}"
                 ));
                 self.assign_coerced(
                     result,

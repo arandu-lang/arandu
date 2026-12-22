@@ -164,6 +164,10 @@ pub enum IntrinsicKind {
     SwapBytes,
     /// Write value to raw pointer (`ptrWrite` / `ptr_write`).
     PtrWrite,
+    /// Copy `count` non-overlapping elements from `src` to `dst` (`copyNonOverlapping`).
+    CopyNonOverlapping,
+    /// Fill `count * sizeOf<T>()` bytes at `dst` with a byte value (`writeBytes`).
+    WriteBytes,
     /// Erase an exclusive reference to a raw address (`addressOf`).
     AddressOf,
     /// Offset raw pointer by elements (`ptrOffset` / `ptr_offset`).
@@ -172,6 +176,8 @@ pub enum IntrinsicKind {
     SizeOf,
     /// Alignment of type in bytes (`alignOf` / `align_of`).
     AlignOf,
+    /// Whether type `T` requires drop elaboration (`needsDrop` / `needs_drop`).
+    NeedsDrop,
     /// Compile-time description of a type (`info`, `std.core.types`).
     TypeInfo,
     /// Abort execution (`abort`).
@@ -190,6 +196,8 @@ pub enum IntrinsicKind {
     SliceData,
     /// Borrow UTF-8 storage as a byte slice (`strBytes`).
     StrBytes,
+    /// Subslice a `str` (`strSubslice`).
+    StrSubslice,
     /// View an owned string prefix as a borrowed string (`strView`).
     StrView,
     /// Runs the destructor of the value pointed to by raw pointer (`dropInPlace` / `drop_in_place`).
@@ -327,6 +335,7 @@ impl IntrinsicKind {
                 | Self::PtrOffset
                 | Self::SizeOf
                 | Self::AlignOf
+                | Self::NeedsDrop
                 | Self::TypeInfo
                 | Self::SliceLen
                 | Self::SliceData
@@ -357,6 +366,7 @@ impl IntrinsicKind {
             Self::SliceLen
                 | Self::SizeOf
                 | Self::AlignOf
+                | Self::NeedsDrop
                 | Self::TypeInfo
                 | Self::StrBytes
                 | Self::CountOnes
@@ -488,12 +498,15 @@ impl IntrinsicKind {
         match bare {
             "ptrRead" | "ptr_read" | "refRead" | "ref_read" => Some(Self::PtrRead),
             "ptrWrite" | "ptr_write" | "refWrite" | "ref_write" => Some(Self::PtrWrite),
+            "copyNonOverlapping" | "copy_non_overlapping" => Some(Self::CopyNonOverlapping),
+            "writeBytes" | "write_bytes" => Some(Self::WriteBytes),
             "addressOf" | "address_of" | "addressOfShared" | "address_of_shared" => {
                 Some(Self::AddressOf)
             }
             "ptrOffset" | "ptr_offset" => Some(Self::PtrOffset),
             "sizeOf" | "size_of" => Some(Self::SizeOf),
             "alignOf" | "align_of" => Some(Self::AlignOf),
+            "needsDrop" | "needs_drop" => Some(Self::NeedsDrop),
             "info" => Some(Self::TypeInfo),
             "abort" | "abort_generational_mismatch" | "abortGenerationalMismatch" => {
                 Some(Self::Abort)
@@ -531,6 +544,7 @@ impl IntrinsicKind {
             s if s.starts_with("sliceLen") || s.starts_with("mutSliceLen") => Some(Self::SliceLen),
             s if s.starts_with("sliceData") || s.starts_with("slicePtr") => Some(Self::SliceData),
             s if s.starts_with("strBytes") => Some(Self::StrBytes),
+            s if s.starts_with("strSubslice") => Some(Self::StrSubslice),
             s if s.starts_with("strView") => Some(Self::StrView),
             "dropInPlace" | "drop_in_place" => Some(Self::DropInPlace),
             "forget" | "forgetValue" | "forget_value" => Some(Self::Forget),
@@ -555,12 +569,17 @@ impl IntrinsicKind {
 pub enum SimdOperation {
     Splat,
     Binary(crate::amir::VectorOp),
+    Unary(crate::amir::VectorUnaryOp),
+    Shift(crate::amir::VectorShiftOp),
+    Fma,
+    Reduce(crate::amir::VectorReduceOp),
     Extract(u8),
     Insert(u8),
     Compare(crate::amir::VectorCompareOp),
     Select,
     Bitmask,
     LoadUnaligned,
+    StoreUnaligned,
 }
 
 /// A SIMD name is only an ABI selector. Callers must additionally require
@@ -574,7 +593,9 @@ pub struct SimdIntrinsic {
 impl SimdIntrinsic {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        use crate::amir::{VectorCompareOp, VectorOp};
+        use crate::amir::{
+            VectorCompareOp, VectorOp, VectorReduceOp, VectorShiftOp, VectorUnaryOp,
+        };
         let bare = name.rsplit(['.', '$']).next().unwrap_or(name);
         let name = bare.strip_prefix("simd")?;
         for shape in crate::types::VectorType::ALL {
@@ -587,6 +608,17 @@ impl SimdIntrinsic {
                 "Sub" => SimdOperation::Binary(VectorOp::Sub),
                 "Mul" => SimdOperation::Binary(VectorOp::Mul),
                 "Div" => SimdOperation::Binary(VectorOp::Div),
+                "Min" => SimdOperation::Binary(VectorOp::Min),
+                "Max" => SimdOperation::Binary(VectorOp::Max),
+                "Abs" => SimdOperation::Unary(VectorUnaryOp::Abs),
+                "Neg" => SimdOperation::Unary(VectorUnaryOp::Neg),
+                "Sqrt" => SimdOperation::Unary(VectorUnaryOp::Sqrt),
+                "Shl" => SimdOperation::Shift(VectorShiftOp::Shl),
+                "Shr" => SimdOperation::Shift(VectorShiftOp::Shr),
+                "MulAdd" if shape.lane().is_float() => SimdOperation::Fma,
+                "ReduceAdd" => SimdOperation::Reduce(VectorReduceOp::Add),
+                "ReduceMin" => SimdOperation::Reduce(VectorReduceOp::Min),
+                "ReduceMax" => SimdOperation::Reduce(VectorReduceOp::Max),
                 "BitAnd" => SimdOperation::Binary(VectorOp::BitAnd),
                 "BitOr" => SimdOperation::Binary(VectorOp::BitOr),
                 "BitXor" => SimdOperation::Binary(VectorOp::BitXor),
@@ -598,9 +630,8 @@ impl SimdIntrinsic {
                 "Ge" => SimdOperation::Compare(VectorCompareOp::Ge),
                 "Select" => SimdOperation::Select,
                 "Bitmask" if shape == crate::types::VectorType::U8x16 => SimdOperation::Bitmask,
-                "LoadUnaligned" if shape == crate::types::VectorType::U8x16 => {
-                    SimdOperation::LoadUnaligned
-                }
+                "LoadUnaligned" => SimdOperation::LoadUnaligned,
+                "StoreUnaligned" => SimdOperation::StoreUnaligned,
                 suffix => {
                     let (insert, lane) = if let Some(lane) = suffix.strip_prefix("Extract") {
                         (false, lane)
@@ -618,10 +649,12 @@ impl SimdIntrinsic {
                     }
                 }
             };
-            if let SimdOperation::Binary(op) = operation
-                && !op.supports(shape)
-            {
-                return None;
+            match operation {
+                SimdOperation::Binary(op) if !op.supports(shape) => return None,
+                SimdOperation::Unary(op) if !op.supports(shape) => return None,
+                SimdOperation::Shift(op) if !op.supports(shape) => return None,
+                SimdOperation::Reduce(op) if !op.supports(shape) => return None,
+                _ => {}
             }
             return Some(Self { shape, operation });
         }
@@ -630,7 +663,10 @@ impl SimdIntrinsic {
 
     #[must_use]
     pub const fn is_pure(self) -> bool {
-        !matches!(self.operation, SimdOperation::LoadUnaligned)
+        !matches!(
+            self.operation,
+            SimdOperation::LoadUnaligned | SimdOperation::StoreUnaligned
+        )
     }
 
     /// Exact signature; no target-sized lane or foreign nominal substitutes.
@@ -646,14 +682,25 @@ impl SimdIntrinsic {
         match self.operation {
             SimdOperation::Splat => (vec![lane], vector),
             SimdOperation::Binary(_) => (vec![vector.clone(), vector.clone()], vector),
+            SimdOperation::Unary(_) => (vec![vector.clone()], vector),
+            SimdOperation::Shift(_) => (
+                vec![vector.clone(), ArType::Primitive(Primitive::U32)],
+                vector,
+            ),
+            SimdOperation::Fma => (vec![vector.clone(), vector.clone(), vector.clone()], vector),
+            SimdOperation::Reduce(_) => (vec![vector], lane),
             SimdOperation::Extract(_) => (vec![vector], lane),
             SimdOperation::Insert(_) => (vec![vector.clone(), lane], vector),
             SimdOperation::Compare(_) => (vec![vector.clone(), vector], mask),
             SimdOperation::Select => (vec![mask, vector.clone(), vector.clone()], vector),
             SimdOperation::Bitmask => (vec![mask], ArType::Primitive(Primitive::U32)),
             SimdOperation::LoadUnaligned => {
-                let byte_ty = interner.intern(ArType::Primitive(Primitive::U8));
-                (vec![ArType::Slice(byte_ty)], mask)
+                let elem_ty = interner.intern(lane);
+                (vec![ArType::Slice(elem_ty)], vector)
+            }
+            SimdOperation::StoreUnaligned => {
+                let elem_ty = interner.intern(lane);
+                (vec![ArType::MutSlice(elem_ty), vector], ArType::Void)
             }
         }
     }
@@ -691,17 +738,50 @@ mod simd_tests {
             "simdF32x4Extract01",
             "simdF32x4Insert255",
             "simdF32x4Bitmask",
-            "simdI32x4LoadUnaligned",
+            "simdU8x16Abs",
+            "simdU8x16Neg",
+            "simdU8x16Sqrt",
+            "simdI32x4Sqrt",
+            "simdI32x4MulAdd",
+            "simdF32x4Shl",
+            "simdF64x2Shr",
         ] {
             assert!(SimdIntrinsic::from_name(name).is_none(), "{name}");
+        }
+        for name in [
+            "simdF32x4Min",
+            "simdU8x16Max",
+            "simdF32x4Abs",
+            "simdI64x2Neg",
+            "simdF64x2Sqrt",
+            "simdI32x4Shl",
+            "simdU8x16Shr",
+            "simdF32x4MulAdd",
+            "simdF64x2MulAdd",
+            "simdF32x4ReduceAdd",
+            "simdI64x2ReduceMin",
+            "simdU8x16ReduceMax",
+        ] {
+            assert!(
+                SimdIntrinsic::from_name(name).is_some_and(SimdIntrinsic::is_pure),
+                "{name}"
+            );
+        }
+        for shape in crate::types::VectorType::ALL {
+            assert_eq!(
+                SimdIntrinsic::from_name(&format!("simd{}LoadUnaligned", shape.name()))
+                    .map(|s| (s.operation, s.is_pure())),
+                Some((SimdOperation::LoadUnaligned, false))
+            );
+            assert_eq!(
+                SimdIntrinsic::from_name(&format!("simd{}StoreUnaligned", shape.name()))
+                    .map(|s| (s.operation, s.is_pure())),
+                Some((SimdOperation::StoreUnaligned, false))
+            );
         }
         assert_eq!(
             SimdIntrinsic::from_name("simdU8x16Bitmask").map(|s| (s.operation, s.is_pure())),
             Some((SimdOperation::Bitmask, true))
-        );
-        assert_eq!(
-            SimdIntrinsic::from_name("simdU8x16LoadUnaligned").map(|s| (s.operation, s.is_pure())),
-            Some((SimdOperation::LoadUnaligned, false))
         );
     }
 }

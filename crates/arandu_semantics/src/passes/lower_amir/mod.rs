@@ -517,6 +517,8 @@ pub(crate) struct LowerCtx<'a> {
     layout: DataLayout,
     /// Temporaries that hold freshly allocated heap string buffers (`ToStr` or `StringInterp`).
     owned_string_temps: FxHashSet<TempId>,
+    /// Constants currently being lowered, to reject cyclic definitions without overflowing.
+    active_consts: Vec<SymbolId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -209,6 +209,8 @@ extern "arandu-intrinsic" {
     /// **Safe**: reinterprets the `str` fat-pointer descriptor as `[]u8`;
     /// the byte data is not dereferenced and no invariant can be violated.
     func strBytes(source: str): []u8
+    /// Builds a sub-view over a UTF-8 byte range `[start..start+len)` without allocating.
+    func strSubslice(source: str, start: usize, len: usize): str
     /// Borrows `source` as an immutable `str` view tied to its owner.
     func strView<Owner>(owner: ref Owner): ref str
 

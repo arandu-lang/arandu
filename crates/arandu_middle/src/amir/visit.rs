@@ -81,6 +81,10 @@ pub fn for_each_function_context_mut(
                 | AmirRvalue::VectorInsertLane { .. }
                 | AmirRvalue::VectorBitmask { .. }
                 | AmirRvalue::VectorLoadUnaligned { .. }
+                | AmirRvalue::VectorUnary { .. }
+                | AmirRvalue::VectorShift { .. }
+                | AmirRvalue::VectorFma { .. }
+                | AmirRvalue::VectorReduce { .. }
                 | AmirRvalue::Binary { .. }
                 | AmirRvalue::Unary { .. }
                 | AmirRvalue::FieldAccess { .. }
@@ -94,6 +98,7 @@ pub fn for_each_function_context_mut(
                 | AmirRvalue::SliceView { .. }
                 | AmirRvalue::SliceSubslice { .. }
                 | AmirRvalue::StrBytes { .. }
+                | AmirRvalue::StrSubslice { .. }
                 | AmirRvalue::StrView { .. }
                 | AmirRvalue::Alloc(_)
                 | AmirRvalue::RelativeBorrow { .. }
@@ -107,6 +112,7 @@ pub fn for_each_function_context_mut(
             super::AmirStmt::Call { .. }
             | super::AmirStmt::Free(_)
             | super::AmirStmt::ArenaRewind(_)
+            | super::AmirStmt::VectorStoreUnaligned { .. }
             | super::AmirStmt::StorageLive(_)
             | super::AmirStmt::StorageDead(_)
             | super::AmirStmt::Nop => {}
@@ -142,7 +148,7 @@ fn place_context_mut(
                     ty(tuple);
                 }
             }
-            AmirProjection::Index(_)
+            AmirProjection::Index { .. }
             | AmirProjection::Deref
             | AmirProjection::Variant(_)
             | AmirProjection::TupleField(_)
@@ -190,7 +196,7 @@ pub fn for_each_terminator_operand_mut(
 
 pub fn for_each_place_operand_mut(place: &mut AmirPlace, mut f: impl FnMut(&mut AmirOperand)) {
     for projection in &mut place.projections {
-        if let AmirProjection::Index(operand) = projection {
+        if let AmirProjection::Index { index: operand, .. } = projection {
             f(operand);
         }
     }
@@ -204,6 +210,8 @@ pub fn for_each_rvalue_operand_mut(value: &mut AmirRvalue, mut f: impl FnMut(&mu
         | AmirRvalue::VectorExtractLane { vector: op, .. }
         | AmirRvalue::VectorBitmask { vector: op }
         | AmirRvalue::VectorLoadUnaligned { source: op }
+        | AmirRvalue::VectorUnary { operand: op, .. }
+        | AmirRvalue::VectorReduce { vector: op, .. }
         | AmirRvalue::Use(op)
         | AmirRvalue::Unary { operand: op, .. }
         | AmirRvalue::Len(op)
@@ -228,6 +236,11 @@ pub fn for_each_rvalue_operand_mut(value: &mut AmirRvalue, mut f: impl FnMut(&mu
         AmirRvalue::VectorOp { left, right, .. }
         | AmirRvalue::VectorCompare { left, right, .. }
         | AmirRvalue::VectorShuffle { left, right, .. }
+        | AmirRvalue::VectorShift {
+            vector: left,
+            amount: right,
+            ..
+        }
         | AmirRvalue::VectorInsertLane {
             vector: left,
             value: right,
@@ -251,6 +264,11 @@ pub fn for_each_rvalue_operand_mut(value: &mut AmirRvalue, mut f: impl FnMut(&mu
             f(if_true);
             f(if_false);
         }
+        AmirRvalue::VectorFma { a, b, c } => {
+            f(a);
+            f(b);
+            f(c);
+        }
         AmirRvalue::Select {
             condition,
             if_true,
@@ -265,7 +283,12 @@ pub fn for_each_rvalue_operand_mut(value: &mut AmirRvalue, mut f: impl FnMut(&mu
             f(data);
             f(len);
         }
-        AmirRvalue::SliceSubslice { slice, start, len } => {
+        AmirRvalue::SliceSubslice { slice, start, len }
+        | AmirRvalue::StrSubslice {
+            source: slice,
+            start,
+            len,
+        } => {
             f(slice);
             f(start);
             f(len);
@@ -308,6 +331,10 @@ pub fn for_each_stmt_operand_mut(
             args.iter_mut().for_each(f);
         }
         super::AmirStmt::Free(op) | super::AmirStmt::ArenaRewind(op) => f(op),
+        super::AmirStmt::VectorStoreUnaligned { dest, value } => {
+            f(dest);
+            f(value);
+        }
         super::AmirStmt::Destroy(place) => for_each_place_operand_mut(place, f),
         super::AmirStmt::StorageLive(_)
         | super::AmirStmt::StorageDead(_)
@@ -328,6 +355,10 @@ pub fn for_each_stmt_operand(statement: &super::AmirStmt, mut f: impl FnMut(&Ami
             args.iter().for_each(f);
         }
         super::AmirStmt::Free(op) | super::AmirStmt::ArenaRewind(op) => f(op),
+        super::AmirStmt::VectorStoreUnaligned { dest, value } => {
+            f(dest);
+            f(value);
+        }
         super::AmirStmt::Destroy(place) => for_each_place_operand(place, f),
         super::AmirStmt::StorageLive(_)
         | super::AmirStmt::StorageDead(_)
@@ -338,7 +369,7 @@ pub fn for_each_stmt_operand(statement: &super::AmirStmt, mut f: impl FnMut(&Ami
 /// Invoke `f` for every operand nested in `place` projections (e.g. index).
 pub fn for_each_place_operand(place: &AmirPlace, mut f: impl FnMut(&AmirOperand)) {
     for proj in &place.projections {
-        if let AmirProjection::Index(op) = proj {
+        if let AmirProjection::Index { index: op, .. } = proj {
             f(op);
         }
     }
@@ -406,6 +437,8 @@ pub fn for_each_rvalue_operand(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirOpera
         | AmirRvalue::VectorExtractLane { vector: op, .. }
         | AmirRvalue::VectorBitmask { vector: op }
         | AmirRvalue::VectorLoadUnaligned { source: op }
+        | AmirRvalue::VectorUnary { operand: op, .. }
+        | AmirRvalue::VectorReduce { vector: op, .. }
         | AmirRvalue::Use(op)
         | AmirRvalue::Unary { operand: op, .. }
         | AmirRvalue::Len(op)
@@ -431,6 +464,11 @@ pub fn for_each_rvalue_operand(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirOpera
         AmirRvalue::VectorOp { left, right, .. }
         | AmirRvalue::VectorCompare { left, right, .. }
         | AmirRvalue::VectorShuffle { left, right, .. }
+        | AmirRvalue::VectorShift {
+            vector: left,
+            amount: right,
+            ..
+        }
         | AmirRvalue::VectorInsertLane {
             vector: left,
             value: right,
@@ -455,6 +493,11 @@ pub fn for_each_rvalue_operand(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirOpera
             f(if_true);
             f(if_false);
         }
+        AmirRvalue::VectorFma { a, b, c } => {
+            f(a);
+            f(b);
+            f(c);
+        }
         AmirRvalue::Select {
             condition,
             if_true,
@@ -469,7 +512,12 @@ pub fn for_each_rvalue_operand(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirOpera
             f(data);
             f(len);
         }
-        AmirRvalue::SliceSubslice { slice, start, len } => {
+        AmirRvalue::SliceSubslice { slice, start, len }
+        | AmirRvalue::StrSubslice {
+            source: slice,
+            start,
+            len,
+        } => {
             f(slice);
             f(start);
             f(len);
@@ -524,6 +572,10 @@ pub fn for_each_rvalue_place(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirPlace))
         | AmirRvalue::VectorInsertLane { .. }
         | AmirRvalue::VectorBitmask { .. }
         | AmirRvalue::VectorLoadUnaligned { .. }
+        | AmirRvalue::VectorUnary { .. }
+        | AmirRvalue::VectorShift { .. }
+        | AmirRvalue::VectorFma { .. }
+        | AmirRvalue::VectorReduce { .. }
         | AmirRvalue::Binary { .. }
         | AmirRvalue::Unary { .. }
         | AmirRvalue::FieldAccess { .. }
@@ -539,6 +591,7 @@ pub fn for_each_rvalue_place(rvalue: &AmirRvalue, mut f: impl FnMut(&AmirPlace))
         | AmirRvalue::SliceView { .. }
         | AmirRvalue::SliceSubslice { .. }
         | AmirRvalue::StrBytes { .. }
+        | AmirRvalue::StrSubslice { .. }
         | AmirRvalue::StrView { .. }
         | AmirRvalue::Alloc(_)
         | AmirRvalue::ToStr { .. }
@@ -570,7 +623,11 @@ mod tests {
         let mut store = AmirStmt::Store {
             lhs: AmirPlace {
                 local: LocalId::from_usize(0),
-                projections: vec![AmirProjection::Index(literal)].into(),
+                projections: vec![AmirProjection::Index {
+                    index: literal,
+                    in_bounds: false,
+                }]
+                .into(),
             },
             rhs: literal,
         };
@@ -649,7 +706,10 @@ mod tests {
                     field_ty: type_id,
                     tuple_ty: Some(type_id),
                 },
-                AmirProjection::Index(AmirOperand::GlobalRef(symbol_id)),
+                AmirProjection::Index {
+                    index: AmirOperand::GlobalRef(symbol_id),
+                    in_bounds: false,
+                },
             ]
             .into(),
         }));

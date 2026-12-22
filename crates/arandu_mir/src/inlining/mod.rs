@@ -3,13 +3,15 @@
 pub mod cost;
 pub mod splice;
 
+use crate::SymbolTable;
 use crate::amir::{AmirOperand, AmirProgram, AmirStmt, BlockId, InstrId, TempId};
+use crate::remarks::{MetricValue, RemarkCollector};
 use cost::{
-    INLINE_LEAF_BUDGET, evaluate_leaf_inlining_with_intrinsics,
+    INLINE_LEAF_BUDGET, call_site_effective_cost, evaluate_leaf_inlining_with_intrinsics,
     evaluate_nonleaf_inlining_with_intrinsics, nested_call_targets,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use splice::splice_calls;
 
 /// Floor for the per-caller inlining budget, in inlined callee statements.
@@ -130,8 +132,41 @@ pub fn inline_leaf_functions_with_options(
     cold_functions: &FxHashSet<crate::SymbolId>,
     inline_intrinsics: &FxHashSet<crate::SymbolId>,
 ) -> usize {
+    inline_leaf_functions_with_remarks(program, cold_functions, inline_intrinsics, None, None)
+}
+
+/// Same as [`inline_leaf_functions_with_options`], optionally emitting
+/// passed/missed remarks with cost and threshold metrics.
+pub fn inline_leaf_functions_with_remarks(
+    program: &mut AmirProgram,
+    cold_functions: &FxHashSet<crate::SymbolId>,
+    inline_intrinsics: &FxHashSet<crate::SymbolId>,
+    symbols: Option<&SymbolTable>,
+    remarks: Option<&mut RemarkCollector>,
+) -> usize {
+    inline_leaf_functions_with_budget_and_remarks(
+        program,
+        cold_functions,
+        inline_intrinsics,
+        INLINE_LEAF_BUDGET,
+        symbols,
+        remarks,
+    )
+}
+
+/// Calibrated inliner entry point with an explicit callee budget (`O1` vs `O2`).
+pub fn inline_leaf_functions_with_budget_and_remarks(
+    program: &mut AmirProgram,
+    cold_functions: &FxHashSet<crate::SymbolId>,
+    inline_intrinsics: &FxHashSet<crate::SymbolId>,
+    leaf_budget: usize,
+    symbols: Option<&SymbolTable>,
+    mut remarks: Option<&mut RemarkCollector>,
+) -> usize {
     let mut total_inlined = 0usize;
     let mut spent_per_caller = vec![0usize; program.funcs.len()];
+    let mut recorded_misses: FxHashSet<(crate::SymbolId, crate::SymbolId, &'static str)> =
+        FxHashSet::default();
     // Pinned from the pristine program: every inline grows the caller, so a
     // budget recomputed from the current size would chase its own tail.
     let budgets: Vec<usize> = program
@@ -153,7 +188,7 @@ pub fn inline_leaf_functions_with_options(
                 continue;
             }
             if let Some(cost) =
-                evaluate_leaf_inlining_with_intrinsics(func, INLINE_LEAF_BUDGET, inline_intrinsics)
+                evaluate_leaf_inlining_with_intrinsics(func, leaf_budget, inline_intrinsics)
             {
                 eligible.insert(func.symbol, (idx, cost));
             }
@@ -164,6 +199,30 @@ pub fn inline_leaf_functions_with_options(
         // where there were 16. Only accept a callee whose every nested target is
         // itself inlinable or lowered inline by codegen; recompute to a fixpoint
         // so a wrapper around a wrapper is admitted once the inner one qualifies.
+        let defined_syms: rustc_hash::FxHashSet<crate::SymbolId> =
+            program.funcs.iter().map(|f| f.symbol).collect();
+        let mut no_opaque: rustc_hash::FxHashSet<crate::SymbolId> = defined_syms.clone();
+        loop {
+            let mut removed = false;
+            for func in &program.funcs {
+                if !no_opaque.contains(&func.symbol) {
+                    continue;
+                }
+                let ok = nested_call_targets(func).iter().all(|sym| {
+                    no_opaque.contains(sym)
+                        || inline_intrinsics.contains(sym)
+                        || cold_functions.contains(sym)
+                });
+                if !ok {
+                    no_opaque.remove(&func.symbol);
+                    removed = true;
+                }
+            }
+            if !removed {
+                break;
+            }
+        }
+
         let mut changed = true;
         while changed {
             changed = false;
@@ -171,16 +230,18 @@ pub fn inline_leaf_functions_with_options(
                 if cold_functions.contains(&func.symbol) || eligible.contains_key(&func.symbol) {
                     continue;
                 }
-                let Some(cost) = evaluate_nonleaf_inlining_with_intrinsics(
-                    func,
-                    INLINE_LEAF_BUDGET,
-                    inline_intrinsics,
-                ) else {
+                let Some(cost) =
+                    evaluate_nonleaf_inlining_with_intrinsics(func, leaf_budget, inline_intrinsics)
+                else {
                     continue;
                 };
-                let all_nested_inlinable = nested_call_targets(func)
-                    .iter()
-                    .all(|sym| eligible.contains_key(sym) || inline_intrinsics.contains(sym));
+                let thin_wrapper = cost::is_thin_single_call_wrapper(func, inline_intrinsics);
+                let all_nested_inlinable = nested_call_targets(func).iter().all(|sym| {
+                    eligible.contains_key(sym)
+                        || inline_intrinsics.contains(sym)
+                        || cold_functions.contains(sym)
+                        || (thin_wrapper && no_opaque.contains(sym))
+                });
                 if all_nested_inlinable {
                     eligible.insert(func.symbol, (idx, cost));
                     changed = true;
@@ -188,7 +249,7 @@ pub fn inline_leaf_functions_with_options(
             }
         }
 
-        if eligible.is_empty() {
+        if eligible.is_empty() && remarks.is_none() {
             break;
         }
 
@@ -205,19 +266,50 @@ pub fn inline_leaf_functions_with_options(
 
             // One scan per round: every eligible call site of this caller.
             let caller = &program.funcs[caller_idx];
+            let caller_name = symbols
+                .and_then(|s| s.try_get(caller_sym))
+                .map(|def| def.name.clone());
+            let caller_span = caller
+                .temps
+                .first()
+                .map(|t| t.span)
+                .unwrap_or_else(|| crate::Span::new(caller_sym.file_id, 0, 0));
             let mut candidates: Vec<(usize, usize, InlinableCall)> = Vec::new();
             for (bid_usize, block) in caller.blocks.iter().enumerate() {
                 let bid = BlockId::from_usize(bid_usize);
                 for instr_id in block.statements.iter_ids::<InstrId>() {
-                    if let Some(AmirStmt::Call {
+                    let Some(AmirStmt::Call {
                         lhs,
                         callee: AmirOperand::FunctionRef(callee_sym),
                         args,
                         ..
                     }) = caller.try_stmt(instr_id)
-                        && *callee_sym != caller_sym
-                        && let Some(&(callee_idx, cost)) = eligible.get(callee_sym)
-                    {
+                    else {
+                        continue;
+                    };
+                    if *callee_sym == caller_sym {
+                        if let Some(collector) = remarks.as_deref_mut()
+                            && recorded_misses.insert((caller_sym, *callee_sym, "recursive"))
+                        {
+                            let callee_name = symbols
+                                .and_then(|s| s.try_get(*callee_sym))
+                                .map(|d| d.name.clone())
+                                .unwrap_or_else(|| smol_str::SmolStr::new_static("<self>"));
+                            collector.record_missed(
+                                "inlining",
+                                caller_span,
+                                Some(caller_sym),
+                                caller_name.clone(),
+                                format!("skipped recursive call to `{callee_name}`"),
+                                None,
+                                Some(leaf_budget as u32),
+                                smallvec![("callee", MetricValue::Text(callee_name))],
+                            );
+                        }
+                        continue;
+                    }
+                    if let Some(&(callee_idx, base_cost)) = eligible.get(callee_sym) {
+                        let cost = call_site_effective_cost(base_cost, args);
                         candidates.push((
                             cost,
                             callee_idx,
@@ -228,6 +320,45 @@ pub fn inline_leaf_functions_with_options(
                                 args: args.clone(),
                             },
                         ));
+                    } else if let Some(collector) = remarks.as_deref_mut()
+                        && let Some(callee_func) =
+                            program.funcs.iter().find(|f| f.symbol == *callee_sym)
+                    {
+                        let reason = if cold_functions.contains(callee_sym) {
+                            "cold"
+                        } else {
+                            "ineligible"
+                        };
+                        if recorded_misses.insert((caller_sym, *callee_sym, reason)) {
+                            let callee_name = symbols
+                                .and_then(|s| s.try_get(*callee_sym))
+                                .map(|d| d.name.clone())
+                                .unwrap_or_else(|| smol_str::SmolStr::new_static("<fn>"));
+                            let callee_stmts = callee_func.stmts.len() as u32;
+                            let msg = if reason == "cold" {
+                                format!("callee `{callee_name}` is marked @Cold")
+                            } else {
+                                format!(
+                                    "callee `{callee_name}` exceeds leaf/nested inline budget ({callee_stmts} statements)"
+                                )
+                            };
+                            collector.record_missed(
+                                "inlining",
+                                caller_span,
+                                Some(caller_sym),
+                                caller_name.clone(),
+                                msg,
+                                Some(callee_stmts),
+                                Some(leaf_budget as u32),
+                                smallvec![
+                                    ("callee", MetricValue::Text(callee_name)),
+                                    (
+                                        "reason",
+                                        MetricValue::Text(smol_str::SmolStr::new_static(reason))
+                                    ),
+                                ],
+                            );
+                        }
                     }
                 }
             }
@@ -248,6 +379,27 @@ pub fn inline_leaf_functions_with_options(
             if chosen.is_empty() {
                 *spent_slot = spent;
                 continue;
+            }
+
+            if let Some(collector) = remarks.as_deref_mut() {
+                for (callee_idx, _) in &chosen {
+                    let callee_sym = program.funcs[*callee_idx].symbol;
+                    let callee_name = symbols
+                        .and_then(|s| s.try_get(callee_sym))
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| smol_str::SmolStr::new_static("<fn>"));
+                    let cost = eligible.get(&callee_sym).map(|(_, c)| *c as u32);
+                    collector.record_passed(
+                        "inlining",
+                        caller_span,
+                        Some(caller_sym),
+                        caller_name.clone(),
+                        format!("inlined `{callee_name}` into caller"),
+                        cost,
+                        Some(leaf_budget as u32),
+                        smallvec![("callee", MetricValue::Text(callee_name))],
+                    );
+                }
             }
 
             // Clone each distinct callee once so the caller can be rebuilt.

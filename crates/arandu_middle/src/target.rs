@@ -264,6 +264,7 @@ impl TargetSpec {
                 "-lws2_32",
                 "-lbcrypt",
                 "-ldbghelp",
+                "-lsynchronization",
             ],
             (TargetOs::Macos, _) => &["-lpthread"],
             (TargetOs::Linux, _) => &["-lpthread", "-ldl"],
@@ -295,6 +296,7 @@ impl TargetSpec {
             "ws2_32.lib",
             "bcrypt.lib",
             "dbghelp.lib",
+            "synchronization.lib",
             "msvcrt.lib",
             // The UCRT inlines `printf`-family functions; the runtime's C
             // compatibility shims call `snprintf`/`fprintf` as imports.
@@ -320,6 +322,8 @@ impl TargetSpec {
                 "link-arg=bcrypt.lib",
                 "-C",
                 "link-arg=dbghelp.lib",
+                "-C",
+                "link-arg=synchronization.lib",
             ],
             LinkerFlavor::GnuCc | LinkerFlavor::DarwinCc => &[],
         }
@@ -416,7 +420,9 @@ mod tests {
             assert!(args.contains(&"-lbcrypt"));
             assert!(args.contains(&"-lws2_32"));
             assert!(args.contains(&"-lkernel32"));
+            assert!(args.contains(&"-lsynchronization"));
             assert!(spec.msvc_runtime_libs().contains(&"bcrypt.lib"));
+            assert!(spec.msvc_runtime_libs().contains(&"synchronization.lib"));
         }
         #[cfg(target_os = "macos")]
         {
@@ -494,6 +500,7 @@ mod tests {
         assert!(args.contains(&"link-arg=bcrypt.lib"));
         assert!(args.contains(&"link-arg=ws2_32.lib"));
         assert!(args.contains(&"link-arg=userenv.lib"));
+        assert!(args.contains(&"link-arg=synchronization.lib"));
         assert!(args.iter().all(|arg| !arg.contains("msvcrt")));
         assert!(TargetSpec::windows_gnu().msvc_rustc_link_args().is_empty());
     }

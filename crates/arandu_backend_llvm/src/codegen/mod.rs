@@ -5,12 +5,14 @@
 //! with `llvm-as`. Execution links through `clang` and the packaged runtime;
 //! `lli` does not resolve Arandu runtime symbols, so the CLI refuses it.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use arandu_middle::amir::{AmirFunc, AmirProgram, BlockId, LocalId, TempId};
+use arandu_middle::alias_metadata::ProgramAliasMetadata;
+use arandu_middle::amir::{AmirFunc, AmirProgram, BlockId, InstrId, LocalId, TempId};
 use arandu_middle::layout::LayoutEngine;
 use arandu_middle::type_context::CodegenTypeContext;
 use arandu_middle::types::{ArType, Primitive, TypeInterner};
@@ -18,12 +20,14 @@ use arandu_middle::{DiagCode, Diagnostic, Span, SymbolId, SymbolTable};
 
 use crate::writer::IrWriter;
 
+mod alias_scopes;
 mod call;
 mod export;
 mod func_emit;
 mod module_emit;
 mod rvalue;
 mod stmt;
+mod tbaa;
 mod term;
 mod value;
 
@@ -42,11 +46,21 @@ pub fn emit_llvm_ir(
     symbols: &SymbolTable,
     info: &dyn CodegenTypeContext,
 ) -> Result<String, Diagnostic> {
+    emit_llvm_ir_with_alias_metadata(program, symbols, info, None)
+}
+
+/// Emit one textual LLVM module enriched with `ProgramAliasMetadata` (`RFC 0031`).
+pub fn emit_llvm_ir_with_alias_metadata(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    info: &dyn CodegenTypeContext,
+    alias_metadata: Option<&ProgramAliasMetadata>,
+) -> Result<String, Diagnostic> {
     let diagnostics = arandu_middle::validate_amir_program(program, symbols, info.type_interner());
     if let Some(error) = diagnostics.into_iter().next() {
         return Err(error);
     }
-    ModuleEmitter::new(program, symbols, info).emit()
+    ModuleEmitter::new(program, symbols, info, alias_metadata).emit()
 }
 
 pub(super) fn ice(message: impl Into<String>) -> Diagnostic {
@@ -81,7 +95,12 @@ pub(super) struct ModuleEmitter<'a> {
     /// function. The freestanding gate walks this map to reject an `@Export`
     /// whose reachable code needs the host runtime.
     host_runtime_refs: RefCell<BTreeMap<SymbolId, BTreeSet<String>>>,
-    branch_weights: RefCell<Vec<(u32, u32)>>,
+    metadata_nodes: RefCell<Vec<String>>,
+    attr_groups: RefCell<BTreeMap<String, usize>>,
+    branch_weights_cache: RefCell<BTreeMap<(u32, u32), usize>>,
+    tbaa_nodes: RefCell<BTreeMap<Cow<'static, str>, usize>>,
+    trap_helpers: RefCell<BTreeMap<String, arandu_middle::amir::TrapKind>>,
+    alias_metadata: Option<&'a ProgramAliasMetadata>,
 }
 
 pub(super) struct FuncEmitter<'a, 'm> {
@@ -122,6 +141,8 @@ pub(super) struct FuncEmitter<'a, 'm> {
     pub(super) export_return: Option<ExportReturn>,
     /// Set immediately before lowering a tail-position direct `Call` statement.
     pub(super) emit_as_tail_call: bool,
+    pub(super) current_stmt_id: Option<InstrId>,
+    alias_scopes: alias_scopes::FuncAliasScopeMap,
 }
 
 /// Boundary return shape of an exported function.
@@ -177,10 +198,19 @@ pub(super) fn value_ar_type(llvm: &str) -> ArType {
     }
 }
 
-/// Parse `N` from an opaque LLVM aggregate type `[N x i8]`.
+/// Parse total byte size from an opaque LLVM aggregate type (`[N x i8|i16|i32|i64]`).
 pub(super) fn parse_byte_aggregate_size(llvm: &str) -> Option<u64> {
-    let rest = llvm.strip_prefix('[')?.strip_suffix(" x i8]")?;
-    rest.parse().ok()
+    let inner = llvm.strip_prefix('[')?.strip_suffix(']')?;
+    let (count_str, elem_ty) = inner.split_once(" x ")?;
+    let count: u64 = count_str.parse().ok()?;
+    let elem_bytes = match elem_ty {
+        "i8" => 1,
+        "i16" => 2,
+        "i32" => 4,
+        "i64" => 8,
+        _ => return None,
+    };
+    count.checked_mul(elem_bytes)
 }
 
 pub(super) fn ensure_float_decimal(value: &str) -> String {
@@ -312,7 +342,7 @@ mod tests {
         };
         let symbols = SymbolTable::new(0);
         let info = TypeInfo::default();
-        let module = ModuleEmitter::new(&program, &symbols, &info);
+        let module = ModuleEmitter::new(&program, &symbols, &info, None);
         let blocks = Vec::new();
         let func = AmirFunc {
             symbol: SymbolId::new(0, 0),

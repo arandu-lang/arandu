@@ -463,6 +463,10 @@ pub(super) fn apply_stmt(
         AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => {
             consume_operand(op, func, temp_origins, state, diagnostics, true)
         }
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            consume_operand(dest, func, temp_origins, state, diagnostics, false);
+            consume_operand(value, func, temp_origins, state, diagnostics, false);
+        }
         AmirStmt::Destroy(place) => {
             let recursive_root_cleanup = place.projections.is_empty()
                 && state.root_state(place.local) == LocalMoveState::Available
@@ -653,7 +657,7 @@ fn moves_out_of_destructor(
                 ArType::Tuple(items) => interner.type_args(items).get(*index).copied(),
                 _ => None,
             },
-            AmirProjection::Index(_) | AmirProjection::IndexConstant(_) => {
+            AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => {
                 match interner.resolve(current) {
                     ArType::Array(_, item)
                     | ArType::ConstArray(_, item)

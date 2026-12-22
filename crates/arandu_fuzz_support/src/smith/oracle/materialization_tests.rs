@@ -401,10 +401,8 @@ fn reused_lowering_host_matches_fresh_hosts_across_sources() {
         lower_validated_file(&host, file).expect("lower source")
     }
 
-    let with_std =
-        "import std.env as env\nimport io\nfunc main(): int { io.println(\"hello\")\nif env.argsLen() < 0 { return 1 }\nreturn 42 }\n";
-    let with_std_vec =
-        "import std.alloc.vec as vec\nfunc main(): int { let mut v = vec.Vec<int>.new()\nv.push(10)\nif v.len() != 1 as usize { return 1 }\nreturn 42 }\n";
+    let with_std = "import std.env as env\nimport io\nfunc main(): int { io.println(\"hello\")\nif env.argsLen() < 0 { return 1 }\nreturn 42 }\n";
+    let with_std_vec = "import std.alloc.vec as vec\nfunc main(): int { let mut v = vec.Vec<int>.new()\nv.push(10)\nif v.len() != 1 as usize { return 1 }\nreturn 42 }\n";
     let plain = "func main(): int { return 7 }\n";
     fn observe(
         source: &str,

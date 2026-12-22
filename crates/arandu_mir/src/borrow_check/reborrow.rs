@@ -106,6 +106,9 @@ fn derived_roots(
                     let operand = match rhs {
                         AmirRvalue::Use(operand)
                         | AmirRvalue::SliceSubslice { slice: operand, .. }
+                        | AmirRvalue::StrSubslice {
+                            source: operand, ..
+                        }
                         | AmirRvalue::SliceView { owner: operand, .. }
                         | AmirRvalue::StrView { owner: operand } => operand,
                         _ => continue,

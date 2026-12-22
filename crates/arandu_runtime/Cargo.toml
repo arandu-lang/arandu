@@ -1,6 +1,6 @@
 [package]
 name = "arandu_runtime"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license.workspace = true
 authors.workspace = true
@@ -37,3 +37,6 @@ windows-sys = { version = "0.60.2", features = [
 [lib]
 path = "src/lib.rs"
 crate-type = ["rlib", "staticlib"]
+
+[lints]
+# Intentionally opts out of [workspace.lints] until existing unwrap/expect/panic sites are audited.

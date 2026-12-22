@@ -45,11 +45,10 @@ impl super::SymbolTable {
                 .push(map_symbol(*old_symbol_id));
         }
 
-        for i in 0..other.scopes.len() {
+        for (i, old_scope) in other.scopes.iter().enumerate() {
             if i == other_global.0 as usize {
                 continue;
             }
-            let old_scope = &other.scopes[i];
             let new_parent = old_scope.parent.map(map_scope);
             let new_symbols = old_scope.symbols.iter().map(|id| map_symbol(*id)).collect();
             self.scopes.push(Scope {

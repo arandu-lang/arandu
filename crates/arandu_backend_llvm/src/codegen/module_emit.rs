@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
+use arandu_middle::alias_metadata::ProgramAliasMetadata;
 use arandu_middle::amir::{AmirConstant, AmirFunc, AmirOperand, AmirProgram, AmirStmt};
 use arandu_middle::intrinsics::IntrinsicKind;
 use arandu_middle::layout::LayoutEngine;
@@ -17,6 +18,7 @@ impl<'a> ModuleEmitter<'a> {
         program: &'a AmirProgram,
         symbols: &'a SymbolTable,
         info: &'a dyn CodegenTypeContext,
+        alias_metadata: Option<&'a ProgramAliasMetadata>,
     ) -> Self {
         let mut string_globals = HashMap::new();
         let mut globals = Vec::new();
@@ -85,7 +87,12 @@ impl<'a> ModuleEmitter<'a> {
             globals,
             declarations: RefCell::new(BTreeMap::new()),
             host_runtime_refs: RefCell::new(BTreeMap::new()),
-            branch_weights: RefCell::new(Vec::new()),
+            metadata_nodes: RefCell::new(Vec::new()),
+            attr_groups: RefCell::new(BTreeMap::new()),
+            branch_weights_cache: RefCell::new(BTreeMap::new()),
+            tbaa_nodes: RefCell::new(BTreeMap::new()),
+            trap_helpers: RefCell::new(BTreeMap::new()),
+            alias_metadata,
         }
     }
 
@@ -102,18 +109,58 @@ impl<'a> ModuleEmitter<'a> {
             .or_insert_with(|| text.into());
     }
 
-    pub(super) fn require_branch_weights(&self, w_true: u32, w_false: u32) -> String {
-        let mut weights = self.branch_weights.borrow_mut();
-        if let Some(index) = weights
-            .iter()
-            .position(|&(t, f)| t == w_true && f == w_false)
-        {
-            format!("!{index}")
-        } else {
-            let index = weights.len();
-            weights.push((w_true, w_false));
-            format!("!{index}")
+    /// Interns a `"target-features"="..."` attribute group matching the module's
+    /// target architecture and returns its `#N` id (or `None` when the features
+    /// target a different architecture or a bare-metal profile without host ISA).
+    pub(super) fn require_target_features_attr(&self, features: &[String]) -> Option<usize> {
+        if features.is_empty() {
+            return None;
         }
+        let identity = self.info.target_identity();
+        if !identity.triple.is_empty()
+            && arandu_middle::embedded_profile(&identity.triple).is_some()
+        {
+            return None;
+        }
+        let arch = if !identity.arch.is_empty() {
+            identity.arch.as_str()
+        } else {
+            identity.triple.split('-').next().unwrap_or("")
+        };
+        let target_arch =
+            arandu_middle::target_features::TargetFeatureArch::from_triple_arch(arch)?;
+        let mut enabled = Vec::new();
+        for name in features {
+            if let Some(spec) = arandu_middle::target_features::lookup_target_feature(name)
+                && spec.arch == target_arch
+            {
+                enabled.push(format!("+{}", spec.llvm_name));
+            }
+        }
+        if enabled.is_empty() {
+            return None;
+        }
+        let key = enabled.join(",");
+        let mut groups = self.attr_groups.borrow_mut();
+        if let Some(&id) = groups.get(&key) {
+            return Some(id);
+        }
+        let id = groups.len();
+        groups.insert(key, id);
+        Some(id)
+    }
+
+    pub(super) fn require_branch_weights(&self, w_true: u32, w_false: u32) -> String {
+        if let Some(&id) = self.branch_weights_cache.borrow().get(&(w_true, w_false)) {
+            return format!("!{id}");
+        }
+        let id = self.alloc_metadata_node(|_| {
+            format!("!{{!\"branch_weights\", i32 {w_true}, i32 {w_false}}}")
+        });
+        self.branch_weights_cache
+            .borrow_mut()
+            .insert((w_true, w_false), id);
+        format!("!{id}")
     }
 
     pub(super) fn require_cold_trap_weights(&self) -> String {
@@ -146,27 +193,44 @@ impl<'a> ModuleEmitter<'a> {
 
     pub(super) fn require_posix_write(&self) -> &'static str {
         let len = ptr_int(self.layout.pointer_width());
-        self.require_declaration("write", format!("declare {len} @write(i32, ptr, {len})"));
+        self.require_declaration(
+            "write",
+            format!("declare {len} @write(i32, ptr, {len}) nounwind"),
+        );
         len
+    }
+
+    pub(super) fn require_trap_helper(&self, kind: arandu_middle::amir::TrapKind) -> String {
+        let _ = self.require_trap_message(kind);
+        self.require_llvm_trap();
+        let name = format!("__arandu_trap_{kind:?}");
+        self.trap_helpers
+            .borrow_mut()
+            .entry(name.clone())
+            .or_insert(kind);
+        name
     }
 
     pub(super) fn require_raw_malloc(&self) {
         let len = ptr_int(self.layout.pointer_width());
         self.require_declaration(
             "ar_rt_raw_malloc",
-            format!("declare ptr @ar_rt_raw_malloc({len})"),
+            format!("declare noalias ptr @ar_rt_raw_malloc({len}) nounwind allocsize(0)"),
         );
     }
 
     pub(super) fn require_raw_free(&self) {
-        self.require_declaration("ar_rt_raw_free", "declare void @ar_rt_raw_free(ptr)");
+        self.require_declaration(
+            "ar_rt_raw_free",
+            "declare void @ar_rt_raw_free(ptr) nounwind willreturn",
+        );
     }
 
     pub(super) fn require_task_arena_alloc(&self) {
         let len = ptr_int(self.layout.pointer_width());
         self.require_declaration(
             "ar_task_arena_alloc",
-            format!("declare ptr @ar_task_arena_alloc({len}, {len})"),
+            format!("declare noalias ptr @ar_task_arena_alloc({len}, {len}) nounwind allocsize(0)"),
         );
     }
 
@@ -180,20 +244,31 @@ impl<'a> ModuleEmitter<'a> {
     pub(super) fn require_task_arena_checkpoint(&self) {
         self.require_declaration(
             "ar_task_arena_checkpoint",
-            "declare i64 @ar_task_arena_checkpoint()",
+            "declare i64 @ar_task_arena_checkpoint() nounwind willreturn",
         );
     }
 
     pub(super) fn require_task_arena_rewind(&self) {
         self.require_declaration(
             "ar_task_arena_rewind",
-            "declare void @ar_task_arena_rewind(i64)",
+            "declare void @ar_task_arena_rewind(i64) nounwind willreturn",
         );
     }
 
     pub(super) fn require_memcmp(&self) {
         let len = ptr_int(self.layout.pointer_width());
-        self.require_declaration("memcmp", format!("declare i32 @memcmp(ptr, ptr, {len})"));
+        self.require_declaration(
+            "memcmp",
+            format!("declare i32 @memcmp(ptr nocapture readonly, ptr nocapture readonly, {len}) nounwind willreturn memory(argmem: read)"),
+        );
+    }
+
+    pub(super) fn memset_intrinsic(&self) -> &'static str {
+        if self.layout.pointer_width() == 4 {
+            "llvm.memset.p0.i32"
+        } else {
+            "llvm.memset.p0.i64"
+        }
     }
 
     pub(super) fn require_memcpy(&self) {
@@ -205,16 +280,25 @@ impl<'a> ModuleEmitter<'a> {
         );
     }
 
+    pub(super) fn require_memset(&self) {
+        let memset = self.memset_intrinsic();
+        let len = ptr_int(self.layout.pointer_width());
+        self.require_declaration(
+            memset,
+            format!("declare void @{memset}(ptr, i8, {len}, i1)"),
+        );
+    }
+
     /// `ToStr` helpers keep their fixed host signatures: `bool` crosses as
     /// `i8` and `char` as `i32`, independent of the Arandu facade.
     pub(super) fn require_to_str_helper(&self, name: &str) -> Result<(), Diagnostic> {
         let text = match name {
-            "ar_jit_i64_to_str" => "declare ptr @ar_jit_i64_to_str(i64, ptr)",
-            "ar_jit_u64_to_str" => "declare ptr @ar_jit_u64_to_str(i64, ptr)",
-            "ar_jit_f64_to_str" => "declare ptr @ar_jit_f64_to_str(double, ptr)",
-            "ar_jit_bool_to_str" => "declare ptr @ar_jit_bool_to_str(i8, ptr)",
-            "ar_jit_char_to_str" => "declare ptr @ar_jit_char_to_str(i32, ptr)",
-            "ar_jit_err_to_str" => "declare ptr @ar_jit_err_to_str(ptr, ptr)",
+            "ar_jit_i64_to_str" => "declare ptr @ar_jit_i64_to_str(i64, ptr) nounwind",
+            "ar_jit_u64_to_str" => "declare ptr @ar_jit_u64_to_str(i64, ptr) nounwind",
+            "ar_jit_f64_to_str" => "declare ptr @ar_jit_f64_to_str(double, ptr) nounwind",
+            "ar_jit_bool_to_str" => "declare ptr @ar_jit_bool_to_str(i8, ptr) nounwind",
+            "ar_jit_char_to_str" => "declare ptr @ar_jit_char_to_str(i32, ptr) nounwind",
+            "ar_jit_err_to_str" => "declare ptr @ar_jit_err_to_str(ptr, ptr) nounwind",
             other => return Err(ice(format!("unknown ToStr helper {other}"))),
         };
         self.require_declaration(name, text);
@@ -276,10 +360,11 @@ impl<'a> ModuleEmitter<'a> {
         let ret = self.llvm_ty(ret)?;
         let params = flattened.join(", ");
         let calling_convention = self.runtime_calling_convention(name);
+        let (ret_attr, fn_attrs) = runtime_extern_attrs(name);
         self.require_declaration(
             name,
             format!(
-                "declare {calling_convention}{ret} @{}({params})",
+                "declare {calling_convention}{ret_attr}{ret} @{}({params}){fn_attrs}",
                 quote_name(name)
             ),
         );
@@ -301,6 +386,14 @@ impl<'a> ModuleEmitter<'a> {
             let function = FuncEmitter::new(&self, func)?;
             body.push_str(&function.emit()?);
             body.push('\n');
+        }
+        for (helper_name, kind) in self.trap_helpers.borrow().iter() {
+            let (msg, msg_len, len_ty) = self.require_trap_message(*kind);
+            self.require_llvm_trap();
+            let _ = writeln!(
+                body,
+                "define internal void @{helper_name}() cold noinline noreturn nounwind {{\nentry:\n  %0 = call {len_ty} @write(i32 2, ptr {msg}, {len_ty} {msg_len})\n  call void @llvm.trap()\n  unreachable\n}}\n"
+            );
         }
 
         if let Some(profile) = arandu_middle::embedded_profile(&self.info.target_identity().triple)
@@ -335,13 +428,23 @@ impl<'a> ModuleEmitter<'a> {
         }
         output.push('\n');
         output.push_str(&body);
-        let weights = self.branch_weights.borrow();
-        if !weights.is_empty() {
+        let metadata_nodes = self.metadata_nodes.borrow();
+        if !metadata_nodes.is_empty() {
             output.push('\n');
-            for (index, (w_true, w_false)) in weights.iter().enumerate() {
+            for (index, body) in metadata_nodes.iter().enumerate() {
+                let _ = writeln!(output, "!{index} = {body}");
+            }
+        }
+        let attr_groups = self.attr_groups.borrow();
+        if !attr_groups.is_empty() {
+            let mut ordered: Vec<(&usize, &String)> =
+                attr_groups.iter().map(|(k, v)| (v, k)).collect();
+            ordered.sort_by_key(|(id, _)| **id);
+            output.push('\n');
+            for (id, features) in ordered {
                 let _ = writeln!(
                     output,
-                    "!{index} = !{{!\"branch_weights\", i32 {w_true}, i32 {w_false}}}"
+                    "attributes #{id} = {{ \"target-features\"=\"{features}\" }}"
                 );
             }
         }
@@ -610,7 +713,18 @@ impl<'a> ModuleEmitter<'a> {
             .layout
             .layout_of_type(ty, self.interner, self.info)
             .map_err(|error| ice(format!("LLVM layout failed for {ty:?}: {error}")))?;
-        Ok(format!("[{} x i8]", layout.size.max(1)))
+        let size = layout.size.max(1);
+        let align = layout.align.max(1);
+        let max_word = self.layout.pointer_width().min(8);
+        if max_word >= 8 && align >= 8 && size.is_multiple_of(8) {
+            Ok(format!("[{} x i64]", size / 8))
+        } else if max_word >= 4 && align >= 4 && size.is_multiple_of(4) {
+            Ok(format!("[{} x i32]", size / 4))
+        } else if align >= 2 && size.is_multiple_of(2) {
+            Ok(format!("[{} x i16]", size / 2))
+        } else {
+            Ok(format!("[{size} x i8]"))
+        }
     }
 
     pub(super) fn alloca_type(&self, ty: &ArType) -> Result<(String, u64), Diagnostic> {
@@ -758,6 +872,20 @@ impl<'a> ModuleEmitter<'a> {
     }
 }
 
+/// Return-value and function attributes for known runtime allocator/free symbols.
+fn runtime_extern_attrs(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "ar_rt_raw_malloc" | "ar_vec_malloc" | "ar_rt_alloc_aligned" | "ar_task_arena_alloc" => {
+            ("noalias ", " nounwind allocsize(0)")
+        }
+        "ar_vec_realloc" | "ar_rt_realloc_aligned" => ("noalias ", " nounwind"),
+        "ar_rt_raw_free" | "ar_vec_buf_free" | "ar_rt_free_aligned" => ("", " nounwind willreturn"),
+        "ar_rt_cpu_has_feature" => ("", " nounwind willreturn"),
+        "memcmp" => ("", " nounwind willreturn memory(argmem: read)"),
+        _ => ("", ""),
+    }
+}
+
 /// Symbols provided by the packaged host runtime, never by a freestanding
 /// image. Extern C functions declared by the user are not in this set.
 fn is_host_runtime_symbol(name: &str) -> bool {
@@ -865,7 +993,7 @@ mod tests {
             arandu_middle::db::TargetIdentity::from_triple("x86_64-pc-windows-msvc")
                 .expect("canonical Windows triple");
         info.target_layout = arandu_middle::DataLayout::ptr_width(8);
-        let module = ModuleEmitter::new(&program, &symbols, &info);
+        let module = ModuleEmitter::new(&program, &symbols, &info, None);
 
         assert_eq!(
             module.runtime_calling_convention("ar_env_arg"),

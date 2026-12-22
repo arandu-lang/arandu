@@ -12,6 +12,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         expected: &ArType,
     ) -> Result<TypedValue, Diagnostic> {
         let expected_text = self.module.llvm_ty(expected)?;
+        if value.ty == "void" && (expected_text == "void" || self.module.is_void(expected)) {
+            return Ok(TypedValue::new("void".to_owned(), String::new()));
+        }
         if value.ty == expected_text {
             return Ok(value);
         }
@@ -56,6 +59,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     "{loaded} = load {expected_text}, ptr {slot}, align 1"
                 ));
                 return Ok(TypedValue::new(expected_text, loaded));
+            } else if self.module.vector_info(expected).is_some() {
+                let loaded = self.new_value();
+                self.writer.line(format!(
+                    "{loaded} = load {expected_text}, ptr {}, align 1",
+                    value.value
+                ));
+                return Ok(TypedValue::new(expected_text, loaded));
             } else {
                 return Err(ice(format!("cannot cast LLVM pointer to {expected_text}")));
             }
@@ -81,8 +91,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     return Ok(TypedValue::new("ptr".to_owned(), loaded));
                 }
                 return Ok(TypedValue::new("ptr".to_owned(), slot));
-            } else if value.ty.starts_with('[') {
-                // Non-byte array → pointer: spill and decay to the alloca.
+            } else if value.ty.starts_with('[') || value.ty.starts_with('<') {
+                // Non-byte array or SIMD vector → pointer: spill and decay to the alloca.
                 let slot = self.new_value();
                 self.emit_entry_alloca(&slot, &value.ty, 1);
                 self.writer.line(format!(
@@ -268,6 +278,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             self.slot_value = Some(value.value);
             return Ok(());
         }
+        if value.ty == "void" {
+            return Ok(());
+        }
         let rendered = value.render();
         self.writer
             .line(format!("{result} = select i1 true, {rendered}, {rendered}"));
@@ -312,13 +325,24 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         value: &TypedValue,
         ty: &ArType,
     ) -> Result<(), Diagnostic> {
+        let suffix = self.mem_metadata_suffix(ty);
+        self.store_value_with_suffix(address, value, ty, &suffix)
+    }
+
+    pub(in crate::codegen) fn store_value_with_suffix(
+        &mut self,
+        address: &str,
+        value: &TypedValue,
+        ty: &ArType,
+        suffix: &str,
+    ) -> Result<(), Diagnostic> {
         // A `void` value has no bytes; LLVM rejects storing it.
         if value.ty == "void" {
             return Ok(());
         }
         let align = self.module.align_of(ty);
         self.writer.line(format!(
-            "store {}, ptr {address}, align {align}",
+            "store {}, ptr {address}, align {align}{suffix}",
             value.render()
         ));
         Ok(())

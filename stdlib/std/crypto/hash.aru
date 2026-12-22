@@ -13,6 +13,7 @@
 module std.crypto.hash
 
 import std.core.intrinsics as intrinsics
+import std.core.mem as mem
 import std.core.slice as slice
 
 // SHA-256 array/loop corpus: constants are compile-time data.
@@ -87,13 +88,20 @@ public func Sha256.new(): Sha256 {
 
 func Sha256.bufSet(state: mut ref Sha256, i: usize, value: u8): void { state.buf[i] = value }
 
-func Sha256.beU32Buf(state: ref Sha256, off: usize): u32 {
-    return ((state.buf[off] as u32) << 24) | ((state.buf[off + 1] as u32) << 16) | ((state.buf[off + 2] as u32) << 8) | (state.buf[off + 3] as u32)
+func beU32At(p: ptr[u8], off: usize): u32 {
+    unsafe {
+        let p0 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, off as isize)) as u32
+        let p1 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, (off + 1) as isize)) as u32
+        let p2 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, (off + 2) as isize)) as u32
+        let p3 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, (off + 3) as isize)) as u32
+        return (p0 << 24) | (p1 << 16) | (p2 << 8) | p3
+    }
 }
 
-// A 16-word circular schedule retains only the live SHA-256 window.
-func Sha256.compress(state: mut ref Sha256): void {
+// A 16-word circular schedule retains the live SHA-256 window in stack L1 without bounds checks.
+func Sha256.compressBlock(state: mut ref Sha256, block: ptr[u8]): void {
     let mut schedule: [16]u32 = [0; 16]
+    let schedPtr = unsafe { intrinsics.addressOf<u32>(mut ref schedule[0]) }
     let mut a = state.h0
     let mut b = state.h1
     let mut c = state.h2
@@ -102,17 +110,39 @@ func Sha256.compress(state: mut ref Sha256): void {
     let mut f = state.h5
     let mut g = state.h6
     let mut h = state.h7
-    let mut round: usize = 0
-    // Freeze once before the loop; preserve a global source of truth.
-    let constants = K
-    while round < 64 {
-        let slot = round % 16
-        if round < 16 {
-            schedule[slot] = Sha256.beU32Buf(state, round * 4)
-        } else {
-            schedule[slot] = gamma1(schedule[(round - 2) % 16]) + schedule[(round - 7) % 16] + gamma0(schedule[(round - 15) % 16]) + schedule[slot]
+
+    let mut r0: usize = 0
+    while r0 < 16 {
+        let w = beU32At(block, r0 * 4)
+        unsafe {
+            mem.ptrWrite<u32>(mem.ptrOffset<u32>(schedPtr, r0 as isize), w)
         }
-        let t1 = h + sigma1(e) + ch(e, f, g) + constants[round] + schedule[slot]
+        let t1 = h + sigma1(e) + ch(e, f, g) + K[r0] + w
+        let t2 = sigma0(a) + maj(a, b, c)
+        h = g
+        g = f
+        f = e
+        e = d + t1
+        d = c
+        c = b
+        b = a
+        a = t1 + t2
+        r0 = r0 + 1
+    }
+
+    let mut round: usize = 16
+    while round < 64 {
+        let slot = round & 15
+        let w = unsafe {
+            let s2  = mem.ptrRead<u32>(mem.ptrOffset<u32>(schedPtr, ((round - 2) & 15) as isize))
+            let s7  = mem.ptrRead<u32>(mem.ptrOffset<u32>(schedPtr, ((round - 7) & 15) as isize))
+            let s15 = mem.ptrRead<u32>(mem.ptrOffset<u32>(schedPtr, ((round - 15) & 15) as isize))
+            let curPtr = mem.ptrOffset<u32>(schedPtr, slot as isize)
+            let wNext = gamma1(s2) + s7 + gamma0(s15) + mem.ptrRead<u32>(curPtr)
+            mem.ptrWrite<u32>(curPtr, wNext)
+            wNext
+        }
+        let t1 = h + sigma1(e) + ch(e, f, g) + K[round] + w
         let t2 = sigma0(a) + maj(a, b, c)
         h = g
         g = f
@@ -124,6 +154,7 @@ func Sha256.compress(state: mut ref Sha256): void {
         a = t1 + t2
         round = round + 1
     }
+
     state.h0 = state.h0 + a
     state.h1 = state.h1 + b
     state.h2 = state.h2 + c
@@ -134,6 +165,11 @@ func Sha256.compress(state: mut ref Sha256): void {
     state.h7 = state.h7 + h
 }
 
+func Sha256.compress(state: mut ref Sha256): void {
+    let p = unsafe { intrinsics.addressOf<u8>(mut ref state.buf[0]) }
+    Sha256.compressBlock(state, p)
+}
+
 /// Update the hash state with an arbitrary number of bytes.
 /// Returns false without modifying the state when total length would exceed
 /// 2^61 - 1 bytes. Otherwise buffers partial blocks and returns true.
@@ -141,16 +177,37 @@ public func Sha256.update(self: mut ref Sha256, data: []u8): bool {
     let dlen = slice.len<u8>(data)
     // SHA-256 admits messages shorter than 2^64 bits. Reject atomically.
     if (dlen as u64) > (2305843009213693951 as u64) - self.total_bytes { return false }
+    if dlen == (0 as usize) { return true }
+    self.total_bytes = self.total_bytes + (dlen as u64)
     let mut di: usize = 0
-    while di < dlen {
-        Sha256.bufSet(self, self.buf_len, data[di])
-        self.buf_len = self.buf_len + 1
-        self.total_bytes = self.total_bytes + 1
-        di = di + 1
+    let dataPtr = unsafe { slice.asPtr<u8>(data) }
+    if self.buf_len > 0 {
+        let avail = (64 as usize) - self.buf_len
+        let take = if dlen < avail { dlen } else { avail }
+        unsafe {
+            let dst = intrinsics.addressOf<u8>(mut ref self.buf[self.buf_len])
+            mem.copyNonOverlapping<u8>(dst, dataPtr, take)
+        }
+        self.buf_len = self.buf_len + take
+        di = take
         if self.buf_len == 64 {
             Sha256.compress(self)
             self.buf_len = 0
         }
+    }
+    while dlen - di >= 64 {
+        let blk = unsafe { mem.ptrOffset<u8>(dataPtr, di as isize) }
+        Sha256.compressBlock(self, blk)
+        di = di + 64
+    }
+    let tail = dlen - di
+    if tail > 0 {
+        unsafe {
+            let dst = intrinsics.addressOf<u8>(mut ref self.buf[0])
+            let src = mem.ptrOffset<u8>(dataPtr, di as isize)
+            mem.copyNonOverlapping<u8>(dst, src, tail)
+        }
+        self.buf_len = tail
     }
     return true
 }
@@ -163,23 +220,22 @@ func Sha256.finalize(state: mut ref Sha256): [32]u8 {
     Sha256.bufSet(state, state.buf_len, 0x80)
     state.buf_len = state.buf_len + 1
 
-    // Pad with zeros until 56 bytes used (8 bytes reserved for length).
-    while state.buf_len < 56 {
-        Sha256.bufSet(state, state.buf_len, 0)
-        state.buf_len = state.buf_len + 1
-    }
-
-    // If we already passed 56 bytes, flush and do a second pad block.
     if state.buf_len > 56 {
-        while state.buf_len < 64 {
-            Sha256.bufSet(state, state.buf_len, 0)
-            state.buf_len = state.buf_len + 1
+        let tailZero = 64 - state.buf_len
+        if tailZero > 0 {
+            unsafe {
+                let p = intrinsics.addressOf<u8>(mut ref state.buf[state.buf_len])
+                mem.writeBytes<u8>(p, 0 as u8, tailZero)
+            }
         }
         Sha256.compress(state)
         state.buf_len = 0
-        while state.buf_len < 56 {
-            Sha256.bufSet(state, state.buf_len, 0)
-            state.buf_len = state.buf_len + 1
+    }
+    let padZero = 56 - state.buf_len
+    if padZero > 0 {
+        unsafe {
+            let p = intrinsics.addressOf<u8>(mut ref state.buf[state.buf_len])
+            mem.writeBytes<u8>(p, 0 as u8, padZero)
         }
     }
 
@@ -248,64 +304,112 @@ struct BlakeOutput {
     flags: u32,
 }
 
-struct BlakeWork { words: [16]u32 }
+func blakeCompressWords(
+cv: ref [8]u32,
+words: ref [16]u32,
+counter: u64,
+blockLen: u32,
+flags: u32
+): [8]u32 {
+    let mut v0 = cv[0]
+    let mut v1 = cv[1]
+    let mut v2 = cv[2]
+    let mut v3 = cv[3]
+    let mut v4 = cv[4]
+    let mut v5 = cv[5]
+    let mut v6 = cv[6]
+    let mut v7 = cv[7]
+    let mut v8 = 0x6a09e667 as u32
+    let mut v9 = 0xbb67ae85 as u32
+    let mut v10 = 0x3c6ef372 as u32
+    let mut v11 = 0xa54ff53a as u32
+    let mut v12 = counter as u32
+    let mut v13 = (counter >> 32) as u32
+    let mut v14 = blockLen
+    let mut v15 = flags
 
-func blakeMix(work: mut ref BlakeWork, a: usize, b: usize, c: usize, d: usize, x: u32, y: u32): void {
-    work.words[a] = work.words[a] + work.words[b] + x
-    work.words[d] = rotr32(work.words[d] ^ work.words[a], 16)
-    work.words[c] = work.words[c] + work.words[d]
-    work.words[b] = rotr32(work.words[b] ^ work.words[c], 12)
-    work.words[a] = work.words[a] + work.words[b] + y
-    work.words[d] = rotr32(work.words[d] ^ work.words[a], 8)
-    work.words[c] = work.words[c] + work.words[d]
-    work.words[b] = rotr32(work.words[b] ^ work.words[c], 7)
-}
+    let mut m0 = words[0]
+    let mut m1 = words[1]
+    let mut m2 = words[2]
+    let mut m3 = words[3]
+    let mut m4 = words[4]
+    let mut m5 = words[5]
+    let mut m6 = words[6]
+    let mut m7 = words[7]
+    let mut m8 = words[8]
+    let mut m9 = words[9]
+    let mut m10 = words[10]
+    let mut m11 = words[11]
+    let mut m12 = words[12]
+    let mut m13 = words[13]
+    let mut m14 = words[14]
+    let mut m15 = words[15]
 
-func blakeCompress(output: ref BlakeOutput): [8]u32 {
-    let iv = B3_IV
-    let mut work = BlakeWork { words: [0; 16] }
-    let mut i: usize = 0
-    while i < 8 {
-        work.words[i] = output.cv[i]
-        i = i + 1
-    }
-    work.words[8] = iv[0]
-    work.words[9] = iv[1]
-    work.words[10] = iv[2]
-    work.words[11] = iv[3]
-    work.words[12] = output.counter as u32
-    work.words[13] = (output.counter >> 32) as u32
-    work.words[14] = output.blockLen
-    work.words[15] = output.flags
-    let mut message = output.words
-    let permutation = B3_PERMUTATION
     let mut round: usize = 0
     while round < 7 {
-        blakeMix(mut ref work, 0, 4, 8, 12, message[0], message[1])
-        blakeMix(mut ref work, 1, 5, 9, 13, message[2], message[3])
-        blakeMix(mut ref work, 2, 6, 10, 14, message[4], message[5])
-        blakeMix(mut ref work, 3, 7, 11, 15, message[6], message[7])
-        blakeMix(mut ref work, 0, 5, 10, 15, message[8], message[9])
-        blakeMix(mut ref work, 1, 6, 11, 12, message[10], message[11])
-        blakeMix(mut ref work, 2, 7, 8, 13, message[12], message[13])
-        blakeMix(mut ref work, 3, 4, 9, 14, message[14], message[15])
+        // Column mixes: (0,4,8,12), (1,5,9,13), (2,6,10,14), (3,7,11,15)
+        v0 = v0 + v4 + m0; v12 = rotr32(v12 ^ v0, 16); v8 = v8 + v12; v4 = rotr32(v4 ^ v8, 12)
+        v0 = v0 + v4 + m1; v12 = rotr32(v12 ^ v0, 8);  v8 = v8 + v12; v4 = rotr32(v4 ^ v8, 7)
+
+        v1 = v1 + v5 + m2; v13 = rotr32(v13 ^ v1, 16); v9 = v9 + v13; v5 = rotr32(v5 ^ v9, 12)
+        v1 = v1 + v5 + m3; v13 = rotr32(v13 ^ v1, 8);  v9 = v9 + v13; v5 = rotr32(v5 ^ v9, 7)
+
+        v2 = v2 + v6 + m4; v14 = rotr32(v14 ^ v2, 16); v10 = v10 + v14; v6 = rotr32(v6 ^ v10, 12)
+        v2 = v2 + v6 + m5; v14 = rotr32(v14 ^ v2, 8);  v10 = v10 + v14; v6 = rotr32(v6 ^ v10, 7)
+
+        v3 = v3 + v7 + m6; v15 = rotr32(v15 ^ v3, 16); v11 = v11 + v15; v7 = rotr32(v7 ^ v11, 12)
+        v3 = v3 + v7 + m7; v15 = rotr32(v15 ^ v3, 8);  v11 = v11 + v15; v7 = rotr32(v7 ^ v11, 7)
+
+        // Diagonal mixes: (0,5,10,15), (1,6,11,12), (2,7,8,13), (3,4,9,14)
+        v0 = v0 + v5 + m8;  v15 = rotr32(v15 ^ v0, 16); v10 = v10 + v15; v5 = rotr32(v5 ^ v10, 12)
+        v0 = v0 + v5 + m9;  v15 = rotr32(v15 ^ v0, 8);  v10 = v10 + v15; v5 = rotr32(v5 ^ v10, 7)
+
+        v1 = v1 + v6 + m10; v12 = rotr32(v12 ^ v1, 16); v11 = v11 + v12; v6 = rotr32(v6 ^ v11, 12)
+        v1 = v1 + v6 + m11; v12 = rotr32(v12 ^ v1, 8);  v11 = v11 + v12; v6 = rotr32(v6 ^ v11, 7)
+
+        v2 = v2 + v7 + m12; v13 = rotr32(v13 ^ v2, 16); v8 = v8 + v13; v7 = rotr32(v7 ^ v8, 12)
+        v2 = v2 + v7 + m13; v13 = rotr32(v13 ^ v2, 8);  v8 = v8 + v13; v7 = rotr32(v7 ^ v8, 7)
+
+        v3 = v3 + v4 + m14; v14 = rotr32(v14 ^ v3, 16); v9 = v9 + v14; v4 = rotr32(v4 ^ v9, 12)
+        v3 = v3 + v4 + m15; v14 = rotr32(v14 ^ v3, 8);  v9 = v9 + v14; v4 = rotr32(v4 ^ v9, 7)
+
         if round < 6 {
-            let previous = message
-            i = 0
-            while i < 16 {
-                message[i] = previous[permutation[i] as usize]
-                i = i + 1
-            }
+            let p0 = m0; let p1 = m1; let p2 = m2; let p3 = m3
+            let p4 = m4; let p5 = m5; let p6 = m6; let p7 = m7
+            let p8 = m8; let p9 = m9; let p10 = m10; let p11 = m11
+            let p12 = m12; let p13 = m13; let p14 = m14; let p15 = m15
+            m0 = p2;  m1 = p6;  m2 = p3;  m3 = p10
+            m4 = p7;  m5 = p0;  m6 = p4;  m7 = p13
+            m8 = p1;  m9 = p11; m10 = p12; m11 = p5
+            m12 = p9; m13 = p14; m14 = p15; m15 = p8
         }
         round = round + 1
     }
-    let mut result: [8]u32 = [0; 8]
-    i = 0
-    while i < 8 {
-        result[i] = work.words[i] ^ work.words[i + 8]
+    return [v0 ^ v8, v1 ^ v9, v2 ^ v10, v3 ^ v11, v4 ^ v12, v5 ^ v13, v6 ^ v14, v7 ^ v15]
+}
+
+func blakeCompress(output: ref BlakeOutput): [8]u32 {
+    return blakeCompressWords(ref output.cv, ref output.words, output.counter, output.blockLen, output.flags)
+}
+
+func leU32FromPtr(p: ptr[u8], off: usize): u32 {
+    unsafe {
+        let p0 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, off as isize)) as u32
+        let p1 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, (off + 1) as isize)) as u32
+        let p2 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, (off + 2) as isize)) as u32
+        let p3 = mem.ptrRead<u8>(mem.ptrOffset<u8>(p, (off + 3) as isize)) as u32
+        return p0 | (p1 << 8) | (p2 << 16) | (p3 << 24)
+    }
+}
+
+func blakeWordsFromPtr(p: ptr[u8]): [16]u32 {
+    let mut words: [16]u32 = [0; 16]
+    let mut i: usize = 0
+    while i < 16 {
+        words[i] = leU32FromPtr(p, i * 4)
         i = i + 1
     }
-    return result
+    return words
 }
 
 func blakeParent(left: [8]u32, right: [8]u32): BlakeOutput {
@@ -341,11 +445,28 @@ public func Blake3.new(): Blake3 {
 func Blake3.chunkOutput(state: ref Blake3): BlakeOutput {
     let mut output = BlakeOutput { cv: state.cv, words: [0; 16], counter: state.chunk, blockLen: state.buffered as u32, flags: 2 }
     if state.blocks == 0 { output.flags = output.flags | 1 }
-    let mut i: usize = 0
-    while i < state.buffered {
-        let shift = ((i % 4) * 8) as u32
-        output.words[i / 4] = output.words[i / 4] | ((state.block[i] as u32) << shift)
-        i = i + 1
+    if state.buffered == 64 {
+        let p = unsafe { intrinsics.addressOfShared<u8>(ref state.block[0]) }
+        output.words = blakeWordsFromPtr(p)
+        return output
+    }
+    let fullWords = state.buffered / 4
+    let p = unsafe { intrinsics.addressOfShared<u8>(ref state.block[0]) }
+    let mut w: usize = 0
+    while w < fullWords {
+        output.words[w] = leU32FromPtr(p, w * 4)
+        w = w + 1
+    }
+    let rem = state.buffered - fullWords * 4
+    if rem > 0 {
+        let mut last: u32 = 0
+        let base = fullWords * 4
+        let mut b: usize = 0
+        while b < rem {
+            last = last | ((state.block[base + b] as u32) << ((b * 8) as u32))
+            b = b + 1
+        }
+        output.words[fullWords] = last
     }
     return output
 }
@@ -373,35 +494,69 @@ func Blake3.pushChunk(state: mut ref Blake3, value: [8]u32): void {
     state.depth = state.depth + 1
 }
 
+func Blake3.compressDirectBlock(self: mut ref Blake3, blkPtr: ptr[u8]): void {
+    let words = blakeWordsFromPtr(blkPtr)
+    if self.blocks == 15 {
+        let flags: u32 = 2
+        let cv = blakeCompressWords(ref self.cv, ref words, self.chunk, 64 as u32, flags)
+        Blake3.pushChunk(self, cv)
+        self.chunk = self.chunk + 1
+        self.cv = B3_IV
+        self.blocks = 0
+    } else {
+        let flags: u32 = if self.blocks == 0 { 1 as u32 } else { 0 as u32 }
+        self.cv = blakeCompressWords(ref self.cv, ref words, self.chunk, 64 as u32, flags)
+        self.blocks = self.blocks + 1
+    }
+}
+
 /// Appends bytes and returns true, or returns false without changing the state
 /// when the total message length would exceed 2^64 - 1 bytes.
 public func Blake3.update(self: mut ref Blake3, bytes: []u8): bool {
     let length = slice.len<u8>(bytes)
     if (length as u64) > (18446744073709551615 as u64) - self.totalBytes { return false }
+    if length == (0 as usize) { return true }
+    self.totalBytes = self.totalBytes + (length as u64)
+    let bytesPtr = unsafe { slice.asPtr<u8>(bytes) }
     let mut index: usize = 0
-    while index < length {
-        // Keep the last block until another byte proves it is not the root's
-        // final block. Exact 64/1024-byte messages must retain CHUNK_END.
+
+    if self.buffered > 0 {
         if self.buffered == 64 {
-            let mut output = Blake3.chunkOutput(self)
-            if self.blocks == 15 {
-                let cv = blakeCompress(ref output)
-                Blake3.pushChunk(self, cv)
-                self.chunk = self.chunk + 1
-                self.cv = B3_IV
-                self.blocks = 0
-            } else {
-                output.flags = 0
-                if self.blocks == 0 { output.flags = 1 }
-                self.cv = blakeCompress(ref output)
-                self.blocks = self.blocks + 1
-            }
+            let bp = unsafe { intrinsics.addressOfShared<u8>(ref self.block[0]) }
+            self.compressDirectBlock(bp)
             self.buffered = 0
+        } else {
+            let avail = (64 as usize) - self.buffered
+            let take = if length < avail { length } else { avail }
+            unsafe {
+                let dst = intrinsics.addressOf<u8>(mut ref self.block[self.buffered])
+                mem.copyNonOverlapping<u8>(dst, bytesPtr, take)
+            }
+            self.buffered = self.buffered + take
+            index = take
+            if self.buffered == 64 && index < length {
+                let bp = unsafe { intrinsics.addressOfShared<u8>(ref self.block[0]) }
+                self.compressDirectBlock(bp)
+                self.buffered = 0
+            }
         }
-        self.block[self.buffered] = bytes[index]
-        self.buffered = self.buffered + 1
-        self.totalBytes = self.totalBytes + 1
-        index = index + 1
+    }
+
+    // Keep at least 1 byte buffered so exact 64/1024-byte messages retain CHUNK_END.
+    while length - index > 64 {
+        let blk = unsafe { mem.ptrOffset<u8>(bytesPtr, index as isize) }
+        self.compressDirectBlock(blk)
+        index = index + 64
+    }
+
+    let tail = length - index
+    if tail > 0 {
+        unsafe {
+            let dst = intrinsics.addressOf<u8>(mut ref self.block[0])
+            let src = mem.ptrOffset<u8>(bytesPtr, index as isize)
+            mem.copyNonOverlapping<u8>(dst, src, tail)
+        }
+        self.buffered = tail
     }
     return true
 }

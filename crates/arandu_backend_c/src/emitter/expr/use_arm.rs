@@ -12,10 +12,7 @@ impl<'a> CEmitter<'a> {
         expected_c_type: &str,
     ) {
         let op_str = self.format_operand(op, func);
-        let source_ty = match op {
-            AmirOperand::Copy(temp) | AmirOperand::Move(temp) => self.temp_ty(func, *temp),
-            _ => ArType::Error,
-        };
+        let source_ty = self.operand_ty(func, op);
         let source_is_pointer = matches!(
             &source_ty,
             ArType::Ptr(_) | ArType::Ref(_) | ArType::RefMut(_)
@@ -69,9 +66,14 @@ impl<'a> CEmitter<'a> {
             if source_is_pointer
                 || matches!(source_ty, ArType::Func(_, _))
                 || matches!(op, AmirOperand::FunctionRef(_))
+                || matches!(op, AmirOperand::Constant(AmirConstant::Nil))
             {
                 let _ = write!(&mut self.output, "({expected_c_type})({op_str})");
-            } else if matches!(source_ty, ArType::Primitive(_) | ArType::IntLiteral) {
+            } else if matches!(
+                source_ty,
+                ArType::Primitive(p) if p.is_integer() || matches!(p, Primitive::Bool | Primitive::Char)
+            ) || matches!(source_ty, ArType::IntLiteral)
+            {
                 let _ = write!(&mut self.output, "({expected_c_type})(uintptr_t)({op_str})");
             } else {
                 let _ = write!(&mut self.output, "*({expected_c_type}*)&({op_str})");

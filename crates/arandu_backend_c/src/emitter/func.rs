@@ -8,6 +8,13 @@ use arandu_middle::amir::{AmirFunc, AmirOperand, AmirRvalue, AmirStmt};
 use super::CEmitter;
 
 impl<'a> CEmitter<'a> {
+    pub(super) fn local_c_name(&self, index: usize) -> String {
+        self.local_names
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| format!("l{index}"))
+    }
+
     pub(super) fn emit_func(&mut self, func: &AmirFunc) {
         self.integer_concat_temps =
             arandu_codegen::string_interp::integer_concat_temps(func, self.interner);
@@ -24,13 +31,15 @@ impl<'a> CEmitter<'a> {
                     arandu_middle::types::Primitive::Bool | arandu_middle::types::Primitive::Char))
         });
         self.temp_expressions = vec![None; func.temps.len()];
+        self.local_names = super::structurer::build_local_names(func, self.symbols, self.c_style);
         (self.rotations, self.rotation_elided) =
             super::rotations::plan(func, &self.program.literal_pool, self.interner);
         let name = self.c_function_name(func.symbol);
         let linkage = self.c_function_linkage(func.symbol);
         let cold = self.c_function_cold_prefix(func.symbol);
+        let tf = self.c_function_target_feature_attr(func.symbol);
         let ret_ty = self.c_func_return_type(func);
-        let _ = write!(&mut self.output, "{linkage}{cold}{} {}(", ret_ty, name);
+        let _ = write!(&mut self.output, "{tf}{linkage}{cold}{} {}(", ret_ty, name);
         self.emit_func_parameters(func);
         let _ = writeln!(&mut self.output, ") {{");
         if !self.static_relocations.is_empty()
@@ -73,6 +82,7 @@ impl<'a> CEmitter<'a> {
                 | AmirStmt::StorageDead(_)
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_)
+                | AmirStmt::VectorStoreUnaligned { .. }
                 | AmirStmt::Nop => {}
             }
         }
@@ -100,7 +110,8 @@ impl<'a> CEmitter<'a> {
                     continue;
                 }
                 let ty_str = self.format_type(&ty);
-                let _ = writeln!(&mut self.output, "    {} l{};", ty_str, i);
+                let local_name = self.local_c_name(i);
+                let _ = writeln!(&mut self.output, "    {ty_str} {local_name};");
             }
         }
         let used_slots: rustc_hash::FxHashSet<_> = used_temps
@@ -146,26 +157,30 @@ impl<'a> CEmitter<'a> {
             }
         }
 
-        // Labels only for blocks that are jump targets (avoids -Wunused-label).
-        let mut jump_targets = rustc_hash::FxHashSet::default();
-        for block in &func.blocks {
-            for target in terminator_targets(&block.terminator) {
-                jump_targets.insert(target.as_usize());
+        if self.c_style == crate::CStyle::Pretty {
+            self.emit_pretty_func_body(func);
+        } else {
+            // Labels only for blocks that are jump targets (avoids -Wunused-label).
+            let mut jump_targets = rustc_hash::FxHashSet::default();
+            for block in &func.blocks {
+                for target in terminator_targets(&block.terminator) {
+                    jump_targets.insert(target.as_usize());
+                }
             }
-        }
 
-        // Emit blocks
-        for block in &func.blocks {
-            let bid = block.id.as_usize();
-            if jump_targets.contains(&bid) {
-                let _ = writeln!(&mut self.output, "bb{bid}:");
+            // Emit blocks
+            for block in &func.blocks {
+                let bid = block.id.as_usize();
+                if jump_targets.contains(&bid) {
+                    let _ = writeln!(&mut self.output, "bb{bid}:");
+                }
+                for id in block.statements.iter_ids::<arandu_middle::amir::InstrId>() {
+                    self.current_initializer = Some(id);
+                    self.emit_stmt(func.stmt(id), func);
+                }
+                self.current_initializer = None;
+                self.emit_terminator(&block.terminator, func);
             }
-            for id in block.statements.iter_ids::<arandu_middle::amir::InstrId>() {
-                self.current_initializer = Some(id);
-                self.emit_stmt(func.stmt(id), func);
-            }
-            self.current_initializer = None;
-            self.emit_terminator(&block.terminator, func);
         }
 
         let _ = writeln!(&mut self.output, "}}");

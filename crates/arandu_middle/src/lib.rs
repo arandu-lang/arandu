@@ -13,6 +13,7 @@
 //! Re-exports from `arandu_base` (bitset, index_vec, span, etc.)
 //! are provided so downstream crates need only depend on this crate.
 
+pub mod alias_metadata;
 pub mod amir;
 pub mod amir_validate;
 pub mod cfg;
@@ -30,6 +31,7 @@ pub mod layout;
 pub mod literal_pool;
 pub mod ops;
 pub mod package;
+pub mod remarks;
 pub mod resolved;
 pub mod symbol_mangling;
 pub mod symbol_table;
@@ -47,6 +49,7 @@ pub use arandu_base::NO_GENERATIONAL_FALLBACK;
 pub use arandu_base::bitset::{BitMatrix, BitSet};
 pub use arandu_base::lang::Visibility;
 pub use arandu_base::newtype_index;
+pub use arandu_base::target_features;
 pub use layout::{
     DataLayout, DenseRange, EnumPayloadShape, GenPayloadLayout, LayoutEngine, LayoutError,
     LayoutOperation, SizeAlign, StructLayoutProvider, TypeLayout,

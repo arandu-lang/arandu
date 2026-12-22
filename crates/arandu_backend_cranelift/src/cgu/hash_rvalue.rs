@@ -71,6 +71,28 @@ impl HashContext<'_> {
                 self.hash.tag(41);
                 self.operand(source);
             }
+            AmirRvalue::VectorUnary { op, operand } => {
+                self.hash.tag(42);
+                self.hash.tag(op.stable_tag());
+                self.operand(operand);
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                self.hash.tag(43);
+                self.hash.tag(op.stable_tag());
+                self.operand(vector);
+                self.operand(amount);
+            }
+            AmirRvalue::VectorFma { a, b, c } => {
+                self.hash.tag(44);
+                self.operand(a);
+                self.operand(b);
+                self.operand(c);
+            }
+            AmirRvalue::VectorReduce { op, vector } => {
+                self.hash.tag(45);
+                self.hash.tag(op.stable_tag());
+                self.operand(vector);
+            }
             AmirRvalue::Use(operand) => {
                 self.hash.tag(0);
                 self.operand(operand);
@@ -182,6 +204,12 @@ impl HashContext<'_> {
             AmirRvalue::StrBytes { source } => {
                 self.hash.tag(31);
                 self.operand(source);
+            }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                self.hash.tag(37);
+                self.operand(source);
+                self.operand(start);
+                self.operand(len);
             }
             AmirRvalue::StrView { owner } => {
                 self.hash.tag(14);

@@ -1,0 +1,18 @@
+// OPT-LEVEL: O2
+// TREE-SHAKE: true
+// OPT-FUNC: main
+// OPT-CHECK: pass=tree_shake kind=passed
+// FUNC-COUNT: 1
+// CALL-COUNT: 0
+
+func unused_helper(x: int): int {
+    return (x * 3) + 1
+}
+
+func active_leaf(x: int): int {
+    return x + 41
+}
+
+func main(): int {
+    return active_leaf(1)
+}

@@ -2,9 +2,10 @@
 //!
 //! ## Overview
 //!
-//! `Path` wraps path text, while `PathBuf` stores a `str` that can be replaced
-//! by `push`. Neither type currently owns a releasable string buffer. These
-//! functions manipulate path spellings; they do not check disk state.
+//! `Path` wraps path text, while `PathBuf` owns an automatically released
+//! `String` buffer mutated in-place by `push`. These functions manipulate path
+//! spellings without allocating on view queries (`fileName`, `parent`, `stem`,
+//! `extension`) and do not check disk state.
 //!
 //! ## Example
 //!
@@ -17,9 +18,9 @@
 //!
 //! ## Safety
 //! A `Path` created from a string borrows its source. Neither `Path` nor
-//! `PathBuf` proves a path exists or resolves symlinks. Host join and filename
-//! operations may allocate process-lifetime strings; use `joinOwned` when an
-//! explicitly releasable result is required.
+//! `PathBuf` proves a path exists or resolves symlinks. `Path.joinStr` returns a
+//! host process-lifetime string; prefer `joinOwned` or `PathBuf` when automatic
+//! release is needed.
 //!
 //! ## Platform
 //! `native`
@@ -28,6 +29,102 @@ module std.path
 
 import std.alloc.string as strings
 import std.core.intrinsics as intrinsics
+import std.core.slice as slice
+import std.core.str as core_str
+
+func hostSepStr(): str {
+    comptime if @targetOS() == "windows" {
+        return "\\"
+    } else {
+        return "/"
+    }
+}
+
+func isSep(b: u8): bool {
+    comptime if @targetOS() == "windows" {
+        return b == (47 as u8) || b == (92 as u8)
+    } else {
+        return b == (47 as u8)
+    }
+}
+
+func isAsciiAlpha(b: u8): bool {
+    return (b >= (65 as u8) && b <= (90 as u8)) || (b >= (97 as u8) && b <= (122 as u8))
+}
+
+func pathRootLen(bytes: []u8, total: usize): usize {
+    comptime if @targetOS() == "windows" {
+        if total >= (2 as usize) && isAsciiAlpha(bytes[0]) && bytes[1] == (58 as u8) {
+            if total >= (3 as usize) && isSep(bytes[2]) {
+                return 3 as usize
+            }
+            return 2 as usize
+        }
+        if total >= (2 as usize) && isSep(bytes[0]) && isSep(bytes[1]) {
+            let mut i: usize = 2 as usize
+            while i < total && !isSep(bytes[i]) {
+                i = i + (1 as usize)
+            }
+            while i < total && isSep(bytes[i]) {
+                i = i + (1 as usize)
+            }
+            while i < total && !isSep(bytes[i]) {
+                i = i + (1 as usize)
+            }
+            if i < total && isSep(bytes[i]) {
+                return i + (1 as usize)
+            }
+            return i
+        }
+        if total > (0 as usize) && isSep(bytes[0]) {
+            return 1 as usize
+        }
+        return 0 as usize
+    } else {
+        if total > (0 as usize) && bytes[0] == (47 as u8) {
+            return 1 as usize
+        }
+        return 0 as usize
+    }
+}
+
+func sliceStrUnchecked(s: str, start: usize, end: usize): str {
+    match core_str.sliceBytes(s, start, end) {
+        Option.Some(v) => { return v }
+        Option.None => { return "" }
+    }
+}
+
+func fileNameRange(bytes: []u8, total: usize): (usize, usize) {
+    let rootLen = pathRootLen(bytes, total)
+    let mut end = total
+    while end > rootLen {
+        while end > rootLen && isSep(bytes[end - (1 as usize)]) {
+            end = end - (1 as usize)
+        }
+        if end <= rootLen {
+            return (0 as usize, 0 as usize)
+        }
+        let mut start = end
+        while start > rootLen && !isSep(bytes[start - (1 as usize)]) {
+            start = start - (1 as usize)
+        }
+        let compLen = end - start
+        if compLen == (1 as usize) && bytes[start] == (46 as u8) {
+            if start > rootLen {
+                end = start
+            } else {
+                return (0 as usize, 0 as usize)
+            }
+        } else {
+            if compLen == (2 as usize) && bytes[start] == (46 as u8) && bytes[start + (1 as usize)] == (46 as u8) {
+                return (0 as usize, 0 as usize)
+            }
+            return (start, end)
+        }
+    }
+    return (0 as usize, 0 as usize)
+}
 
 /// Path manipulation utilities.
 ///
@@ -81,14 +178,96 @@ public func Path.isAbsolute(self: ref Path): bool {
     }
 }
 
-/// Returns the last path component, or an empty path when none exists.
+/// Returns the last path component as a zero-copy `Path` view, or an empty
+/// path when none exists.
 ///
-/// The host constructs the returned string and may allocate. This does not
-/// check whether the path exists.
+/// This matches host path component rules and does not allocate or touch disk.
 public func Path.fileName(self: ref Path): Path {
-    unsafe {
-        return Path { raw: ar_path_file_name(self.raw) }
+    let bytes = core_str.asBytes(ref self.raw)
+    let total = slice.len<u8>(bytes)
+    let range = fileNameRange(bytes, total)
+    let start = range.0
+    let end = range.1
+    if start >= end {
+        return Path { raw: "" }
     }
+    return Path { raw: sliceStrUnchecked(self.raw, start, end) }
+}
+
+/// Returns the parent directory as a zero-copy `Path` view, or an empty path
+/// when `self` has no parent.
+public func Path.parent(self: ref Path): Path {
+    let bytes = core_str.asBytes(ref self.raw)
+    let total = slice.len<u8>(bytes)
+    let rootLen = pathRootLen(bytes, total)
+    let mut end = total
+    while end > rootLen {
+        while end > rootLen && isSep(bytes[end - (1 as usize)]) {
+            end = end - (1 as usize)
+        }
+        if end <= rootLen {
+            return Path { raw: "" }
+        }
+        let mut start = end
+        while start > rootLen && !isSep(bytes[start - (1 as usize)]) {
+            start = start - (1 as usize)
+        }
+        if end - start == (1 as usize) && bytes[start] == (46 as u8) {
+            if start > rootLen {
+                end = start
+            } else {
+                return Path { raw: "" }
+            }
+        } else {
+            let mut pEnd = start
+            while pEnd > rootLen && isSep(bytes[pEnd - (1 as usize)]) {
+                pEnd = pEnd - (1 as usize)
+            }
+            if pEnd == (0 as usize) && rootLen == (0 as usize) {
+                return Path { raw: "" }
+            }
+            return Path { raw: sliceStrUnchecked(self.raw, 0 as usize, pEnd) }
+        }
+    }
+    return Path { raw: "" }
+}
+
+/// Returns the filename extension (without leading `.`) as a zero-copy `str`
+/// view, or `""` when none exists.
+public func Path.extension(self: ref Path): str {
+    let name = self.fileName()
+    let bytes = core_str.asBytes(ref name.raw)
+    let total = slice.len<u8>(bytes)
+    if total <= (1 as usize) {
+        return ""
+    }
+    let mut i = total
+    while i > (1 as usize) {
+        i = i - (1 as usize)
+        if bytes[i] == (46 as u8) {
+            return sliceStrUnchecked(name.raw, i + (1 as usize), total)
+        }
+    }
+    return ""
+}
+
+/// Returns the filename stem (the filename without its final extension) as a
+/// zero-copy `str` view, or `""` when `self` has no filename.
+public func Path.stem(self: ref Path): str {
+    let name = self.fileName()
+    let bytes = core_str.asBytes(ref name.raw)
+    let total = slice.len<u8>(bytes)
+    if total <= (1 as usize) {
+        return name.raw
+    }
+    let mut i = total
+    while i > (1 as usize) {
+        i = i - (1 as usize)
+        if bytes[i] == (46 as u8) {
+            return sliceStrUnchecked(name.raw, 0 as usize, i)
+        }
+    }
+    return name.raw
 }
 
 /// Joins this path spelling with `other` using host path rules.
@@ -109,44 +288,69 @@ public func Path.joinOwned(self: ref Path, other: str): strings.String {
     return joinOwned(self.raw, other)
 }
 
-/// Mutable path descriptor storing a `str` value.
-///
-/// It currently has no buffer owner or destructor. Use `joinOwned` for an
-/// explicitly owned result.
+/// Mutable, heap-owned filesystem path buffer automatically released on drop.
 public struct PathBuf {
     /// Owned mutable path text.
-    raw: str
+    buf: strings.String
 }
 
 /// Creates a new empty `PathBuf`.
 public func PathBuf.new(): PathBuf {
-    return PathBuf { raw: "" }
+    return PathBuf { buf: strings.String.new() }
 }
 
-/// Stores `s` in a path descriptor without copying its bytes.
-///
-/// Keep the source string valid while the descriptor refers to it.
+/// Allocates an owned `PathBuf` initialized from `s`.
 public func PathBuf.from(s: str): PathBuf {
-    return PathBuf { raw: s }
+    return PathBuf { buf: strings.String.from(s) }
 }
 
 /// Returns a borrowed `Path` view of the buffer.
 public func PathBuf.asPath(self: ref PathBuf): Path {
-    return Path { raw: self.raw }
+    return Path { raw: self.buf.asStr() }
 }
 
 /// Returns the underlying string slice.
 public func PathBuf.asStr(self: ref PathBuf): str {
-    return self.raw
+    return self.buf.asStr()
 }
 
-/// Replaces the stored path with the host join of its current value and `segment`.
+/// Appends `segment` to this `PathBuf` in-place without leaking memory.
 ///
-/// The host join may allocate a process-lifetime string. This method does
-/// not expose a way to release that allocation.
+/// If `segment` is absolute (or starts with a Windows drive/UNC prefix), it
+/// replaces the current path buffer cleanly.
 public func PathBuf.push(self: mut ref PathBuf, segment: str): void {
-    unsafe {
-        self.raw = ar_path_join(self.raw, segment)
+    let segBytes = core_str.asBytes(ref segment)
+    let segLen = slice.len<u8>(segBytes)
+    if segLen == (0 as usize) {
+        return
+    }
+    let segRoot = pathRootLen(segBytes, segLen)
+    if isAbsolute(segment) || segRoot > (0 as usize) {
+        self.buf.clear()
+        if !self.buf.pushStr(segment).isOk() {
+            unsafe { intrinsics.abort() }
+        }
+        return
+    }
+    let curLen = self.buf.len()
+    if curLen == (0 as usize) {
+        if !self.buf.pushStr(segment).isOk() {
+            unsafe { intrinsics.abort() }
+        }
+        return
+    }
+    let curBytes = self.buf.asBytes()
+    let needsSep = !isSep(curBytes[curLen - (1 as usize)])
+    let sepStr = hostSepStr()
+    let extra = segLen + (if needsSep { 1 as usize } else { 0 as usize })
+    self.buf.reserve(extra)
+    if needsSep {
+        if !self.buf.pushStr(sepStr).isOk() {
+            unsafe { intrinsics.abort() }
+        }
+    }
+    if !self.buf.pushStr(segment).isOk() {
+        unsafe { intrinsics.abort() }
     }
 }
 
@@ -193,7 +397,6 @@ func joinOwned(a: str, b: str): strings.String {
 
 /// Final path component, or empty string when none.
 func fileName(p: str): str {
-    unsafe {
-        return ar_path_file_name(p)
-    }
+    let wrapper = Path { raw: p }
+    return wrapper.fileName().asStr()
 }

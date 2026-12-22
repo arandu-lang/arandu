@@ -118,6 +118,19 @@ impl CraneliftObjectBackend {
         target: Triple,
         optimization: AotOptimization,
     ) -> Result<Self, Diagnostic> {
+        Self::for_target_with_config(
+            target,
+            optimization,
+            &arandu_codegen::TargetCpuConfig::default(),
+        )
+    }
+
+    /// Creates a backend for `target` using explicit optimization and CPU/ISA configuration.
+    pub fn for_target_with_config(
+        target: Triple,
+        optimization: AotOptimization,
+        cpu: &arandu_codegen::TargetCpuConfig,
+    ) -> Result<Self, Diagnostic> {
         let mut flag_builder = settings::builder();
         for (key, value) in [
             ("enable_verifier", "true"),
@@ -142,16 +155,39 @@ impl CraneliftObjectBackend {
             })?;
         }
 
-        let isa_builder = cranelift_codegen::isa::lookup(target.clone()).map_err(|err| {
-            codegen_ice(format!(
-                "Cranelift does not support AOT target '{target}': {err}"
-            ))
-        })?;
+        let arch_name = match target.architecture {
+            target_lexicon::Architecture::X86_64 => "x86_64",
+            target_lexicon::Architecture::Aarch64(_) => "aarch64",
+            target_lexicon::Architecture::X86_32(_) => "x86",
+            _ => "other",
+        };
+        let (use_native, isa_flags) = cpu.cranelift_isa_flags(arch_name).map_err(codegen_ice)?;
+
+        let mut isa_builder = if use_native && target == Triple::host() {
+            cranelift_native::builder().map_err(|err| {
+                codegen_ice(format!(
+                    "failed to detect native CPU features for '{target}': {err}"
+                ))
+            })?
+        } else {
+            cranelift_codegen::isa::lookup(target.clone()).map_err(|err| {
+                codegen_ice(format!(
+                    "Cranelift does not support AOT target '{target}': {err}"
+                ))
+            })?
+        };
+        for (key, value) in isa_flags {
+            isa_builder.set(key, value).map_err(|err| {
+                codegen_ice(format!(
+                    "failed to configure Cranelift ISA flag {key}={value} for '{target}': {err}"
+                ))
+            })?;
+        }
         let isa = isa_builder
             .finish(settings::Flags::new(flag_builder))
             .map_err(|err| {
                 codegen_ice(format!(
-                    "failed to build baseline ISA for AOT target '{target}': {err}"
+                    "failed to build ISA for AOT target '{target}': {err}"
                 ))
             })?;
         let builder = ObjectBuilder::new(isa, b"arandu".to_vec(), default_libcall_names())
@@ -247,5 +283,46 @@ impl CraneliftObjectBackend {
     /// Consumes the backend and returns the underlying compiler context.
     pub fn into_compiler(self) -> AranduModule<ObjectModule> {
         self.compiler
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_supports_baseline_native_and_isa_presets() {
+        let host = Triple::host();
+        assert!(
+            CraneliftObjectBackend::for_target_with_config(
+                host.clone(),
+                AotOptimization::Speed,
+                &arandu_codegen::TargetCpuConfig::default(),
+            )
+            .is_ok()
+        );
+        let native = arandu_codegen::TargetCpuConfig::parse(Some("native"), None).unwrap();
+        assert!(
+            CraneliftObjectBackend::for_target_with_config(
+                host.clone(),
+                AotOptimization::Speed,
+                &native,
+            )
+            .is_ok()
+        );
+        if matches!(host.architecture, target_lexicon::Architecture::X86_64) {
+            for preset in ["x86-64-v2", "x86-64-v3", "x86-64-v4"] {
+                let cfg = arandu_codegen::TargetCpuConfig::parse(Some(preset), None).unwrap();
+                assert!(
+                    CraneliftObjectBackend::for_target_with_config(
+                        host.clone(),
+                        AotOptimization::Speed,
+                        &cfg,
+                    )
+                    .is_ok(),
+                    "failed to build ISA for {preset}"
+                );
+            }
+        }
     }
 }

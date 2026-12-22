@@ -2,13 +2,90 @@ use super::{execute_jit_main, execute_llvm_main};
 use crate::args::RunBackend;
 use crate::commands::run::CliFailure;
 use crate::pipeline::{
-    ensure_host_jit_layout, fail_operational, fail_usage, finish, optimize_amir_or_exit,
-    parse_and_check, pipeline_lower, print_diagnostics_and_exit, print_genref_report,
-    product_amir_or_exit, product_opt_level, validate_hir_and_monomorphize,
+    ensure_host_jit_layout, fail_operational, fail_usage, finish, inspection_amir_or_exit,
+    optimize_amir_or_exit, parse_and_check, pipeline_lower, print_diagnostics_and_exit,
+    print_genref_report, product_amir_or_exit, product_opt_level, validate_hir_and_monomorphize,
 };
 use crate::project::ProjectFlags;
 use arandu_middle::layout::DataLayout;
 use std::path::{Path, PathBuf};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_amir_for_file(
+    db: &arandu_query::db::DatabaseImpl,
+    source_file: arandu_query::db::SourceFile,
+    filepath: &str,
+    project_flags: &ProjectFlags,
+    genref_report: bool,
+    debug: bool,
+    cfg: bool,
+    ascii: bool,
+    opt: bool,
+) {
+    let artifacts = pipeline_lower(db, source_file, filepath, project_flags.warnings_as_errors);
+    if genref_report {
+        print_genref_report(filepath, &artifacts);
+    }
+    let symbols = artifacts.type_check.symbols.as_ref();
+    let interner = &artifacts.type_check.type_info.type_interner;
+    let amir_owned = inspection_amir_or_exit(
+        &artifacts.amir,
+        &artifacts.type_check,
+        product_opt_level(opt, project_flags, false),
+        filepath,
+    );
+    let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
+
+    if cfg {
+        if ascii {
+            print!("{}", amir.render_cfg_ascii(symbols, interner));
+        } else {
+            print!("{}", amir.render_cfg_dot(symbols, interner));
+        }
+    } else if debug {
+        println!("{amir:#?}");
+    } else {
+        println!("--- AMIR for {} ---", filepath);
+        print!("{}", amir.pretty_print(symbols, interner));
+    }
+}
+
+pub(super) fn emit_llvm_for_file(
+    db: &arandu_query::db::DatabaseImpl,
+    source_file: arandu_query::db::SourceFile,
+    filepath: &str,
+    project_flags: &ProjectFlags,
+    genref_report: bool,
+    opt: bool,
+) {
+    let artifacts = pipeline_lower(db, source_file, filepath, project_flags.warnings_as_errors);
+    if genref_report {
+        print_genref_report(filepath, &artifacts);
+    }
+    let type_check = &artifacts.type_check;
+    let amir_owned = product_amir_or_exit(
+        &artifacts.amir,
+        type_check,
+        product_opt_level(opt, project_flags, true),
+        filepath,
+    );
+    let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
+    arandu_base::time_pass!("emit-llvm");
+    let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+        amir,
+        type_check.symbols.as_ref(),
+        &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
+    );
+    let ir = arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
+        amir,
+        type_check.symbols.as_ref(),
+        type_check.type_info.as_ref(),
+        Some(&alias_meta),
+    )
+    .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), filepath));
+    print!("{ir}");
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_file(
@@ -103,37 +180,17 @@ pub(super) fn process_file(
             }
         }
         "amir" => {
-            let artifacts = pipeline_lower(
+            emit_amir_for_file(
                 &db,
                 source_file,
                 &filepath,
-                project_flags.warnings_as_errors,
+                project_flags,
+                genref_report,
+                debug,
+                cfg,
+                ascii,
+                opt,
             );
-            if genref_report {
-                print_genref_report(&filepath, &artifacts);
-            }
-            let symbols = artifacts.type_check.symbols.as_ref();
-            let interner = &artifacts.type_check.type_info.type_interner;
-            let amir_owned = product_amir_or_exit(
-                &artifacts.amir,
-                &artifacts.type_check,
-                product_opt_level(opt, project_flags, false),
-                &filepath,
-            );
-            let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
-
-            if cfg {
-                if ascii {
-                    print!("{}", amir.render_cfg_ascii(symbols, interner));
-                } else {
-                    print!("{}", amir.render_cfg_dot(symbols, interner));
-                }
-            } else if debug {
-                println!("{amir:#?}");
-            } else {
-                println!("--- AMIR for {} ---", filepath);
-                print!("{}", amir.pretty_print(symbols, interner));
-            }
         }
         "run" => {
             // Like `run` on a project: profiles belong to `build`, and an
@@ -180,10 +237,16 @@ pub(super) fn process_file(
             };
 
             if *backend == RunBackend::Llvm {
+                let cpu_config = arandu_codegen::TargetCpuConfig::parse(
+                    project_flags.cpu.as_deref(),
+                    project_flags.target_feature.as_deref(),
+                )
+                .unwrap_or_else(|msg| crate::pipeline::fail_usage(msg));
                 finish(execute_llvm_main(
                     amir,
                     type_check,
                     PathBuf::from(&filepath),
+                    &cpu_config,
                     &inv.program_args,
                     "run program",
                 ));
@@ -241,41 +304,25 @@ pub(super) fn process_file(
             let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
 
             arandu_base::time_pass!("emit-c");
-            let c_src = arandu_backend_c::emit_c_with_context(
+            let c_src = arandu_backend_c::emit_c_with_style(
                 amir,
                 type_check.symbols.as_ref(),
                 type_check.type_info.as_ref(),
                 data_layout,
+                inv.c_style,
             )
             .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), &filepath));
             print!("{c_src}");
         }
         "emit-llvm" => {
-            let artifacts = pipeline_lower(
+            emit_llvm_for_file(
                 &db,
                 source_file,
                 &filepath,
-                project_flags.warnings_as_errors,
+                project_flags,
+                genref_report,
+                opt,
             );
-            if genref_report {
-                print_genref_report(&filepath, &artifacts);
-            }
-            let type_check = &artifacts.type_check;
-            let amir_owned = product_amir_or_exit(
-                &artifacts.amir,
-                type_check,
-                product_opt_level(opt, project_flags, true),
-                &filepath,
-            );
-            let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
-            arandu_base::time_pass!("emit-llvm");
-            let ir = arandu_backend_llvm::emit_llvm_ir(
-                amir,
-                type_check.symbols.as_ref(),
-                type_check.type_info.as_ref(),
-            )
-            .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), &filepath));
-            print!("{ir}");
         }
         "emit-wasm" => {
             let artifacts = pipeline_lower(

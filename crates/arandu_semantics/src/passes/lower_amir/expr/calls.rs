@@ -434,6 +434,24 @@ impl LowerCtx<'_> {
                     left: *left,
                     right: *right,
                 },
+                (SimdOperation::Unary(op), [operand]) => AmirRvalue::VectorUnary {
+                    op,
+                    operand: *operand,
+                },
+                (SimdOperation::Shift(op), [vector, amount]) => AmirRvalue::VectorShift {
+                    op,
+                    vector: *vector,
+                    amount: *amount,
+                },
+                (SimdOperation::Fma, [a, b, c]) => AmirRvalue::VectorFma {
+                    a: *a,
+                    b: *b,
+                    c: *c,
+                },
+                (SimdOperation::Reduce(op), [vector]) => AmirRvalue::VectorReduce {
+                    op,
+                    vector: *vector,
+                },
                 (SimdOperation::Extract(lane), [vector]) => AmirRvalue::VectorExtractLane {
                     vector: *vector,
                     lane,
@@ -456,6 +474,13 @@ impl LowerCtx<'_> {
                 (SimdOperation::Bitmask, [vector]) => AmirRvalue::VectorBitmask { vector: *vector },
                 (SimdOperation::LoadUnaligned, [source]) => {
                     AmirRvalue::VectorLoadUnaligned { source: *source }
+                }
+                (SimdOperation::StoreUnaligned, [dest, value]) => {
+                    self.push_stmt(AmirStmt::VectorStoreUnaligned {
+                        dest: *dest,
+                        value: *value,
+                    });
+                    return Ok(AmirOperand::Constant(AmirConstant::Nil));
                 }
                 _ => {
                     return Err(Diagnostic::ice(
@@ -493,10 +518,19 @@ impl LowerCtx<'_> {
                 && let (Some(&arg), [pointer]) = (args_slice.first(), arg_ops.as_slice())
             {
                 let pointer_ty = self.resolve_ty(self.hir.pool.expr(arg).ty);
-                if matches!(
-                    pointer_ty,
-                    ArType::Ptr(_) | ArType::Ref(_) | ArType::RefMut(_)
-                ) {
+                let elem_ty_opt = match pointer_ty {
+                    ArType::Ptr(elem) | ArType::Ref(elem) | ArType::RefMut(elem) => Some(elem),
+                    _ => None,
+                };
+                if let Some(elem_ty) = elem_ty_opt {
+                    if !matches!(self.resolve_ty(elem_ty), ArType::Infer(_) | ArType::Error)
+                        && !arandu_mir::drop_elaborate::type_needs_drop(
+                            elem_ty,
+                            &*self.tc.type_info,
+                        )
+                    {
+                        return Ok(AmirOperand::Constant(AmirConstant::Nil));
+                    }
                     let pointer_local = self.new_compiler_local(pointer_ty);
                     self.mark_local_materialized(pointer_local);
                     self.push_stmt(AmirStmt::Store {
@@ -539,6 +573,13 @@ impl LowerCtx<'_> {
                 }
                 (Some(arandu_middle::IntrinsicKind::StrBytes), [source]) => {
                     Some(AmirRvalue::StrBytes { source: *source })
+                }
+                (Some(arandu_middle::IntrinsicKind::StrSubslice), [source, start, len]) => {
+                    Some(AmirRvalue::StrSubslice {
+                        source: *source,
+                        start: *start,
+                        len: *len,
+                    })
                 }
                 (Some(arandu_middle::IntrinsicKind::StrView), [owner]) => {
                     Some(AmirRvalue::StrView { owner: *owner })
@@ -639,6 +680,21 @@ impl LowerCtx<'_> {
         let bare = match kind {
             Some(arandu_middle::IntrinsicKind::SizeOf) => "sizeOf",
             Some(arandu_middle::IntrinsicKind::AlignOf) => "alignOf",
+            Some(arandu_middle::IntrinsicKind::NeedsDrop) => {
+                let needed = matches!(
+                    self.resolve_ty(type_args[0]),
+                    ArType::Infer(_) | ArType::Error
+                ) || arandu_mir::drop_elaborate::type_needs_drop(
+                    type_args[0],
+                    &*self.tc.type_info,
+                );
+                let dest = target.unwrap_or_else(|| self.new_temp_id(result_ty));
+                self.emit_assign_temp(
+                    dest,
+                    AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(needed))),
+                );
+                return Ok(Some(AmirOperand::Copy(dest)));
+            }
             Some(arandu_middle::IntrinsicKind::TypeInfo) => {
                 return self
                     .lower_type_info(type_args[0], result_ty, target, callee_expr.span)

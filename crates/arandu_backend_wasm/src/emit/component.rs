@@ -149,7 +149,7 @@ impl<'a> WasmModuleBuilder<'a> {
                             let core = f
                                 .legacy_core_export_name(Some(&interface_name))
                                 .into_owned();
-                            let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
+                            let sig = resolve.wasm_signature(world_id, AbiVariant::GuestExport, f);
                             names.insert(symbol, (core, sig));
                         }
                     }
@@ -157,7 +157,7 @@ impl<'a> WasmModuleBuilder<'a> {
                 WorldItem::Function(f) => {
                     if let Some(&symbol) = public_by_kebab.get(&f.name) {
                         let core = f.legacy_core_export_name(None).into_owned();
-                        let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
+                        let sig = resolve.wasm_signature(world_id, AbiVariant::GuestExport, f);
                         names.insert(symbol, (core, sig));
                     }
                 }

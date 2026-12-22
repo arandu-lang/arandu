@@ -1,7 +1,7 @@
 //! Bounded provenance proof for str results independent of this invocation.
 //! This does not prove arbitrary borrowed returns or opaque retention contracts.
 use arandu_middle::amir::{
-    AmirConstant, AmirFunc, AmirOperand, AmirRvalue, AmirStmt, LocalId, TempId,
+    AmirConstant, AmirFunc, AmirOperand, AmirRvalue, AmirStmt, AmirTerminator, LocalId, TempId,
     for_each_rvalue_place,
 };
 use arandu_middle::types::{ArType, Primitive, TypeInterner};
@@ -51,15 +51,79 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
             return false;
         }
         if let Source::Temp(temp) = source {
+            if function.params.contains(&temp) {
+                return true;
+            }
             if function
                 .block_params
                 .iter()
                 .any(|parameter| parameter.id == temp)
             {
-                return false;
-            }
-            if function.params.contains(&temp) {
-                return true;
+                let Some((block_id, param_idx)) = function.blocks.iter().find_map(|block| {
+                    function
+                        .block_params(block.params)
+                        .iter()
+                        .position(|parameter| parameter.id == temp)
+                        .map(|idx| (block.id, idx))
+                }) else {
+                    return false;
+                };
+                path[depth] = source;
+                let mut edges = 0usize;
+                let mut check_edge =
+                    |target: arandu_middle::amir::BlockId, args: &[AmirOperand]| -> bool {
+                        if target != block_id {
+                            return true;
+                        }
+                        edges += 1;
+                        let Some(arg) = args.get(param_idx) else {
+                            return false;
+                        };
+                        operand(arg, function, interner, path, depth + 1)
+                    };
+                for block in &function.blocks {
+                    match &block.terminator {
+                        AmirTerminator::Goto { target, args } => {
+                            if !check_edge(*target, args) {
+                                return false;
+                            }
+                        }
+                        AmirTerminator::Branch {
+                            if_true,
+                            true_args,
+                            if_false,
+                            false_args,
+                            ..
+                        } => {
+                            if !check_edge(*if_true, true_args)
+                                || !check_edge(*if_false, false_args)
+                            {
+                                return false;
+                            }
+                        }
+                        AmirTerminator::SwitchInt {
+                            targets, otherwise, ..
+                        } => {
+                            for (_, target, args) in targets {
+                                if !check_edge(*target, args) {
+                                    return false;
+                                }
+                            }
+                            if !check_edge(otherwise.0, &otherwise.1) {
+                                return false;
+                            }
+                        }
+                        AmirTerminator::Suspend { resume, args, .. } => {
+                            if !check_edge(*resume, args) {
+                                return false;
+                            }
+                        }
+                        AmirTerminator::Return
+                        | AmirTerminator::Unreachable
+                        | AmirTerminator::Trap(_) => {}
+                    }
+                }
+                return edges > 0;
             }
         }
         path[depth] = source;
@@ -107,6 +171,10 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
                         | AmirRvalue::VectorInsertLane { .. }
                         | AmirRvalue::VectorBitmask { .. }
                         | AmirRvalue::VectorLoadUnaligned { .. }
+                        | AmirRvalue::VectorUnary { .. }
+                        | AmirRvalue::VectorShift { .. }
+                        | AmirRvalue::VectorFma { .. }
+                        | AmirRvalue::VectorReduce { .. }
                         | AmirRvalue::Binary { .. }
                         | AmirRvalue::Unary { .. }
                         | AmirRvalue::FieldAccess { .. }
@@ -121,8 +189,11 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
                         | AmirRvalue::SliceData(_)
                         | AmirRvalue::SliceView { .. }
                         | AmirRvalue::SliceSubslice { .. }
-                        | AmirRvalue::StrBytes { .. }
-                        | AmirRvalue::StrView { .. }
+                        | AmirRvalue::StrBytes { .. } => false,
+                        AmirRvalue::StrSubslice { source, .. } => {
+                            operand(source, function, interner, path, depth + 1)
+                        }
+                        AmirRvalue::StrView { .. }
                         | AmirRvalue::Alloc(_)
                         | AmirRvalue::Borrow(_)
                         | AmirRvalue::BorrowMut(_)
@@ -169,6 +240,7 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
                     | AmirStmt::ArenaRewind(_)
                     | AmirStmt::StorageLive(_)
                     | AmirStmt::StorageDead(_)
+                    | AmirStmt::VectorStoreUnaligned { .. }
                     | AmirStmt::Nop,
                 ) => {}
                 None => return false,

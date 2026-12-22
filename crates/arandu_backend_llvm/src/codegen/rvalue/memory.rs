@@ -15,12 +15,20 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let fat = self.module.fat_ptr_llvm_ty();
         match rvalue {
             AmirRvalue::Load(place) => {
-                let (address, place_ty) = self.place(place)?;
+                let (address, place_ty, owner_info) = self.place_with_owner(place)?;
                 let loaded_ty = self.module.llvm_ty(&place_ty)?;
+                if loaded_ty == "void" || self.module.is_void(&place_ty) {
+                    return self.assign_coerced(
+                        result,
+                        TypedValue::new("void".to_owned(), String::new()),
+                        lhs_ty,
+                    );
+                }
                 let align = self.module.align_of(&place_ty);
+                let suffix = self.mem_field_metadata_suffix(owner_info.as_ref(), &place_ty);
                 let raw = self.new_value();
                 self.writer.line(format!(
-                    "{raw} = load {loaded_ty}, ptr {address}, align {align}"
+                    "{raw} = load {loaded_ty}, ptr {address}, align {align}{suffix}"
                 ));
                 self.assign_coerced(
                     result,
@@ -213,8 +221,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                     let loaded = self.new_value();
                     let align = self.module.pointer_align();
                     let len_ty = self.module.ptr_int_ty();
+                    let usize_ty = self.module.usize_ty();
+                    let suffix = self.mem_metadata_suffix(&usize_ty);
                     self.writer.line(format!(
-                        "{loaded} = load {len_ty}, ptr {len_addr}, align {align}"
+                        "{loaded} = load {len_ty}, ptr {len_addr}, align {align}{suffix}"
                     ));
                     self.assign_coerced(result, TypedValue::new(len_ty.to_owned(), loaded), lhs_ty)
                 } else {
@@ -332,6 +342,34 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 let source_ty = self.module.operand_type(source, self.func);
                 let source = self.operand(source, &source_ty)?;
                 self.assign_coerced(result, source, lhs_ty)
+            }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                let source_ty = self.module.operand_type(source, self.func);
+                let source = self.operand(source, &source_ty)?;
+                let pointer = self.new_value();
+                self.writer.line(format!(
+                    "{pointer} = extractvalue {fat} {}, 0",
+                    source.value
+                ));
+                let start_ty = self.module.usize_ty();
+                let start = self.operand(start, &start_ty)?;
+                let start = self.coerce(start, &self.module.usize_ty())?;
+                let data = self.new_value();
+                self.writer.line(format!(
+                    "{data} = getelementptr inbounds i8, ptr {pointer}, {} {}",
+                    start.ty, start.value
+                ));
+                let length_ty = self.module.usize_ty();
+                let len = self.operand(len, &length_ty)?;
+                let len = self.coerce(len, &self.module.usize_ty())?;
+                let first = self.new_value();
+                self.writer
+                    .line(format!("{first} = insertvalue {fat} undef, ptr {data}, 0"));
+                self.writer.line(format!(
+                    "{result} = insertvalue {fat} {first}, {} {}, 1",
+                    len.ty, len.value
+                ));
+                Ok(())
             }
             _ => unreachable!(),
         }

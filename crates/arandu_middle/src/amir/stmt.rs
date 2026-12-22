@@ -19,6 +19,7 @@ pub enum AmirStmtKind {
     Call,
     Free,
     ArenaRewind,
+    VectorStoreUnaligned,
     StorageLive,
     StorageDead,
     Destroy,
@@ -46,6 +47,11 @@ pub enum AmirStmt {
     Free(AmirOperand),
     /// Rewinds the current thread's `TaskArena` cursor to a checkpoint mark (RFC 0043).
     ArenaRewind(AmirOperand),
+    /// Stores a 128-bit vector unaligned into the destination `MutSlice`.
+    VectorStoreUnaligned {
+        dest: AmirOperand,
+        value: AmirOperand,
+    },
     /// Declares that a stack slot's lifetime is active.
     StorageLive(super::local::LocalId),
     /// Declares that a stack slot's lifetime has ended.
@@ -64,6 +70,7 @@ impl AmirStmt {
             Self::Call { .. } => AmirStmtKind::Call,
             Self::Free(_) => AmirStmtKind::Free,
             Self::ArenaRewind(_) => AmirStmtKind::ArenaRewind,
+            Self::VectorStoreUnaligned { .. } => AmirStmtKind::VectorStoreUnaligned,
             Self::StorageLive(_) => AmirStmtKind::StorageLive,
             Self::StorageDead(_) => AmirStmtKind::StorageDead,
             Self::Destroy(_) => AmirStmtKind::Destroy,

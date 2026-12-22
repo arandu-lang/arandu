@@ -89,3 +89,107 @@ fn same_named_functions_in_undeclared_modules_link_and_run() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn submodule_parse_error_surfaces_before_cascading_m002() {
+    let tmp = common::temp_dir("arandu_submodule_parse_diag").unwrap();
+    let init = common::cli_command()
+        .args(["new", "app", "--bin", "--vcs=none"])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let project = tmp.join("app");
+    fs::write(
+        project.join("src/main.aru"),
+        "import self.sub as sub\n\nfunc main(): int {\n    return sub.answer()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("src/sub.aru"),
+        "public func answer(): int {\n    let broken = \n    return 42\n}\n",
+    )
+    .unwrap();
+
+    for subcmd in ["check", "build"] {
+        let out = common::cli_command()
+            .args([subcmd, project.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "`arandu {subcmd}` unexpectedly succeeded"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("P001") || stderr.contains("P005"),
+            "expected submodule parse error code (P001/P005) in `arandu {subcmd}` stderr, got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("sub.aru"),
+            "expected `sub.aru` path in `arandu {subcmd}` stderr, got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn package_amir_and_emit_llvm_resolve_self_submodules() {
+    let tmp = common::temp_dir("arandu_pkg_inspect").unwrap();
+    let init = common::cli_command()
+        .args(["new", "app", "--bin", "--vcs=none"])
+        .current_dir(&tmp)
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let project = tmp.join("app");
+    fs::write(
+        project.join("src/main.aru"),
+        "import self.helper as helper\n\nfunc main(): int {\n    return helper.compute(20)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("src/helper.aru"),
+        "public func compute(x: int): int {\n    return x * 2 + 2\n}\n",
+    )
+    .unwrap();
+
+    let amir_out = common::cli_command()
+        .args(["amir", project.to_str().unwrap(), "--release"])
+        .output()
+        .unwrap();
+    assert!(
+        amir_out.status.success(),
+        "arandu amir <pkg> failed:\n{}",
+        String::from_utf8_lossy(&amir_out.stderr)
+    );
+    let amir_stdout = String::from_utf8_lossy(&amir_out.stdout);
+    assert!(
+        amir_stdout.contains("--- AMIR for") && amir_stdout.contains("compute"),
+        "unexpected `arandu amir <pkg>` output:\n{amir_stdout}"
+    );
+
+    let llvm_out = common::cli_command()
+        .args(["emit-llvm", project.to_str().unwrap(), "--release"])
+        .output()
+        .unwrap();
+    assert!(
+        llvm_out.status.success(),
+        "arandu emit-llvm <pkg> failed:\n{}",
+        String::from_utf8_lossy(&llvm_out.stderr)
+    );
+    let llvm_stdout = String::from_utf8_lossy(&llvm_out.stdout);
+    assert!(
+        llvm_stdout.contains("define ") && llvm_stdout.contains("main"),
+        "unexpected `arandu emit-llvm <pkg>` output:\n{llvm_stdout}"
+    );
+}

@@ -457,6 +457,7 @@ pub fn compile_cgu_measured(
         type_info,
         target,
         optimization,
+        &arandu_codegen::TargetCpuConfig::default(),
     )
 }
 
@@ -471,6 +472,28 @@ pub fn compile_cgu_indexed_measured(
     target: &Triple,
     optimization: AotOptimization,
 ) -> Result<(Vec<u8>, u64), Diagnostic> {
+    compile_cgu_indexed_measured_with_config(
+        unit,
+        index,
+        symbols,
+        type_info,
+        target,
+        optimization,
+        &arandu_codegen::TargetCpuConfig::default(),
+    )
+}
+
+/// Variant of [`compile_cgu_indexed_measured`] taking an explicit [`arandu_codegen::TargetCpuConfig`].
+#[allow(clippy::too_many_arguments)]
+pub fn compile_cgu_indexed_measured_with_config(
+    unit: &CodegenUnit,
+    index: &CguProgramIndex<'_>,
+    symbols: &SymbolTable,
+    type_info: &dyn CodegenTypeContext,
+    target: &Triple,
+    optimization: AotOptimization,
+    cpu: &arandu_codegen::TargetCpuConfig,
+) -> Result<(Vec<u8>, u64), Diagnostic> {
     compile_cgu_inner(
         unit,
         index.program,
@@ -480,6 +503,7 @@ pub fn compile_cgu_indexed_measured(
         type_info,
         target,
         optimization,
+        cpu,
     )
 }
 
@@ -493,9 +517,10 @@ fn compile_cgu_inner(
     type_info: &dyn CodegenTypeContext,
     target: &Triple,
     optimization: AotOptimization,
+    cpu: &arandu_codegen::TargetCpuConfig,
 ) -> Result<(Vec<u8>, u64), Diagnostic> {
     let backend =
-        CraneliftObjectBackend::for_target_with_optimization(target.clone(), optimization)?;
+        CraneliftObjectBackend::for_target_with_config(target.clone(), optimization, cpu)?;
     let mut compiler = backend.into_compiler();
     compiler.slot_padding = SlotPadding::for_target(target);
 

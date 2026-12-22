@@ -1,6 +1,6 @@
 [package]
 name = "arandu_cli"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license.workspace = true
 authors.workspace = true
@@ -19,6 +19,7 @@ path = "src/lib.rs"
 [dependencies]
 arandu_lexer = { path = "../arandu_lexer" }
 arandu_parser = { path = "../arandu_parser" }
+arandu_mir = { path = "../arandu_mir" }
 arandu_semantics = { path = "../arandu_semantics" }
 arandu_backend_cranelift = { path = "../arandu_backend_cranelift" }
 arandu_backend_c = { path = "../arandu_backend_c" }
@@ -67,4 +68,4 @@ windows-sys = { version = "0.60.2", features = [
 [dev-dependencies]
 num-bigint = "0.5.1"
 # Executes `emit-wasm` output for the stdlib contracts; same version as the Wasm backend tests.
-wasmtime = "51"
+wasmtime = "52"

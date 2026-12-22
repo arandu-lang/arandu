@@ -18,6 +18,19 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         self.materialize_slice_descriptor(data, len)
     }
 
+    pub(super) fn translate_str_subslice(
+        &mut self,
+        source: &AmirOperand,
+        start: &AmirOperand,
+        len: &AmirOperand,
+    ) -> Value {
+        let (data, _) = self.translate_str_operand(source);
+        let start = self.translate_operand(start, Some(self.ptr_type));
+        let sub_data = self.builder.ins().iadd(data, start);
+        let len = self.translate_operand(len, Some(self.ptr_type));
+        self.materialize_slice_descriptor(sub_data, len)
+    }
+
     pub(super) fn translate_slice_subslice(
         &mut self,
         slice: &AmirOperand,
@@ -53,7 +66,7 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         self.materialize_slice_descriptor(data, len)
     }
 
-    pub(super) fn translate_slice_data(&mut self, slice: &AmirOperand) -> Value {
+    pub(in crate::translator) fn translate_slice_data(&mut self, slice: &AmirOperand) -> Value {
         let descriptor = self.translate_operand(slice, Some(self.ptr_type));
         self.builder.ins().load(
             self.ptr_type,
@@ -70,6 +83,11 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
         expected_ar_type: Option<&ArType>,
     ) -> Value {
         if place.projections.is_empty() {
+            if matches!(expected_ar_type, Some(ArType::Void))
+                || (expected_ty.is_none() && matches!(self.place_ar_ty(place), ArType::Void))
+            {
+                return self.poison_i32();
+            }
             // Address-taken scalar: load from stack home (F2.0).
             if let Some(&slot) = self.local_stack_slots.get(&place.local) {
                 let addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);

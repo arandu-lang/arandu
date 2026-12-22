@@ -138,7 +138,10 @@ impl LowerCtx<'_> {
                 let base_ty = self.resolve_ty(self.hir.pool.expr(*base).ty);
                 if matches!(base_ty, ArType::Ptr(_)) {
                     let index = self.lower_expr(*index, None, symbols)?;
-                    place.projections.push(AmirProjection::Index(index));
+                    place.projections.push(AmirProjection::Index {
+                        index,
+                        in_bounds: true,
+                    });
                     self.mark_local_materialized(place.local);
                     return Ok(place);
                 }
@@ -163,7 +166,10 @@ impl LowerCtx<'_> {
                 let index_ty = self.hir.pool.expr(*index).ty;
                 let index = self.lower_expr(*index, None, symbols)?;
                 self.check_vec_index(&place, &container_ty, index, index_ty, symbols)?;
-                place.projections.push(AmirProjection::Index(index));
+                place.projections.push(AmirProjection::Index {
+                    index,
+                    in_bounds: false,
+                });
                 self.mark_local_materialized(place.local);
                 Ok(place)
             }
@@ -396,7 +402,7 @@ impl LowerCtx<'_> {
                     || place
                         .projections
                         .iter()
-                        .any(|projection| matches!(projection, AmirProjection::Index(_)))
+                        .any(|projection| matches!(projection, AmirProjection::Index { .. }))
                 {
                     self.mark_local_materialized(place.local);
                     return Ok(self.load_into_target(target, place, expr_ty));
@@ -496,13 +502,20 @@ impl LowerCtx<'_> {
                 _ => base_ty,
             };
             let is_vec = arandu_middle::types::is_vec_type(&container_ty, symbols);
+            let elem_ty = self.resolve_ty(expr_ty);
+            let is_plain_array = matches!(container_ty, ArType::Array(_, _))
+                && !matches!(
+                    elem_ty,
+                    ArType::Ref(_) | ArType::RefMut(_) | ArType::Slice(_) | ArType::MutSlice(_)
+                );
             // A `Vec` element is always read through its place, where its
-            // length is checked. An element reached through a reference or a
-            // field is read in place, without copying its container; a `Copy`
-            // element of a plain local array or slice stays an SSA read, so a
-            // view held there remains visible to the reborrow and liveness
-            // checks.
+            // length is checked. Elements reached through a reference or field,
+            // and non-view elements of plain local fixed-size arrays, are read
+            // in place without copying the entire container (`W010`); a `Copy`
+            // element of a plain local slice (or an array of borrows/slices)
+            // stays an SSA read so reborrow and liveness checks keep seeing it.
             if is_vec
+                || is_plain_array
                 || matches!(
                     container_ty,
                     ArType::Array(_, _) | ArType::Slice(_) | ArType::MutSlice(_)
@@ -511,7 +524,10 @@ impl LowerCtx<'_> {
                 let index_ty = self.hir.pool.expr(index).ty;
                 let idx = self.lower_expr(index, None, symbols)?;
                 self.check_vec_index(&place, &container_ty, idx, index_ty, symbols)?;
-                place.projections.push(AmirProjection::Index(idx));
+                place.projections.push(AmirProjection::Index {
+                    index: idx,
+                    in_bounds: false,
+                });
                 self.mark_local_materialized(place.local);
                 let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
                 self.emit_assign_temp(dest, AmirRvalue::Load(place));
@@ -544,18 +560,22 @@ impl LowerCtx<'_> {
                 projections: smallvec::SmallVec::new(),
             };
             self.check_vec_index(&place, &base_ty, idx_op, index_ty, symbols)?;
-            place.projections.push(AmirProjection::Index(idx_op));
+            place.projections.push(AmirProjection::Index {
+                index: idx_op,
+                in_bounds: false,
+            });
             let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
             self.emit_assign_temp(dest, AmirRvalue::Load(place));
             return Ok(AmirOperand::Copy(dest));
         }
+        let is_ptr = matches!(base_ty, ArType::Ptr(_));
         let dest = target.unwrap_or_else(|| self.new_temp_id(expr_ty));
         self.emit_assign_temp(
             dest,
             AmirRvalue::IndexAccess {
                 base: base_op,
                 index: idx_op,
-                in_bounds: false,
+                in_bounds: is_ptr,
             },
         );
         Ok(AmirOperand::Copy(dest))

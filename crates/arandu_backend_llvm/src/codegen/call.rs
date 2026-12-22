@@ -102,6 +102,15 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             )));
         }
         let function_name = self.module.function_name(symbol);
+        if !self.module.is_internal(symbol)
+            && function_name == "ar_rt_cpu_has_feature"
+            && arandu_middle::embedded_profile(&self.module.info.target_identity().triple).is_some()
+        {
+            if let Some(result) = result {
+                self.writer.line(format!("{result} = xor i1 false, false"));
+            }
+            return Ok(());
+        }
         if !self.module.is_internal(symbol) {
             self.module.require_extern_signature(
                 &function_name,
@@ -587,15 +596,129 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 Ok(())
             }
             IntrinsicKind::PtrWrite => {
-                let ty = self.module.operand_type(&args[1], self.func);
+                let ptr_ar_ty = self.module.operand_type(&args[0], self.func);
+                let pointee_ty = match &ptr_ar_ty {
+                    ArType::Ptr(inner) | ArType::Ref(inner) | ArType::RefMut(inner) => {
+                        Some(self.module.interner.resolve(*inner))
+                    }
+                    _ => None,
+                };
+                let ty =
+                    pointee_ty.unwrap_or_else(|| self.module.operand_type(&args[1], self.func));
+                if self.module.is_void(&ty)
+                    || self
+                        .module
+                        .layout
+                        .layout_of_type(&ty, self.module.interner, self.module.info)
+                        .is_ok_and(|layout| layout.size == 0)
+                {
+                    return Ok(());
+                }
                 let pointer_ty = self.module.void_ptr_ty();
                 let pointer = self.operand(&args[0], &pointer_ty)?;
                 let value = self.operand(&args[1], &ty)?;
+                let value = self.coerce(value, &ty)?;
                 let align = self.module.align_of(&ty);
                 self.writer.line(format!(
                     "store {}, ptr {}, align {align}",
                     value.render(),
                     pointer.value
+                ));
+                Ok(())
+            }
+            IntrinsicKind::CopyNonOverlapping => {
+                if args.len() < 3 {
+                    return Ok(());
+                }
+                let ptr_ar_ty = self.module.operand_type(&args[0], self.func);
+                let pointee_ty = match &ptr_ar_ty {
+                    ArType::Ptr(inner) | ArType::Ref(inner) | ArType::RefMut(inner) => {
+                        Some(self.module.interner.resolve(*inner))
+                    }
+                    _ => None,
+                };
+                let elem_size = pointee_ty.as_ref().map_or(1, |ty| {
+                    self.module
+                        .layout
+                        .layout_of_type(ty, self.module.interner, self.module.info)
+                        .map_or(1, |layout| layout.size)
+                });
+                if elem_size == 0 {
+                    return Ok(());
+                }
+                let pointer_ty = self.module.void_ptr_ty();
+                let dst = self.operand(&args[0], &pointer_ty)?;
+                let src = self.operand(&args[1], &pointer_ty)?;
+                let usize_ty = ArType::Primitive(Primitive::USize);
+                let count_ty = self.module.operand_type(&args[2], self.func);
+                let count = self.operand(&args[2], &count_ty)?;
+                let count = self.coerce(count, &usize_ty)?;
+                let bytes_val = if elem_size == 1 {
+                    count.value
+                } else {
+                    let scaled = self.new_value();
+                    let len_ty = self.module.ptr_int_ty();
+                    self.writer.line(format!(
+                        "{scaled} = mul {len_ty} {}, {elem_size}",
+                        count.value
+                    ));
+                    scaled
+                };
+                self.module.require_memcpy();
+                let memcpy = self.module.memcpy_intrinsic();
+                let len_ty = self.module.ptr_int_ty();
+                self.writer.line(format!(
+                    "call void @{memcpy}(ptr {}, ptr {}, {len_ty} {bytes_val}, i1 false)",
+                    dst.value, src.value
+                ));
+                Ok(())
+            }
+            IntrinsicKind::WriteBytes => {
+                if args.len() < 3 {
+                    return Ok(());
+                }
+                let ptr_ar_ty = self.module.operand_type(&args[0], self.func);
+                let pointee_ty = match &ptr_ar_ty {
+                    ArType::Ptr(inner) | ArType::Ref(inner) | ArType::RefMut(inner) => {
+                        Some(self.module.interner.resolve(*inner))
+                    }
+                    _ => None,
+                };
+                let elem_size = pointee_ty.as_ref().map_or(1, |ty| {
+                    self.module
+                        .layout
+                        .layout_of_type(ty, self.module.interner, self.module.info)
+                        .map_or(1, |layout| layout.size)
+                });
+                if elem_size == 0 {
+                    return Ok(());
+                }
+                let pointer_ty = self.module.void_ptr_ty();
+                let dst = self.operand(&args[0], &pointer_ty)?;
+                let u8_ty = ArType::Primitive(Primitive::U8);
+                let byte_val = self.operand(&args[1], &u8_ty)?;
+                let byte_val = self.coerce(byte_val, &u8_ty)?;
+                let usize_ty = ArType::Primitive(Primitive::USize);
+                let count_ty = self.module.operand_type(&args[2], self.func);
+                let count = self.operand(&args[2], &count_ty)?;
+                let count = self.coerce(count, &usize_ty)?;
+                let bytes_val = if elem_size == 1 {
+                    count.value
+                } else {
+                    let scaled = self.new_value();
+                    let len_ty = self.module.ptr_int_ty();
+                    self.writer.line(format!(
+                        "{scaled} = mul {len_ty} {}, {elem_size}",
+                        count.value
+                    ));
+                    scaled
+                };
+                self.module.require_memset();
+                let memset = self.module.memset_intrinsic();
+                let len_ty = self.module.ptr_int_ty();
+                self.writer.line(format!(
+                    "call void @{memset}(ptr {}, i8 {}, {len_ty} {bytes_val}, i1 false)",
+                    dst.value, byte_val.value
                 ));
                 Ok(())
             }

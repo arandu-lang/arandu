@@ -3,12 +3,31 @@
 //! New passes join these lists at named positions. Keep O0 empty (LLVM-style:
 //! only semantically required work belongs at O0 — here, nothing).
 
-use super::{FunctionPass, OptLevel, PassResources};
-use crate::amir::AmirFunc;
-use crate::{
-    Diagnostic, dce::mark_sweep_dce_with_removable_calls, gvn::gvn, licm::licm, sccp::sccp,
-    simplify_cfg::simplify_cfg_with_interner, sroa::sroa,
+use smallvec::smallvec;
+
+use super::{
+    FunctionPass, OptLevel, PassOutcome, PassResources, PreservedAnalyses, func_remark_name,
+    func_remark_span,
 };
+use crate::Diagnostic;
+use crate::amir::AmirFunc;
+use crate::bounds_check_elim::eliminate_bounds_checks_with_analyses_and_types;
+use crate::remarks::MetricValue;
+use crate::{
+    dce::mark_sweep_dce_with_removable_calls, gvn::gvn_with_dominators_counted,
+    inst_simplify::inst_simplify, licm::licm_with_analyses,
+    loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt,
+    partial_escape::run_partial_escape, sccp::sccp, simplify_cfg::simplify_cfg_with_interner,
+    sroa::sroa,
+};
+
+fn outcome(changed: bool, preserved: PreservedAnalyses) -> PassOutcome {
+    if changed {
+        PassOutcome::Changed(preserved)
+    } else {
+        PassOutcome::Unchanged
+    }
+}
 
 /// Sparse conditional constant propagation + branch folding.
 struct SccpPass;
@@ -23,12 +42,66 @@ impl FunctionPass for SccpPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(sccp(
+        let changed = sccp(
             func,
             resources.literal_pool,
             resources.bump,
             resources.interner,
-        ))
+        );
+        if changed && let Some(collector) = resources.remarks.as_deref_mut() {
+            collector.record_passed(
+                "sccp",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                "folded constants / simplified branches",
+                None,
+                None,
+                smallvec![],
+            );
+        }
+        Ok(changed)
+    }
+}
+
+/// Well-founded typed algebraic canonicalization and bounded reassociation (`OPT.5`).
+struct InstSimplifyPass;
+
+impl FunctionPass for InstSimplifyPass {
+    fn name(&self) -> &'static str {
+        "inst_simplify"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let doms = resources.analyses.dominators(func);
+        let rewritten = inst_simplify(func, resources.literal_pool, resources.interner, doms);
+        if rewritten > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "inst_simplify",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!("canonicalized {rewritten} expression(s)"),
+                None,
+                None,
+                smallvec![("rewritten", MetricValue::Uint(rewritten as u64))],
+            );
+        }
+        Ok(outcome(rewritten > 0, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -47,13 +120,34 @@ impl FunctionPass for SroaPass {
     fn run(
         &self,
         func: &mut AmirFunc,
-        _resources: &mut PassResources<'_>,
+        resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(sroa(func))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let changed = sroa(func);
+        if changed && let Some(collector) = resources.remarks.as_deref_mut() {
+            collector.record_passed(
+                "sroa",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                "forwarded aggregate scalar fields",
+                None,
+                None,
+                smallvec![],
+            );
+        }
+        Ok(outcome(changed, PreservedAnalyses::cfg_only()))
     }
 }
 
-/// Global Value Numbering (GVN).
+/// Scoped DomTree Global Value Numbering (GVN).
 struct GvnPass;
 
 impl FunctionPass for GvnPass {
@@ -64,9 +158,184 @@ impl FunctionPass for GvnPass {
     fn run(
         &self,
         func: &mut AmirFunc,
-        _resources: &mut PassResources<'_>,
+        resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(gvn(func))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let doms = resources.analyses.dominators(func);
+        let eliminated = gvn_with_dominators_counted(func, doms);
+        if eliminated > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "gvn",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!("eliminated {eliminated} redundant expression(s)"),
+                None,
+                None,
+                smallvec![("eliminated", MetricValue::Uint(eliminated as u64))],
+            );
+        }
+        Ok(outcome(eliminated > 0, PreservedAnalyses::cfg_only()))
+    }
+}
+
+/// Flow-sensitive Partial Escape Analysis (`OPT.7`: scalarize non-escaping GenInsert
+/// & stack-promote small linear allocations, lazily materializing cold escapes).
+struct PartialEscapePass;
+
+impl FunctionPass for PartialEscapePass {
+    fn name(&self) -> &'static str {
+        "partial_escape"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let (doms, _, loops, alias) = resources.analyses.licm_analyses(func, resources.interner);
+        let stats = run_partial_escape(
+            func,
+            doms,
+            loops,
+            alias,
+            resources.interner,
+            resources.literal_pool,
+        );
+        let total = stats.total_changes();
+        if total > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "partial_escape",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!(
+                    "eliminated {} GenInsert, lazily materialized {}, stack-promoted {} alloc(s)",
+                    stats.gen_eliminated, stats.gen_lazy_materialized, stats.alloc_stack_promoted
+                ),
+                None,
+                None,
+                smallvec![
+                    (
+                        "gen_eliminated",
+                        MetricValue::Uint(stats.gen_eliminated as u64)
+                    ),
+                    (
+                        "gen_lazy_materialized",
+                        MetricValue::Uint(stats.gen_lazy_materialized as u64),
+                    ),
+                    (
+                        "alloc_stack_promoted",
+                        MetricValue::Uint(stats.alloc_stack_promoted as u64),
+                    ),
+                ],
+            );
+        }
+        Ok(outcome(total > 0, PreservedAnalyses::cfg_only()))
+    }
+}
+
+/// Layered load forwarding & DSE (`OPT.6`: intra-block at O1/Os, +MemorySSA at O2).
+struct MemoryOptPass {
+    use_memory_ssa: bool,
+}
+
+impl FunctionPass for MemoryOptPass {
+    fn name(&self) -> &'static str {
+        "memory_opt"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let (doms, alias, mssa) = resources.analyses.mem_opt_analyses(
+            func,
+            resources.interner,
+            resources.symbols,
+            self.use_memory_ssa,
+        );
+        #[cfg(debug_assertions)]
+        if let Some(m) = mssa
+            && let Err(reason) = m.validate(func, doms)
+        {
+            let span = func_remark_span(func);
+            return Err(crate::Diagnostic::ice(
+                crate::DiagCode::ICEO001,
+                format!("MemorySSA invariant failed: {reason}"),
+                span,
+            ));
+        }
+        let stats = run_memory_opt(
+            func,
+            doms,
+            alias,
+            mssa,
+            resources.interner,
+            resources.symbols,
+        );
+        let total = stats.total_changes();
+        if total > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "memory_opt",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!(
+                    "forwarded {} load(s) ({} global) and eliminated {} dead store(s)",
+                    stats.local_loads_forwarded + stats.global_loads_forwarded,
+                    stats.global_loads_forwarded,
+                    stats.local_stores_eliminated
+                ),
+                None,
+                None,
+                smallvec![
+                    (
+                        "local_forwarded",
+                        MetricValue::Uint(stats.local_loads_forwarded as u64),
+                    ),
+                    (
+                        "global_forwarded",
+                        MetricValue::Uint(stats.global_loads_forwarded as u64),
+                    ),
+                    (
+                        "stores_eliminated",
+                        MetricValue::Uint(stats.local_stores_eliminated as u64),
+                    ),
+                ],
+            );
+        }
+        Ok(outcome(total > 0, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -85,9 +354,19 @@ impl FunctionPass for MarkSweepDcePass {
     ) -> Result<bool, Diagnostic> {
         mark_sweep_dce_with_removable_calls(func, resources.removable_callees)
     }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let changed = mark_sweep_dce_with_removable_calls(func, resources.removable_callees)?;
+        // Mark-sweep DCE only drops dead statements without altering terminators or CFG edges.
+        Ok(outcome(changed, PreservedAnalyses::cfg_only()))
+    }
 }
 
-/// Bounds-check elimination from dominating unsigned guards.
+/// Bounds-check elimination from dominating guards and Value-Range Analysis (`OPT.4`).
 struct BoundsCheckElimPass;
 
 impl FunctionPass for BoundsCheckElimPass {
@@ -100,9 +379,38 @@ impl FunctionPass for BoundsCheckElimPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(resources.interner.is_some_and(|interner| {
-            crate::bounds_check_elim::eliminate_bounds_checks(func, interner)
-        }))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let discharged = resources.interner.map_or(0, |interner| {
+            eliminate_bounds_checks_with_analyses_and_types(
+                func,
+                interner,
+                resources.literal_pool,
+                resources.types,
+                resources.analyses,
+            )
+        });
+        if discharged > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "bounds_check_elim",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!("eliminated {discharged} bounds check(s)"),
+                None,
+                None,
+                smallvec![("discharged", MetricValue::Uint(discharged as u64))],
+            );
+        }
+        Ok(outcome(discharged > 0, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -119,21 +427,35 @@ impl FunctionPass for LoopDeletionPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(resources.interner.is_some_and(|interner| {
-            crate::loop_deletion::delete_dead_loops(
+        let changed = resources.interner.is_some_and(|interner| {
+            delete_dead_loops_with_analyses(
                 func,
                 resources.removable_callees,
                 resources.literal_pool,
                 interner,
+                resources.analyses,
             )
-        }))
+        });
+        if changed && let Some(collector) = resources.remarks.as_deref_mut() {
+            collector.record_passed(
+                "loop_deletion",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                "deleted effect-free counted loop",
+                None,
+                None,
+                smallvec![],
+            );
+        }
+        Ok(changed)
     }
 }
 
 /// Loop-Invariant Code Motion.
 ///
-/// Hoists pure, dominating computations out of natural loops so the register
-/// allocator can keep them in registers across iterations.
+/// Hoists pure, dominating computations (and safe invariant loads / header GenGet)
+/// out of natural loops so registers remain hot across iterations.
 struct LicmPass;
 
 impl FunctionPass for LicmPass {
@@ -144,9 +466,26 @@ impl FunctionPass for LicmPass {
     fn run(
         &self,
         func: &mut AmirFunc,
-        _resources: &mut PassResources<'_>,
+        resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
-        Ok(licm(func))
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let hoisted = licm_with_analyses(
+            func,
+            resources.analyses,
+            resources.interner,
+            Some(resources.literal_pool),
+            resources.symbols,
+            resources.remarks.as_deref_mut(),
+        );
+        // LICM moves statements to existing preheaders without altering CFG edges.
+        Ok(outcome(hoisted > 0, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -196,25 +535,33 @@ impl FunctionPass for LastUseMovePass {
     ) -> Result<bool, Diagnostic> {
         Ok(crate::copy_elision::demote_last_use_copies(func))
     }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        _resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        Ok(outcome(
+            crate::copy_elision::demote_last_use_copies(func),
+            PreservedAnalyses::cfg_only(),
+        ))
+    }
 }
 
 /// Builds the standard pass sequence for `level`.
 ///
-/// O1 runs baseline simplification (SCCP → bounds-check elimination → loop
-/// deletion → DCE → SimplifyCFG).
-/// O2 adds SROA, GVN and LICM before the O1 core.
-///
-/// LICM runs after SCCP so folded constants are visible to the invariance
-/// analysis, and before DCE so hoisted copies that turn out dead are collected
-/// in the same round.
-///
-/// The checked O2 entrypoint also scalarizes nonescaping Copy local fields and
-/// eliminates scalar self-tail recursion before this type-independent fixpoint.
+/// O1 runs baseline simplification (`SCCP` -> `InstSimplify` -> `MemoryOpt`
+/// local -> `BoundsCheckElim` -> `LoopDeletion` -> `DCE` -> `SimplifyCFG`).
+/// O2 adds `SROA`, `GVN`, `MemorySSA` forwarding and `LICM`.
 pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
     match level {
         OptLevel::O0 => Vec::new(),
         OptLevel::O1 => vec![
             Box::new(SccpPass),
+            Box::new(InstSimplifyPass),
+            Box::new(MemoryOptPass {
+                use_memory_ssa: false,
+            }),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),
             Box::new(MarkSweepDcePass),
@@ -223,6 +570,10 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
         ],
         OptLevel::Os => vec![
             Box::new(SccpPass),
+            Box::new(InstSimplifyPass),
+            Box::new(MemoryOptPass {
+                use_memory_ssa: false,
+            }),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),
             Box::new(MarkSweepDcePass),
@@ -232,8 +583,13 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
         ],
         OptLevel::O2 => vec![
             Box::new(SroaPass),
+            Box::new(InstSimplifyPass),
             Box::new(GvnPass),
             Box::new(SccpPass),
+            Box::new(PartialEscapePass),
+            Box::new(MemoryOptPass {
+                use_memory_ssa: true,
+            }),
             Box::new(LicmPass),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),

@@ -9,6 +9,7 @@ pub mod explain;
 pub mod fmt;
 pub mod hash;
 mod llvm_product;
+pub mod opt_test;
 pub mod project;
 pub mod run;
 pub mod test;
@@ -27,6 +28,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "build",
     "check",
     "test",
+    "opt-test",
     "bench",
     "doc",
     "new",
@@ -90,6 +92,10 @@ const GLOBAL_COMPLETION_FLAGS: &[&str] = &[
     "-Zprofile-queries",
     "-Zprint-alloc-stats",
     "-Zdump-mir",
+    "-Zremarks=opt",
+    "-Zremarks=opt-missed",
+    "-Zremarks=all",
+    "-Zremarks-format=json",
     "-Zdebug-parser",
     "-Zdebug-typeck",
     "-Zdebug-ossa",
@@ -105,6 +111,7 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
     // Internal commands of the build daemon (HOT.3); not part of the CLI.
     match raw_args.get(1).map(String::as_str) {
         Some("__daemon") => return crate::daemon::serve(&raw_args),
+        Some("__test-daemon") => return crate::daemon::serve_test(&raw_args),
         Some("__daemon-stop") => return crate::daemon::stop(&raw_args),
         _ => {}
     }
@@ -248,6 +255,14 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
             return fmt::cmd_format_paths(&paths, check_only, inv.quiet);
         }
         "archive" => return archive::cmd_archive(&inv.args),
+        "opt-test" => {
+            return opt_test::cmd_opt_test(
+                &inv.args[2..],
+                &inv.project_flags,
+                inv.opt,
+                inv.data_layout,
+            );
+        }
         "doc" => return doc::cmd_doc(&inv.args, &inv.project_flags, inv.data_layout),
         "new" => return project::cmd_new(&inv.args, inv.quiet),
         "init" => return project::cmd_init(&inv.args, inv.quiet),
@@ -330,119 +345,34 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
         }
         "test" => {
             test_runner::install_ctrlc_handler();
-            let mut start = None;
-            let mut list = false;
-            let mut exact = None;
-            let mut filter = None;
-            let mut harness_child = false;
-            let mut doc_tests = false;
-            let mut runner = test_runner::RunnerOptions {
-                jobs: 1,
-                timeout: std::time::Duration::from_secs(300),
-                fail_fast: false,
-                seed: 0,
-                format: test_runner::TestOutputFormat::Human,
-                output: None,
-                target: inv.project_flags.target.clone(),
-                backend: Some(
-                    // Test and benchmark children currently execute through the dev JIT.
-                    crate::project::BackendChoice::CraneliftDev
-                        .label()
-                        .to_string(),
-                ),
-                doc_tests: false,
-            };
-            let mut arguments = inv.args[2..].iter();
-            while let Some(argument) = arguments.next() {
-                if argument == "--list" {
-                    list = true;
-                } else if argument == "--doc" {
-                    doc_tests = true;
-                    runner.doc_tests = true;
-                } else if argument == "--harness-child" {
-                    harness_child = true;
-                } else if argument == "--exact" {
-                    exact = arguments.next().cloned();
-                    if exact.is_none() {
-                        fail_usage("usage: arandu test [package-path] --list [--exact <id>]");
-                    }
-                } else if argument == "--fail-fast" {
-                    runner.fail_fast = true;
-                } else if argument == "--jobs" {
-                    runner.jobs = arguments
-                        .next()
-                        .and_then(|value| value.parse().ok())
-                        .filter(|jobs| *jobs > 0)
-                        .unwrap_or_else(|| {
-                            fail_usage("--jobs requires an integer greater than zero")
-                        });
-                } else if argument == "--timeout" {
-                    let seconds = arguments
-                        .next()
-                        .and_then(|value| value.parse::<u64>().ok())
-                        .filter(|seconds| *seconds > 0)
-                        .unwrap_or_else(|| {
-                            fail_usage("--timeout requires seconds greater than zero")
-                        });
-                    runner.timeout = std::time::Duration::from_secs(seconds);
-                } else if argument == "--seed" {
-                    runner.seed = arguments
-                        .next()
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or_else(|| fail_usage("--seed requires an unsigned integer"));
-                } else if argument == "--format" {
-                    runner.format = match arguments.next().map(String::as_str) {
-                        Some("json") => test_runner::TestOutputFormat::Json,
-                        Some("human") => test_runner::TestOutputFormat::Human,
-                        Some("junit") => test_runner::TestOutputFormat::Junit,
-                        _ => fail_usage("--format requires 'human', 'json' or 'junit'"),
-                    };
-                } else if argument == "--filter" {
-                    filter = arguments.next().cloned();
-                    if filter.is_none() {
-                        fail_usage("--filter requires a literal substring");
-                    }
-                } else if argument == "--output" {
-                    runner.output = arguments.next().map(PathBuf::from);
-                    if runner.output.is_none() {
-                        fail_usage("--output requires a file path");
-                    }
-                } else if argument.starts_with('-') {
-                    fail_usage(unknown_option_error(
-                        argument,
-                        Some("test"),
-                        &[
-                            "--list",
-                            "--doc",
-                            "--harness-child",
-                            "--exact",
-                            "--fail-fast",
-                            "--jobs",
-                            "--timeout",
-                            "--seed",
-                            "--format",
-                            "--filter",
-                            "--output",
-                        ],
+            if crate::daemon::eligible_test(&inv) {
+                if let Some(result) = crate::daemon::try_test(
+                    &raw_args,
+                    inv.project_flags.color.should_color_stderr(),
+                    inv.project_flags.verbose,
+                ) {
+                    return result;
+                }
+                if crate::daemon::required() {
+                    return Err(crate::cli_error::CliFailure::operational(
+                        "run tests through the warm test daemon",
+                        None,
+                        "ARANDU_DAEMON=require and the test daemon could not serve this run",
                     ));
-                } else if start.is_some() {
-                    fail_usage("usage: arandu test [package-path] --list [--exact <id>]");
-                } else {
-                    start = Some(PathBuf::from(argument));
                 }
             }
-            let start =
-                start.unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let parsed = test::parse_test_args(&inv, &cwd).unwrap_or_else(|msg| fail_usage(&msg));
             return test::cmd_project_test_list(
-                &start,
+                &parsed.start,
                 &inv.project_flags,
-                list,
-                exact.as_deref(),
-                filter.as_deref(),
-                harness_child,
-                &runner,
+                parsed.list,
+                parsed.exact.as_deref(),
+                parsed.filter.as_deref(),
+                parsed.harness_child,
+                &parsed.runner,
                 inv.data_layout,
-                doc_tests,
+                parsed.doc_tests,
             );
         }
         "bench" => {
@@ -626,9 +556,24 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                 inv.data_layout,
             );
         }
-        "check" | "run"
+        "check" | "run" | "amir" | "emit-llvm"
             if inv.args.len() == 2 || is_project_target(inv.args.get(2).map(String::as_str)) =>
         {
+            if matches!(command, "amir" | "emit-llvm") {
+                if let Some(option) = inv.args[2..].iter().find(|arg| arg.starts_with('-')) {
+                    fail_usage(unknown_option_error(
+                        option,
+                        Some(command),
+                        &["--stdlib-path", "--cache-dir", "--layout", "--target"],
+                    ));
+                }
+                if inv.args.len() > 3 {
+                    fail_usage(format!("usage: arandu {command} [package-path | file.aru]"));
+                }
+                if inv.parallel {
+                    fail_usage("--parallel is supported only for 'arandu check'");
+                }
+            }
             let start = if inv.args.len() >= 3 {
                 PathBuf::from(&inv.args[2])
             } else {
@@ -647,6 +592,8 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                     inv.genref_report,
                     inv.data_layout,
                 );
+            } else if matches!(command, "amir" | "emit-llvm") {
+                return run::cmd_project_inspect(command, &start, &inv);
             } else {
                 if inv.parallel {
                     fail_usage("--parallel is supported only for 'arandu check'");

@@ -538,6 +538,7 @@ impl Frame<'_> {
             non_null_types: _,
             enum_variants: _,
             enum_variant_tags: _,
+            empty_enums: _,
             destructors: _,
             destructor_instances: _,
             generic_params: _,
@@ -551,6 +552,7 @@ impl Frame<'_> {
             variadic_functions: _,
             exported_functions: _,
             cold_functions: _,
+            target_feature_functions: _,
             struct_repr_c: _,
             struct_unions: _,
             struct_field_defaults,
@@ -662,6 +664,7 @@ fn without_signatures(local: &mut TypeInfo, signatures: &TypeInfo) {
         &signatures.interior_mutable_types,
     );
     same_set(&mut local.non_copy_types, &signatures.non_copy_types);
+    same_set(&mut local.empty_enums, &signatures.empty_enums);
     same_set(&mut local.non_send_types, &signatures.non_send_types);
     same_set(&mut local.non_sync_types, &signatures.non_sync_types);
     same_set(&mut local.unsafe_send_types, &signatures.unsafe_send_types);
@@ -673,6 +676,10 @@ fn without_signatures(local: &mut TypeInfo, signatures: &TypeInfo) {
         &signatures.exported_functions,
     );
     same_set(&mut local.cold_functions, &signatures.cold_functions);
+    same_map(
+        &mut local.target_feature_functions,
+        &signatures.target_feature_functions,
+    );
     same_set(
         &mut local.variadic_functions,
         &signatures.variadic_functions,

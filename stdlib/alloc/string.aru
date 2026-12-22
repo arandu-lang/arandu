@@ -56,8 +56,6 @@ extern "C" {
     func ar_vec_buf_free(p: ptr[u8], size: usize): void
     /// Host allocator that resizes a raw byte buffer.
     func ar_vec_realloc(p: ptr[u8], oldSize: usize, newSize: usize): ptr[u8]
-    /// Host bridge that appends bytes to an owned string.
-    func ar_string_push_str(s: mut ref String, value: str): bool
 }
 
 func asStr(s: ref String): ref str {
@@ -72,13 +70,21 @@ func asBytes(s: ref String): []u8 {
     }
 }
 
-func pushStr(s: mut ref String, value: str): Result<void, alloc.AllocError> {
-    unsafe {
-        if ar_string_push_str(s, value) {
-            return nil
-        }
+func copyBytes(dst: ptr[u8], src: ptr[u8], len: usize): void {
+    if len == (0 as usize) {
+        return
     }
-    return Result.Err(alloc.AllocError.OutOfMemory)
+    unsafe {
+        mem.copyNonOverlapping<u8>(dst, src, len)
+    }
+}
+
+@Cold
+func pushStrGrow(s: mut ref String, valLen: usize): Result<void, alloc.AllocError> {
+    if valLen > maxBufferCapacity() - s.len {
+        return Result.Err(alloc.AllocError.InvalidLayout)
+    }
+    return tryEnsureCapacity(s, s.len + valLen)
 }
 
 /// Owned UTF-8 string buffer.
@@ -121,18 +127,39 @@ func new(): String {
 }
 
 func withCapacity(cap: usize): String {
-    let mut s = new()
-    ensureCapacity(s, cap)
-    return s
-}
-
-func from(value: str): String {
-    let mut s = new()
-    if !pushStr(s, value).isOk() {
+    if cap == (0 as usize) {
+        return new()
+    }
+    if cap > maxBufferCapacity() {
         unsafe {
             intrinsics.abort()
         }
     }
+    let p = unsafe { ar_vec_malloc(cap) }
+    let nullp: ptr[u8] = nil
+    if p == nullp {
+        unsafe {
+            intrinsics.abort()
+        }
+    }
+    return String {
+        data: p,
+        len: 0 as usize,
+        capacity: cap,
+    }
+}
+
+func from(value: str): String {
+    let bytes = core_str.asBytes(ref value)
+    let valLen = bytes.len
+    if valLen == (0 as usize) {
+        return new()
+    }
+    let mut s = withCapacity(valLen)
+    unsafe {
+        copyBytes(s.data, intrinsics.sliceData<u8>(bytes), valLen)
+    }
+    s.len = valLen
     return s
 }
 
@@ -142,6 +169,7 @@ func from(value: str): String {
 /// yields `OutOfMemory`, both without modifying `s`. The maximum accepted
 /// capacity is 2,147,483,647 bytes. Existing borrowed views remain valid only
 /// if no reallocation occurs.
+@Cold
 func tryEnsureCapacity(s: mut ref String, minCap: usize): Result<void, alloc.AllocError> {
     let maxCap = maxBufferCapacity()
     if minCap > maxCap {
@@ -293,13 +321,10 @@ func pushBytesUnchecked(s: mut ref String, bytes: []u8): void {
     if s.capacity < need {
         ensureCapacity(s, need)
     }
-    let mut i: usize = 0
     unsafe {
-        while i < addLen {
-            let p = mem.ptrOffset<u8>(s.data, (s.len + i) as isize)
-            mem.ptrWrite<u8>(p, bytes[i])
-            i = i + 1
-        }
+        let src = intrinsics.sliceData<u8>(bytes)
+        let dst = mem.ptrOffset<u8>(s.data, s.len as isize)
+        mem.copyNonOverlapping<u8>(dst, src, addLen)
     }
     s.len = need
 }
@@ -450,6 +475,35 @@ public func String.pushBytesUnchecked(self: mut ref String, bytes: []u8): void {
     pushBytesUnchecked(self, bytes)
 }
 
+/// Returns a raw pointer to the initialized UTF-8 storage for low-level kernels.
+///
+/// # Safety
+/// Callers must ensure all accesses stay within `0..self.len()` and preserve valid UTF-8.
+@Unsafe
+public func String.asMutPtrUnchecked(self: mut ref String): ptr[u8] {
+    return self.data
+}
+
+/// Returns an exclusive mutable byte view of the initialized UTF-8 storage.
+///
+/// # Safety
+/// Callers must preserve valid UTF-8 before any UTF-8 operation observes `self`.
+@Unsafe
+public func String.asMutBytesUnchecked(self: mut ref String): mut []u8 {
+    unsafe {
+        return intrinsics.mutSliceFromRaw<String, u8>(self, self.data, self.len)
+    }
+}
+
+/// Sets the byte length of `self` directly without zeroing or UTF-8 validation.
+///
+/// # Safety
+/// `newLen` must not exceed `self.capacity()`, and bytes `0..newLen` must be initialized valid UTF-8.
+@Unsafe
+public func String.setLenUnchecked(self: mut ref String, newLen: usize): void {
+    self.len = newLen
+}
+
 /// Borrows the initialized bytes as a `str` view without copying.
 ///
 /// Dropping or reallocating the owner invalidates the view.
@@ -474,10 +528,9 @@ func tryFormatDisplay<T: fmt.Display>(value: ref T, out: mut ref String): Result
 
 /// Formats a `Display` value into an owned `String`, growing the buffer as needed.
 public func String.fromDisplay<T: fmt.Display>(value: ref T): String {
-    let mut cap: usize = 64 as usize
+    let mut out = withCapacity(64 as usize)
     let maxCap = mem.maxAllocBytes()
     while true {
-        let mut out = withCapacity(cap)
         let mut wrote: usize = 0 as usize
         let mut ok = false
         let mut invalid = false
@@ -497,12 +550,14 @@ public func String.fromDisplay<T: fmt.Display>(value: ref T): String {
             out.len = wrote
             return out
         }
-        if invalid || cap >= maxCap / (2 as usize) {
+        if invalid || out.capacity >= maxCap / (2 as usize) {
             return out
         }
-        cap = cap * (2 as usize)
+        if !tryEnsureCapacity(mut ref out, out.capacity * (2 as usize)).isOk() {
+            return out
+        }
     }
-    return new()
+    return out
 }
 
 /// Borrows initialized bytes as a slice without copying.
@@ -515,19 +570,7 @@ public func String.asBytes(self: ref String): []u8 {
 /// Compares the UTF-8 byte contents without allocating or copying either
 /// string. Equal strings therefore provide the structural `Hash.eq` contract.
 public func String.eq(self: ref String, other: ref String): bool {
-    if self.len != other.len {
-        return false
-    }
-    let left = asBytes(self)
-    let right = asBytes(other)
-    let mut i: usize = 0 as usize
-    while i < self.len {
-        if left[i] != right[i] {
-            return false
-        }
-        i = i + (1 as usize)
-    }
-    return true
+    return core_str.eq(asStr(self), asStr(other))
 }
 
 /// Feeds the UTF-8 bytes to a streaming hasher without allocating.
@@ -540,7 +583,24 @@ public func String.hash<H: hash.Hasher>(self: ref String, state: mut ref H): voi
 /// Returns `nil` on success and `OutOfMemory` on allocation failure. Successful
 /// growth may reallocate and invalidate borrowed views.
 public func String.pushStr(self: mut ref String, value: str): Result<void, alloc.AllocError> {
-    return pushStr(self, value)
+    let bytes = core_str.asBytes(ref value)
+    let valLen = bytes.len
+    if valLen == (0 as usize) {
+        return nil
+    }
+    if valLen > self.capacity - self.len {
+        let grow = pushStrGrow(self, valLen)
+        if !grow.isOk() {
+            return grow
+        }
+    }
+    unsafe {
+        let src = intrinsics.sliceData<u8>(bytes)
+        let dst = mem.ptrOffset<u8>(self.data, self.len as isize)
+        mem.copyNonOverlapping<u8>(dst, src, valLen)
+    }
+    self.len = self.len + valLen
+    return nil
 }
 
 /// Attempts to reserve room for `additional` bytes beyond the length.

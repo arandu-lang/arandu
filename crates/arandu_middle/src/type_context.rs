@@ -110,6 +110,11 @@ pub trait CodegenTypeContext: AmirTypeContext {
         false
     }
 
+    /// Canonical `@TargetFeature(...)` names attached to `symbol`, sorted and deduplicated.
+    fn target_features(&self, _symbol: SymbolId) -> &[String] {
+        &[]
+    }
+
     fn decl_type(&self, symbol: SymbolId) -> Option<ArType> {
         self.decl_type_id(symbol).map(|id| self.resolve_type_id(id))
     }

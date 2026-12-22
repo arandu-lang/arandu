@@ -11,11 +11,10 @@ mod remap_pattern;
 mod remap_stmt;
 
 use arandu_middle::types::{TypeId, TypeInterner};
-use arandu_typeck::{TypeCheckResult, translate_type};
+use arandu_typeck::{TypeCheckResult, reintern_type_cached};
 use remap_expr::remap_expr;
 use remap_pattern::remap_pattern;
 use remap_stmt::remap_stmt;
-use rustc_hash::FxHashMap;
 
 /// Offsets for every dense arena and list storage in [`HirPool`].
 #[derive(Debug, Clone, Copy)]
@@ -104,28 +103,23 @@ impl PoolOffsets {
     }
 }
 
-/// Re-intern a TypeId from `from` into `to`, with a small cache.
-fn map_type(
+/// Re-intern a `TypeId` from `from` into `to`, backed by a dense cache sized to `from.len()`.
+#[inline]
+pub(super) fn map_type(
     id: TypeId,
     from: &TypeInterner,
     to: &mut TypeInterner,
-    cache: &mut FxHashMap<TypeId, TypeId>,
+    cache: &mut [Option<TypeId>],
 ) -> TypeId {
-    if let Some(&mapped) = cache.get(&id) {
-        return mapped;
-    }
-    let ty = from.resolve(id);
-    let translated = translate_type(&ty, from, to);
-    let mapped = to.intern(translated);
-    cache.insert(id, mapped);
-    mapped
+    reintern_type_cached(to, from, id, cache)
 }
 
+#[inline]
 fn map_type_opt(
     id: Option<TypeId>,
     from: &TypeInterner,
     to: &mut TypeInterner,
-    cache: &mut FxHashMap<TypeId, TypeId>,
+    cache: &mut [Option<TypeId>],
 ) -> Option<TypeId> {
     id.map(|t| map_type(t, from, to, cache))
 }
@@ -141,141 +135,140 @@ pub fn link_hir_module(
     src: &HirProgram,
 ) {
     let offs = PoolOffsets::capture(dest);
-    let mut ty_cache: FxHashMap<TypeId, TypeId> = FxHashMap::default();
     let from = &src_tc.type_info.type_interner;
+    let mut ty_cache: Vec<Option<TypeId>> = vec![None; from.len()];
+    let dest_ti = dest_tc.type_info_mut();
 
-    // --- list storages (values with nested ids / types) ---
-    for p in &src.pool.params {
-        let mut p = p.clone();
-        p.ty = map_type(
-            p.ty,
-            from,
-            &mut dest_tc.type_info_mut().type_interner,
-            &mut ty_cache,
-        );
-        dest.pool.params.push(p);
-    }
-    for f in &src.pool.struct_fields {
-        let mut f = f.clone();
-        f.ty = map_type(
-            f.ty,
-            from,
-            &mut dest_tc.type_info_mut().type_interner,
-            &mut ty_cache,
-        );
-        dest.pool.struct_fields.push(f);
-    }
-    for v in &src.pool.enum_variants {
-        let mut v = v.clone();
-        v.payload = map_type_opt(
-            v.payload,
-            from,
-            &mut dest_tc.type_info_mut().type_interner,
-            &mut ty_cache,
-        );
-        dest.pool.enum_variants.push(v);
-    }
-    for s in &src.pool.func_signatures {
-        let mut s = s.clone();
-        s.params = offs.range(s.params, offs.params);
-        s.return_type = map_type(
-            s.return_type,
-            from,
-            &mut dest_tc.type_info_mut().type_interner,
-            &mut ty_cache,
-        );
-        dest.pool.func_signatures.push(s);
-    }
-    for b in &src.pool.bindings {
-        let mut b = b.clone();
-        b.ty = map_type(
-            b.ty,
-            from,
-            &mut dest_tc.type_info_mut().type_interner,
-            &mut ty_cache,
-        );
-        dest.pool.bindings.push(b);
-    }
-    for place in &src.pool.places {
-        dest.pool
-            .places
-            .push(remap_place(place, &offs, from, dest_tc, &mut ty_cache));
-    }
-    for b in &src.pool.for_bindings {
-        let mut b = b.clone();
-        b.ty = map_type(
-            b.ty,
-            from,
-            &mut dest_tc.type_info_mut().type_interner,
-            &mut ty_cache,
-        );
-        dest.pool.for_bindings.push(b);
-    }
-    for arm in &src.pool.match_arms {
-        dest.pool
-            .match_arms
-            .push(remap_match_arm(arm, &offs, from, dest_tc, &mut ty_cache));
-    }
-    for fi in &src.pool.field_inits {
-        let mut fi = fi.clone();
-        fi.value = offs.expr_id(fi.value);
-        dest.pool.field_inits.push(fi);
-    }
-    for lp in &src.pool.lambda_params {
-        let mut lp = lp.clone();
-        lp.ty = map_type(
-            lp.ty,
-            from,
-            &mut dest_tc.type_info_mut().type_interner,
-            &mut ty_cache,
-        );
-        dest.pool.lambda_params.push(lp);
-    }
+    // Reserve target arenas up front so multi-file linking avoids repeated reallocs.
+    dest.pool.params.reserve(src.pool.params.len());
+    dest.pool
+        .struct_fields
+        .reserve(src.pool.struct_fields.len());
+    dest.pool
+        .enum_variants
+        .reserve(src.pool.enum_variants.len());
+    dest.pool
+        .func_signatures
+        .reserve(src.pool.func_signatures.len());
+    dest.pool.bindings.reserve(src.pool.bindings.len());
+    dest.pool.places.reserve(src.pool.places.len());
+    dest.pool.for_bindings.reserve(src.pool.for_bindings.len());
+    dest.pool.match_arms.reserve(src.pool.match_arms.len());
+    dest.pool.field_inits.reserve(src.pool.field_inits.len());
+    dest.pool
+        .lambda_params
+        .reserve(src.pool.lambda_params.len());
+    dest.pool.expr_ids.reserve(src.pool.expr_ids.len());
+    dest.pool.stmt_ids.reserve(src.pool.stmt_ids.len());
+    dest.pool.pattern_ids.reserve(src.pool.pattern_ids.len());
+    dest.pool
+        .field_pattern_ids
+        .reserve(src.pool.field_pattern_ids.len());
+    dest.pool.exprs.raw.reserve(src.pool.exprs.len());
+    dest.pool.stmts.raw.reserve(src.pool.stmts.len());
+    dest.pool.blocks.raw.reserve(src.pool.blocks.len());
+    dest.pool.patterns.raw.reserve(src.pool.patterns.len());
+    dest.pool
+        .field_patterns
+        .raw
+        .reserve(src.pool.field_patterns.len());
+    dest.pool.decls.raw.reserve(src.pool.decls.len());
+    dest.decls.reserve(src.decls.len());
 
-    // --- id lists ---
-    for &id in &src.pool.expr_ids {
-        dest.pool.expr_ids.push(offs.expr_id(id));
-    }
-    for &id in &src.pool.stmt_ids {
-        dest.pool.stmt_ids.push(offs.stmt_id(id));
-    }
-    for &id in &src.pool.pattern_ids {
-        dest.pool.pattern_ids.push(offs.pattern_id(id));
-    }
-    for &id in &src.pool.field_pattern_ids {
-        dest.pool.field_pattern_ids.push(offs.field_pattern_id(id));
-    }
+    {
+        let to = &mut dest_ti.type_interner;
+        // --- list storages (values with nested ids / types) ---
+        for p in &src.pool.params {
+            let mut p = p.clone();
+            p.ty = map_type(p.ty, from, to, &mut ty_cache);
+            dest.pool.params.push(p);
+        }
+        for f in &src.pool.struct_fields {
+            let mut f = f.clone();
+            f.ty = map_type(f.ty, from, to, &mut ty_cache);
+            dest.pool.struct_fields.push(f);
+        }
+        for v in &src.pool.enum_variants {
+            let mut v = v.clone();
+            v.payload = map_type_opt(v.payload, from, to, &mut ty_cache);
+            dest.pool.enum_variants.push(v);
+        }
+        for s in &src.pool.func_signatures {
+            let mut s = s.clone();
+            s.params = offs.range(s.params, offs.params);
+            s.return_type = map_type(s.return_type, from, to, &mut ty_cache);
+            dest.pool.func_signatures.push(s);
+        }
+        for b in &src.pool.bindings {
+            let mut b = b.clone();
+            b.ty = map_type(b.ty, from, to, &mut ty_cache);
+            dest.pool.bindings.push(b);
+        }
+        for place in &src.pool.places {
+            dest.pool
+                .places
+                .push(remap_place(place, &offs, from, to, &mut ty_cache));
+        }
+        for b in &src.pool.for_bindings {
+            let mut b = b.clone();
+            b.ty = map_type(b.ty, from, to, &mut ty_cache);
+            dest.pool.for_bindings.push(b);
+        }
+        for arm in &src.pool.match_arms {
+            dest.pool.match_arms.push(remap_match_arm(arm, &offs));
+        }
+        for fi in &src.pool.field_inits {
+            let mut fi = fi.clone();
+            fi.value = offs.expr_id(fi.value);
+            dest.pool.field_inits.push(fi);
+        }
+        for lp in &src.pool.lambda_params {
+            let mut lp = lp.clone();
+            lp.ty = map_type(lp.ty, from, to, &mut ty_cache);
+            dest.pool.lambda_params.push(lp);
+        }
 
-    // --- dense nodes ---
-    for expr in src.pool.exprs.iter() {
-        dest.pool
-            .exprs
-            .push(remap_expr(expr, &offs, from, dest_tc, &mut ty_cache));
-    }
-    for stmt in src.pool.stmts.iter() {
-        dest.pool
-            .stmts
-            .push(remap_stmt(stmt, &offs, from, dest_tc, &mut ty_cache));
-    }
-    for block in src.pool.blocks.iter() {
-        let mut block = block.clone();
-        block.statements = offs.range(block.statements, offs.stmt_ids);
-        dest.pool.blocks.push(block);
-    }
-    for pat in src.pool.patterns.iter() {
-        dest.pool
-            .patterns
-            .push(remap_pattern(pat, &offs, from, dest_tc, &mut ty_cache));
-    }
-    for fp in src.pool.field_patterns.iter() {
-        let mut fp = fp.clone();
-        fp.pattern = fp.pattern.map(|id| offs.pattern_id(id));
-        dest.pool.field_patterns.push(fp);
-    }
-    for decl in src.pool.decls.iter() {
-        dest.pool
-            .decls
-            .push(remap_decl(decl, &offs, from, dest_tc, &mut ty_cache));
+        // --- id lists ---
+        for &id in &src.pool.expr_ids {
+            dest.pool.expr_ids.push(offs.expr_id(id));
+        }
+        for &id in &src.pool.stmt_ids {
+            dest.pool.stmt_ids.push(offs.stmt_id(id));
+        }
+        for &id in &src.pool.pattern_ids {
+            dest.pool.pattern_ids.push(offs.pattern_id(id));
+        }
+        for &id in &src.pool.field_pattern_ids {
+            dest.pool.field_pattern_ids.push(offs.field_pattern_id(id));
+        }
+
+        // --- dense nodes ---
+        for expr in src.pool.exprs.iter() {
+            dest.pool
+                .exprs
+                .push(remap_expr(expr, &offs, from, to, &mut ty_cache));
+        }
+        for stmt in src.pool.stmts.iter() {
+            dest.pool.stmts.push(remap_stmt(stmt, &offs));
+        }
+        for block in src.pool.blocks.iter() {
+            let mut block = block.clone();
+            block.statements = offs.range(block.statements, offs.stmt_ids);
+            dest.pool.blocks.push(block);
+        }
+        for pat in src.pool.patterns.iter() {
+            dest.pool.patterns.push(remap_pattern(pat, &offs));
+        }
+        for fp in src.pool.field_patterns.iter() {
+            let mut fp = fp.clone();
+            fp.pattern = fp.pattern.map(|id| offs.pattern_id(id));
+            dest.pool.field_patterns.push(fp);
+        }
+        for decl in src.pool.decls.iter() {
+            dest.pool
+                .decls
+                .push(remap_decl(decl, &offs, from, to, &mut ty_cache));
+        }
     }
 
     // Top-level decl list
@@ -283,55 +276,80 @@ pub fn link_hir_module(
         dest.decls.push(offs.decl_id(id));
     }
 
-    // Type maps (decl_types, struct fields, generics, …)
-    dest_tc.type_info_mut().merge_from(&src_tc.type_info);
+    // Reuse `ty_cache` accumulated during HIR pool remapping across TypeInfo merge.
+    dest_ti.merge_from_with_cache(&src_tc.type_info, &mut ty_cache);
 
     // Symbols (params/locals) so AMIR can resolve ids from the imported file.
-    for sym in src_tc.symbols.iter() {
-        if dest_tc.symbols.try_get(sym.id).is_none() {
-            dest_tc.symbols_mut().ensure_visible(sym.clone());
-        }
-    }
-    // Module membership remains available after whole-program linking for
-    // namespace lookup and diagnostics. Keys retain the source SymbolId,
-    // matching the imported symbols registered above.
-    // Writes only what differs, so tables that share the maps keep them.
-    for (key, member_id) in src_tc.symbols.module_members.iter() {
-        if dest_tc.symbols.module_members.get(key) != Some(member_id) {
-            dest_tc
-                .symbols_mut()
-                .module_members_mut()
-                .insert(key.clone(), *member_id);
-        }
-    }
-    // Associated methods (type symbol → member) so method dispatch can resolve
-    // statically across modules (`self.total.add(...)` → `Stats.add`). Without
-    // this map the merged table degrades an `obj.field.method(...)` call to an
-    // indirect function call, which neither backend implements.
-    for (key, member_id) in src_tc.symbols.associated_members.iter() {
-        if dest_tc.symbols.associated_members.get(key) != Some(member_id) {
-            dest_tc
-                .symbols_mut()
-                .associated_members_mut()
-                .insert(key.clone(), *member_id);
-        }
-    }
-    for (symbol, name) in &src_tc.symbols.host_function_names {
-        dest_tc
-            .symbols_mut()
+    // Check immutably first and acquire `dest_tc.symbols_mut()` at most once
+    // across all symbol maps, preserving CoW sharing when maps are already up to date.
+    let needs_symbols = src_tc
+        .symbols
+        .iter()
+        .any(|sym| dest_tc.symbols.try_get(sym.id).is_none())
+        || src_tc
+            .symbols
+            .module_members
+            .iter()
+            .any(|(key, member_id)| dest_tc.symbols.module_members.get(key) != Some(member_id))
+        || src_tc
+            .symbols
+            .associated_members
+            .iter()
+            .any(|(key, member_id)| dest_tc.symbols.associated_members.get(key) != Some(member_id))
+        || src_tc
+            .symbols
             .host_function_names
-            .insert(*symbol, name.clone());
-    }
-    dest_tc
-        .symbols_mut()
-        .tooling_entrypoints
-        .extend(src_tc.symbols.tooling_entrypoints.iter().copied());
-    for (type_id, params) in src_tc.symbols.type_params.iter() {
-        if !dest_tc.symbols.type_params.contains_key(type_id) {
-            dest_tc
-                .symbols_mut()
-                .type_params_mut()
-                .insert(*type_id, params.clone());
+            .iter()
+            .any(|(symbol, name)| dest_tc.symbols.host_function_names.get(symbol) != Some(name))
+        || !src_tc.symbols.tooling_entrypoints.is_empty()
+        || src_tc
+            .symbols
+            .type_params
+            .iter()
+            .any(|(type_id, _)| !dest_tc.symbols.type_params.contains_key(type_id));
+    if needs_symbols {
+        let dest_syms = dest_tc.symbols_mut();
+        for sym in src_tc.symbols.iter() {
+            if dest_syms.try_get(sym.id).is_none() {
+                dest_syms.ensure_visible(sym.clone());
+            }
+        }
+        // Module membership remains available after whole-program linking for
+        // namespace lookup and diagnostics. Keys retain the source SymbolId,
+        // matching the imported symbols registered above.
+        // Writes only what differs, so tables that share the maps keep them.
+        for (key, member_id) in src_tc.symbols.module_members.iter() {
+            if dest_syms.module_members.get(key) != Some(member_id) {
+                dest_syms
+                    .module_members_mut()
+                    .insert(key.clone(), *member_id);
+            }
+        }
+        // Associated methods (type symbol → member) so method dispatch can resolve
+        // statically across modules (`self.total.add(...)` → `Stats.add`). Without
+        // this map the merged table degrades an `obj.field.method(...)` call to an
+        // indirect function call, which neither backend implements.
+        for (key, member_id) in src_tc.symbols.associated_members.iter() {
+            if dest_syms.associated_members.get(key) != Some(member_id) {
+                dest_syms
+                    .associated_members_mut()
+                    .insert(key.clone(), *member_id);
+            }
+        }
+        for (symbol, name) in &src_tc.symbols.host_function_names {
+            if dest_syms.host_function_names.get(symbol) != Some(name) {
+                dest_syms.host_function_names.insert(*symbol, name.clone());
+            }
+        }
+        if !src_tc.symbols.tooling_entrypoints.is_empty() {
+            dest_syms
+                .tooling_entrypoints
+                .extend(src_tc.symbols.tooling_entrypoints.iter().copied());
+        }
+        for (type_id, params) in src_tc.symbols.type_params.iter() {
+            if !dest_syms.type_params.contains_key(type_id) {
+                dest_syms.type_params_mut().insert(*type_id, params.clone());
+            }
         }
     }
 }
@@ -340,47 +358,26 @@ fn remap_place(
     place: &HirPlace,
     offs: &PoolOffsets,
     from: &TypeInterner,
-    dest_tc: &mut TypeCheckResult,
-    ty_cache: &mut FxHashMap<TypeId, TypeId>,
+    to: &mut TypeInterner,
+    ty_cache: &mut [Option<TypeId>],
 ) -> HirPlace {
     let mut place = place.clone();
-    place.ty = map_type(
-        place.ty,
-        from,
-        &mut dest_tc.type_info_mut().type_interner,
-        ty_cache,
-    );
+    place.ty = map_type(place.ty, from, to, ty_cache);
     for suffix in &mut place.suffixes {
         match suffix {
             HirPlaceSuffix::Field { ty, .. } | HirPlaceSuffix::Deref { ty, .. } => {
-                *ty = map_type(
-                    *ty,
-                    from,
-                    &mut dest_tc.type_info_mut().type_interner,
-                    ty_cache,
-                );
+                *ty = map_type(*ty, from, to, ty_cache);
             }
             HirPlaceSuffix::Index { expr, ty, .. } => {
                 *expr = offs.expr_id(*expr);
-                *ty = map_type(
-                    *ty,
-                    from,
-                    &mut dest_tc.type_info_mut().type_interner,
-                    ty_cache,
-                );
+                *ty = map_type(*ty, from, to, ty_cache);
             }
         }
     }
     place
 }
 
-fn remap_match_arm(
-    arm: &HirMatchArm,
-    offs: &PoolOffsets,
-    _from: &TypeInterner,
-    _dest_tc: &mut TypeCheckResult,
-    _ty_cache: &mut FxHashMap<TypeId, TypeId>,
-) -> HirMatchArm {
+fn remap_match_arm(arm: &HirMatchArm, offs: &PoolOffsets) -> HirMatchArm {
     HirMatchArm {
         span: arm.span,
         pattern: offs.pattern_id(arm.pattern),
@@ -396,40 +393,25 @@ fn remap_decl(
     decl: &HirDecl,
     offs: &PoolOffsets,
     from: &TypeInterner,
-    dest_tc: &mut TypeCheckResult,
-    ty_cache: &mut FxHashMap<TypeId, TypeId>,
+    to: &mut TypeInterner,
+    ty_cache: &mut [Option<TypeId>],
 ) -> HirDecl {
     match decl {
         HirDecl::Const(c) => {
             let mut c = c.clone();
-            c.ty = map_type(
-                c.ty,
-                from,
-                &mut dest_tc.type_info_mut().type_interner,
-                ty_cache,
-            );
+            c.ty = map_type(c.ty, from, to, ty_cache);
             c.value = offs.expr_id(c.value);
             HirDecl::Const(c)
         }
         HirDecl::TypeAlias(a) => {
             let mut a = a.clone();
-            a.target = map_type(
-                a.target,
-                from,
-                &mut dest_tc.type_info_mut().type_interner,
-                ty_cache,
-            );
+            a.target = map_type(a.target, from, to, ty_cache);
             HirDecl::TypeAlias(a)
         }
         HirDecl::Func(f) => {
             let mut f = f.clone();
             f.params = offs.range(f.params, offs.params);
-            f.return_type = map_type(
-                f.return_type,
-                from,
-                &mut dest_tc.type_info_mut().type_interner,
-                ty_cache,
-            );
+            f.return_type = map_type(f.return_type, from, to, ty_cache);
             f.body = f.body.map(|b| offs.block_id(b));
             HirDecl::Func(f)
         }

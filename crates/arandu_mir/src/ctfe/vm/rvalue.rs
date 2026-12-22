@@ -372,6 +372,17 @@ impl Frame {
                 };
                 Ok(ConstValue::Bytes(value.bytes()))
             }
+            AmirRvalue::StrSubslice { source, start, len } => {
+                let ConstValue::String(value) = self.operand(*source, None, meter)? else {
+                    return Err(EvalErrorKind::TypeMismatch);
+                };
+                let start = self.index_operand(*start, meter)?;
+                let len = self.index_operand(*len, meter)?;
+                value
+                    .view(start, len)
+                    .map(ConstValue::String)
+                    .map_err(|_| EvalErrorKind::InvalidIr)
+            }
             AmirRvalue::SliceSubslice { slice, start, len } => {
                 let value = self.operand(*slice, None, meter)?;
                 let start = self.index_operand(*start, meter)?;
@@ -525,6 +536,14 @@ impl Frame {
             AmirRvalue::VectorLoadUnaligned { source } => {
                 self.rvalue_vector_load_unaligned(source, ty, meter)
             }
+            AmirRvalue::VectorUnary { op, operand } => {
+                self.rvalue_vector_unary(op, operand, ty, meter)
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                self.rvalue_vector_shift(op, vector, amount, ty, meter)
+            }
+            AmirRvalue::VectorFma { a, b, c } => self.rvalue_vector_fma(a, b, c, ty, meter),
+            AmirRvalue::VectorReduce { op, vector } => self.rvalue_vector_reduce(op, vector, meter),
             AmirRvalue::ArenaAlloc { .. } => {
                 let handle = meter.arena_alloc()?;
                 let layout = self.unit.layout;

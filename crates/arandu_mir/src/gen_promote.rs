@@ -626,8 +626,8 @@ mod tests {
 
         apply_gen_promotion(&mut func, &interner, EscapeCheckOptions::default());
 
-        for holder in 1..=5 {
-            assert_eq!(func.temps[holder].ty, gen_ty, "holder _{holder}");
+        for (holder, temp) in func.temps.iter().enumerate().take(6).skip(1) {
+            assert_eq!(temp.ty, gen_ty, "holder _{holder}");
         }
         assert_eq!(func.block_params(func.blocks[1].params)[0].ty, gen_ty);
         assert_eq!(func.block_params(func.blocks[2].params)[0].ty, gen_ty);
@@ -665,7 +665,10 @@ mod tests {
         let index = AmirOperand::Constant(AmirConstant::Pool(LiteralId(0)));
         let projected_place = AmirPlace {
             local: local(0),
-            projections: smallvec::smallvec![AmirProjection::Index(index)],
+            projections: smallvec::smallvec![AmirProjection::Index {
+                index,
+                in_bounds: false,
+            }],
         };
         let mut stmts = AmirStmtTable::new();
         stmts.push(AmirStmt::Assign {

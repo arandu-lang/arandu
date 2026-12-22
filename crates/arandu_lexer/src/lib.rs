@@ -329,4 +329,12 @@ mod tests {
         assert_eq!(res3.tokens[1].kind, TokenKind::Colon);
         assert_eq!(res3.tokens[2].kind, TokenKind::KwWhile);
     }
+
+    #[test]
+    fn char_and_byte_literals_reject_raw_tab_and_accept_escape() {
+        assert_eq!(lex("'\t'").unwrap_err().code, LexErrorCode::InvalidChar);
+        assert_eq!(lex("b'\t'").unwrap_err().code, LexErrorCode::InvalidChar);
+        assert_eq!(lex("'\\t'").unwrap().tokens[0].kind, TokenKind::Char);
+        assert_eq!(lex("b'\\t'").unwrap().tokens[0].kind, TokenKind::ByteChar);
+    }
 }

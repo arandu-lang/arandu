@@ -147,6 +147,11 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                     .declare_func_in_func(rewind_id, self.builder.func);
                 self.builder.ins().call(rewind_ref, &[checkpoint]);
             }
+            AmirStmt::VectorStoreUnaligned { dest, value } => {
+                let ptr = self.translate_slice_data(dest);
+                let val = self.translate_operand(value, None);
+                self.builder.ins().store(MemFlagsData::new(), val, ptr, 0);
+            }
             AmirStmt::Destroy(place) => {
                 let ty = self.place_ar_ty(place);
                 if matches!(ty, ArType::Primitive(Primitive::Str)) {

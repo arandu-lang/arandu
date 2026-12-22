@@ -38,6 +38,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             | AmirRvalue::SliceView { .. }
             | AmirRvalue::SliceData(_)
             | AmirRvalue::SliceSubslice { .. }
+            | AmirRvalue::StrSubslice { .. }
             | AmirRvalue::StrBytes { .. } => self.emit_memory_rvalue(result, lhs_ty, rvalue),
             AmirRvalue::StructLiteral { .. }
             | AmirRvalue::Tuple { .. }
@@ -128,8 +129,16 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             }
             AmirRvalue::VectorBitmask { vector } => self.emit_vector_bitmask(result, vector),
             AmirRvalue::VectorLoadUnaligned { source } => {
-                self.emit_vector_load_unaligned(result, source)
+                self.emit_vector_load_unaligned(result, lhs_ty, source)
             }
+            AmirRvalue::VectorUnary { op, operand } => {
+                self.emit_vector_unary(result, lhs_ty, *op, operand)
+            }
+            AmirRvalue::VectorShift { op, vector, amount } => {
+                self.emit_vector_shift(result, lhs_ty, *op, vector, amount)
+            }
+            AmirRvalue::VectorFma { a, b, c } => self.emit_vector_fma(result, lhs_ty, a, b, c),
+            AmirRvalue::VectorReduce { op, vector } => self.emit_vector_reduce(result, *op, vector),
             AmirRvalue::BlackBox { value, .. } => {
                 let value = self.operand(value, lhs_ty)?;
                 if matches!(lhs_ty, ArType::Void | ArType::Never) {

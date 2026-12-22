@@ -125,6 +125,23 @@ pub(super) fn declare_vec_imports(
             .map_err(|err| codegen_ice(format!("failed to declare ar_rt_free_aligned: {err:?}")))?;
         insert_sym(func_ids, "ar_rt_free_aligned", id);
 
+        let mut aligned_realloc_sig = Signature::new(default_call_conv);
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.params.push(AbiParam::new(ptr_type));
+        aligned_realloc_sig.returns.push(AbiParam::new(ptr_type));
+        let id = module
+            .declare_function(
+                "ar_rt_realloc_aligned",
+                Linkage::Import,
+                &aligned_realloc_sig,
+            )
+            .map_err(|err| {
+                codegen_ice(format!("failed to declare ar_rt_realloc_aligned: {err:?}"))
+            })?;
+        insert_sym(func_ids, "ar_rt_realloc_aligned", id);
+
         let mut realloc_sig = Signature::new(default_call_conv);
         realloc_sig.params.push(AbiParam::new(ptr_type));
         realloc_sig.params.push(AbiParam::new(ptr_type));
@@ -146,6 +163,20 @@ pub(super) fn declare_vec_imports(
             .declare_function("ar_string_push_str", Linkage::Import, &push_str_sig)
             .map_err(|err| codegen_ice(format!("failed to declare ar_string_push_str: {err:?}")))?;
         insert_sym(func_ids, "ar_string_push_str", id);
+
+        let mut cpu_feat_sig = Signature::new(default_call_conv);
+        cpu_feat_sig
+            .params
+            .push(AbiParam::new(cranelift_codegen::ir::types::I32));
+        cpu_feat_sig
+            .returns
+            .push(AbiParam::new(cranelift_codegen::ir::types::I8));
+        let id = module
+            .declare_function("ar_rt_cpu_has_feature", Linkage::Import, &cpu_feat_sig)
+            .map_err(|err| {
+                codegen_ice(format!("failed to declare ar_rt_cpu_has_feature: {err:?}"))
+            })?;
+        insert_sym(func_ids, "ar_rt_cpu_has_feature", id);
     }
     Ok(())
 }

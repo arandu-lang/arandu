@@ -172,20 +172,11 @@ func u96AddU32(a: U96, b: u32): Option<U96> {
 }
 
 func u96Sub(a: U96, b: U96): U96 {
-    let base: i64 = 4294967296
-    let mut d0: i64 = (a.lo as i64) - (b.lo as i64)
-    let mut borrow: i64 = 0
-    if d0 < 0 {
-        d0 = d0 + base
-        borrow = 1
-    }
-    let mut d1: i64 = (a.mid as i64) - (b.mid as i64) - borrow
-    borrow = 0
-    if d1 < 0 {
-        d1 = d1 + base
-        borrow = 1
-    }
-    let d2: i64 = (a.hi as i64) - (b.hi as i64) - borrow
+    let d0: i64 = (a.lo as i64) - (b.lo as i64)
+    let borrow0: i64 = (d0 >> 63) & 1
+    let d1: i64 = (a.mid as i64) - (b.mid as i64) - borrow0
+    let borrow1: i64 = (d1 >> 63) & 1
+    let d2: i64 = (a.hi as i64) - (b.hi as i64) - borrow1
     return U96 {
         lo: d0 as u32,
         mid: d1 as u32,
@@ -209,6 +200,22 @@ func u96MulU32(a: U96, factor: u32): Option<U96> {
         mid: (p1 & mask) as u32,
         hi: (p2 & mask) as u32,
     })
+}
+
+func u96DivRem10(a: U96): U96DivRem32 {
+    let d: u64 = 10 as u64
+    let q2: u64 = (a.hi as u64) / d
+    let r2: u64 = (a.hi as u64) % d
+    let cur1: u64 = (r2 << (32 as u64)) | (a.mid as u64)
+    let q1: u64 = cur1 / d
+    let r1: u64 = cur1 % d
+    let cur0: u64 = (r1 << (32 as u64)) | (a.lo as u64)
+    let q0: u64 = cur0 / d
+    let r0: u64 = cur0 % d
+    return U96DivRem32 {
+        quot: U96 { lo: q0 as u32, mid: q1 as u32, hi: q2 as u32 },
+        rem: r0 as u32,
+    }
 }
 
 func u96DivRemU32(a: U96, divisor: u32): U96DivRem32 {
@@ -388,6 +395,44 @@ func u96MulFull(a: U96, b: U96): U192 {
     }
 }
 
+func u192DivRem10(a: U192): U192DivRem32 {
+    let d: u64 = 10 as u64
+    let q5: u64 = (a.w5 as u64) / d
+    let r5: u64 = (a.w5 as u64) % d
+
+    let cur4: u64 = (r5 << (32 as u64)) | (a.w4 as u64)
+    let q4: u64 = cur4 / d
+    let r4: u64 = cur4 % d
+
+    let cur3: u64 = (r4 << (32 as u64)) | (a.w3 as u64)
+    let q3: u64 = cur3 / d
+    let r3: u64 = cur3 % d
+
+    let cur2: u64 = (r3 << (32 as u64)) | (a.w2 as u64)
+    let q2: u64 = cur2 / d
+    let r2: u64 = cur2 % d
+
+    let cur1: u64 = (r2 << (32 as u64)) | (a.w1 as u64)
+    let q1: u64 = cur1 / d
+    let r1: u64 = cur1 % d
+
+    let cur0: u64 = (r1 << (32 as u64)) | (a.w0 as u64)
+    let q0: u64 = cur0 / d
+    let r0: u64 = cur0 % d
+
+    return U192DivRem32 {
+        quot: U192 {
+            w0: q0 as u32,
+            w1: q1 as u32,
+            w2: q2 as u32,
+            w3: q3 as u32,
+            w4: q4 as u32,
+            w5: q5 as u32,
+        },
+        rem: r0 as u32,
+    }
+}
+
 func u192DivRemU32(a: U192, divisor: u32): U192DivRem32 {
     let d: u64 = divisor as u64
     let q5: u64 = (a.w5 as u64) / d
@@ -525,9 +570,8 @@ func u192Sub(a: U192, b: U192): U192 {
     return U192 { w0: d0 as u32, w1: d1 as u32, w2: d2 as u32, w3: d3 as u32, w4: d4 as u32, w5: d5 as u32 }
 }
 
-// Round the exact intermediate only once, retaining discarded sticky bits.
-// Overflow at scale zero is an error, never truncation or saturation.
-func Decimal.normalizeWide(raw: U192, initialScale: u32, negative: bool): Option<Decimal> {
+@Cold
+func Decimal.normalizeWideReduce(raw: U192, initialScale: u32, negative: bool): Option<Decimal> {
     let mut value = raw
     let mut scale = initialScale
     let mut rem: u32 = 0 as u32
@@ -551,12 +595,25 @@ func Decimal.normalizeWide(raw: U192, initialScale: u32, negative: bool): Option
         }
         if scale == (0 as u32) { return Option.None }
         sticky = sticky || rem != (0 as u32)
-        let divided = u192DivRemU32(value, 10 as u32)
+        let divided = u192DivRem10(value)
         value = divided.quot
         rem = divided.rem
         scale = scale - (1 as u32)
     }
     return Option.None
+}
+
+// Round the exact intermediate only once, retaining discarded sticky bits.
+// Overflow at scale zero is an error, never truncation or saturation.
+func Decimal.normalizeWide(raw: U192, initialScale: u32, negative: bool): Option<Decimal> {
+    if initialScale <= maxScale() && u192FitsU96(raw) {
+        let m = U96 { lo: raw.w0, mid: raw.w1, hi: raw.w2 }
+        return Option.Some(Decimal {
+            lo: m.lo, mid: m.mid, hi: m.hi,
+            flags: makeFlags(negative && !u96IsZero(m), initialScale),
+        })
+    }
+    return Decimal.normalizeWideReduce(raw, initialScale, negative)
 }
 
 func shouldIncrementRound(
@@ -727,8 +784,8 @@ public func Decimal.neg(self: ref Decimal): Decimal {
 
 // ── Phase 2: Scale Normalization and Exact Comparisons ──────────────────────
 
-/// Compares the magnitudes `|self|` and `|other|` with automatic scale alignment.
-func Decimal.cmpMagnitude(self: ref Decimal, other: ref Decimal): int {
+@Cold
+func Decimal.cmpMagnitudeWide(self: ref Decimal, other: ref Decimal): int {
     let mut a = u192FromU96(self.u96())
     let mut b = u192FromU96(other.u96())
     let mut sa = self.scale()
@@ -742,6 +799,14 @@ func Decimal.cmpMagnitude(self: ref Decimal, other: ref Decimal): int {
         sb = sb + (1 as u32)
     }
     return u192Cmp(a, b)
+}
+
+/// Compares the magnitudes `|self|` and `|other|` with automatic scale alignment.
+func Decimal.cmpMagnitude(self: ref Decimal, other: ref Decimal): int {
+    if self.scale() == other.scale() {
+        return u96Cmp(self.u96(), other.u96())
+    }
+    return self.cmpMagnitudeWide(other)
 }
 
 /// Three-way comparison returning `-1` if `self < other`, `0` if equal, `1` if `self > other`.
@@ -815,13 +880,13 @@ public func Decimal.round(self: ref Decimal, targetScale: u32, mode: RoundingMod
         if rem != (0 as u32) {
             sticky = true
         }
-        let div = u96DivRemU32(m, 10 as u32)
+        let div = u96DivRem10(m)
         m = div.quot
         rem = div.rem
         s = s - (1 as u32)
     }
 
-    let lastDigit = u96DivRemU32(m, 10 as u32).rem
+    let lastDigit = m.lo & (1 as u32)
     if shouldIncrementRound(mode, isNeg, lastDigit, rem, sticky) {
         match u96AddU32(m, 1 as u32) {
             Option.Some(inc) => {
@@ -840,9 +905,8 @@ public func Decimal.round(self: ref Decimal, targetScale: u32, mode: RoundingMod
     }
 }
 
-/// Adds with HalfEven rounding when the exact result exceeds the available
-/// mantissa at its scale. Returns None if the magnitude cannot fit at scale zero.
-public func Decimal.checkedAdd(self: ref Decimal, other: Decimal): Option<Decimal> {
+@Cold
+func Decimal.checkedAddWide(self: ref Decimal, other: Decimal): Option<Decimal> {
     let mut a = u192FromU96(self.u96())
     let mut b = u192FromU96(other.u96())
     let mut sa = self.scale()
@@ -862,6 +926,55 @@ public func Decimal.checkedAdd(self: ref Decimal, other: Decimal): Option<Decima
         return Decimal.normalizeWide(u192Sub(a, b), sa, self.isNegative())
     }
     return Decimal.normalizeWide(u192Sub(b, a), sa, other.isNegative())
+}
+
+/// Adds with HalfEven rounding when the exact result exceeds the available
+/// mantissa at its scale. Returns None if the magnitude cannot fit at scale zero.
+public func Decimal.checkedAdd(self: ref Decimal, other: Decimal): Option<Decimal> {
+    let sa = self.scale()
+    if sa == other.scale() {
+        let ua = self.u96()
+        let ub = other.u96()
+        let negA = self.isNegative()
+        let negB = other.isNegative()
+        let mut rLo: u32 = 0 as u32
+        let mut rMid: u32 = 0 as u32
+        let mut rHi: u32 = 0 as u32
+        let mut rNeg = negA
+        let mut fastOk = false
+        if negA == negB {
+            let s0: u64 = (ua.lo as u64) + (ub.lo as u64)
+            let s1: u64 = (ua.mid as u64) + (ub.mid as u64) + (s0 >> (32 as u64))
+            let s2: u64 = (ua.hi as u64) + (ub.hi as u64) + (s1 >> (32 as u64))
+            if (s2 >> (32 as u64)) == (0 as u64) {
+                rLo = s0 as u32
+                rMid = s1 as u32
+                rHi = s2 as u32
+                fastOk = true
+            }
+        } else {
+            let diff = if u96Cmp(ua, ub) >= 0 {
+                u96Sub(ua, ub)
+            } else {
+                rNeg = negB
+                u96Sub(ub, ua)
+            }
+            rLo = diff.lo
+            rMid = diff.mid
+            rHi = diff.hi
+            fastOk = true
+        }
+        if fastOk {
+            let isZero = rLo == (0 as u32) && rMid == (0 as u32) && rHi == (0 as u32)
+            return Option.Some(Decimal {
+                lo: rLo,
+                mid: rMid,
+                hi: rHi,
+                flags: makeFlags(rNeg && !isZero, sa),
+            })
+        }
+    }
+    return self.checkedAddWide(other)
 }
 
 /// Adds with HalfEven rounding; traps on unrepresentable overflow.

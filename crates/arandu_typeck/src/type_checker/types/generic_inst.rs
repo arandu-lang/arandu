@@ -591,10 +591,16 @@ fn resolve_generic_callee_symbol(
 
 #[must_use]
 pub fn expand_aliases(checker: &mut TypeChecker<'_>, ty: ArType) -> ArType {
-    expand_aliases_rec(checker, ty, 0)
+    let mut visiting = Vec::new();
+    expand_aliases_rec(checker, ty, 0, &mut visiting)
 }
 
-fn expand_aliases_rec(checker: &mut TypeChecker<'_>, ty: ArType, depth: usize) -> ArType {
+fn expand_aliases_rec(
+    checker: &mut TypeChecker<'_>,
+    ty: ArType,
+    depth: usize,
+    visiting: &mut Vec<crate::SymbolId>,
+) -> ArType {
     if depth > 64 {
         let span = match &ty {
             ArType::Named(symbol_id, _) => checker.symbols.try_get(*symbol_id).map(|s| s.span),
@@ -616,12 +622,29 @@ fn expand_aliases_rec(checker: &mut TypeChecker<'_>, ty: ArType, depth: usize) -
                 false
             };
             if is_alias {
+                let span = checker
+                    .symbols
+                    .try_get(symbol_id)
+                    .map_or(arandu_lexer::Span::new(0, 0, 0), |symbol| symbol.span);
+                if visiting.contains(&symbol_id) {
+                    let already_reported = checker.diagnostics.iter().any(|d| {
+                        d.code == crate::DiagCode::T029RecursiveStructInfiniteSize && d.span == span
+                    });
+                    if !already_reported {
+                        let name = checker
+                            .symbols
+                            .try_get(symbol_id)
+                            .map_or("<alias>", |s| s.name.as_str());
+                        checker.diagnostics.push(crate::Diagnostic::error(
+                            crate::DiagCode::T029RecursiveStructInfiniteSize,
+                            format!("cyclic type alias definition '{name}'"),
+                            span,
+                        ));
+                    }
+                    return ArType::Error;
+                }
                 if let Some(target_tid) = checker.decl_type_id(symbol_id) {
                     let ids = checker.type_info.type_interner.type_args(args);
-                    let span = checker
-                        .symbols
-                        .try_get(symbol_id)
-                        .map_or(arandu_lexer::Span::new(0, 0, 0), |symbol| symbol.span);
                     let frozen = checker.type_info.demand_header(symbol_id, &ids, span);
                     if checker.type_info.deferred_headers.contains(&symbol_id) && frozen.is_none() {
                         // Preserve alias identity through open templates and
@@ -647,7 +670,10 @@ fn expand_aliases_rec(checker: &mut TypeChecker<'_>, ty: ArType, depth: usize) -
                     } else {
                         target_ty
                     };
-                    expand_aliases_rec(checker, target_expanded, depth + 1)
+                    visiting.push(symbol_id);
+                    let result = expand_aliases_rec(checker, target_expanded, depth + 1, visiting);
+                    visiting.pop();
+                    result
                 } else {
                     ArType::Error
                 }
@@ -656,7 +682,7 @@ fn expand_aliases_rec(checker: &mut TypeChecker<'_>, ty: ArType, depth: usize) -
                 let mut expanded_args = Vec::new();
                 for arg in arg_ids {
                     let arg_ty = checker.resolve(arg);
-                    let expanded_arg = expand_aliases_rec(checker, arg_ty, depth + 1);
+                    let expanded_arg = expand_aliases_rec(checker, arg_ty, depth + 1, visiting);
                     expanded_args.push(checker.intern(expanded_arg));
                 }
                 ArType::named(symbol_id, &expanded_args, &checker.type_info.type_interner)
@@ -664,64 +690,64 @@ fn expand_aliases_rec(checker: &mut TypeChecker<'_>, ty: ArType, depth: usize) -
         }
         ArType::Option(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Option(checker.intern(expanded))
         }
         ArType::Coroutine(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Coroutine(checker.intern(expanded))
         }
         ArType::Poll(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Poll(checker.intern(expanded))
         }
         ArType::Range(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Range(checker.intern(expanded))
         }
         ArType::Result(ok, err) => {
             let ok_ty = checker.resolve(ok);
             let err_ty = checker.resolve(err);
-            let ok_expanded = expand_aliases_rec(checker, ok_ty, depth + 1);
-            let err_expanded = expand_aliases_rec(checker, err_ty, depth + 1);
+            let ok_expanded = expand_aliases_rec(checker, ok_ty, depth + 1, visiting);
+            let err_expanded = expand_aliases_rec(checker, err_ty, depth + 1, visiting);
             ArType::Result(checker.intern(ok_expanded), checker.intern(err_expanded))
         }
         ArType::Slice(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Slice(checker.intern(expanded))
         }
         ArType::MutSlice(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::MutSlice(checker.intern(expanded))
         }
         ArType::Array(len, inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Array(len, checker.intern(expanded))
         }
         ArType::ConstArray(param, inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::ConstArray(param, checker.intern(expanded))
         }
         ArType::Ptr(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Ptr(checker.intern(expanded))
         }
         ArType::Ref(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::Ref(checker.intern(expanded))
         }
         ArType::RefMut(inner) => {
             let inner_ty = checker.resolve(inner);
-            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1);
+            let expanded = expand_aliases_rec(checker, inner_ty, depth + 1, visiting);
             ArType::RefMut(checker.intern(expanded))
         }
         ArType::Tuple(tys) => {
@@ -729,7 +755,7 @@ fn expand_aliases_rec(checker: &mut TypeChecker<'_>, ty: ArType, depth: usize) -
             let mut expanded_tys = Vec::new();
             for t in tys_ids {
                 let t_ty = checker.resolve(t);
-                let expanded_t = expand_aliases_rec(checker, t_ty, depth + 1);
+                let expanded_t = expand_aliases_rec(checker, t_ty, depth + 1, visiting);
                 expanded_tys.push(checker.intern(expanded_t));
             }
             ArType::tuple(&expanded_tys, &checker.type_info.type_interner)
@@ -739,11 +765,11 @@ fn expand_aliases_rec(checker: &mut TypeChecker<'_>, ty: ArType, depth: usize) -
             let mut expanded_params = Vec::new();
             for p in params_ids {
                 let p_ty = checker.resolve(p);
-                let expanded_p = expand_aliases_rec(checker, p_ty, depth + 1);
+                let expanded_p = expand_aliases_rec(checker, p_ty, depth + 1, visiting);
                 expanded_params.push(checker.intern(expanded_p));
             }
             let ret_ty = checker.resolve(ret);
-            let expanded_ret = expand_aliases_rec(checker, ret_ty, depth + 1);
+            let expanded_ret = expand_aliases_rec(checker, ret_ty, depth + 1, visiting);
             ArType::func(
                 &expanded_params,
                 checker.intern(expanded_ret),

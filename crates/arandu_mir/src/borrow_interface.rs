@@ -418,7 +418,9 @@ fn transfer_statement(
                 AmirRvalue::SliceSubslice { slice, .. } | AmirRvalue::SliceData(slice) => {
                     operand_origins(*slice, temps)
                 }
-                AmirRvalue::StrBytes { source } => operand_origins(*source, temps),
+                AmirRvalue::StrBytes { source } | AmirRvalue::StrSubslice { source, .. } => {
+                    operand_origins(*source, temps)
+                }
                 AmirRvalue::Unary {
                     op: arandu_middle::ops::UnaryOp::Deref,
                     operand,
@@ -709,7 +711,7 @@ fn borrowed_place_origins(
                 }
                 segment
             }
-            AmirProjection::Index(_) | AmirProjection::IndexConstant(_) => {
+            AmirProjection::Index { .. } | AmirProjection::IndexConstant(_) => {
                 let inner = match current_ty {
                     ArType::Array(_, inner)
                     | ArType::ConstArray(_, inner)

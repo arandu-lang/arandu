@@ -455,7 +455,7 @@ fn check_source_internal(
         })
 }
 
-fn lower_validated_source(
+pub(crate) fn lower_validated_source(
     source: &str,
 ) -> Result<arandu_query::db::HashEq<arandu_query::LowerAmirArtifacts>, Failure> {
     match catch_unwind(AssertUnwindSafe(|| lower_validated_source_inner(source))) {
@@ -1764,23 +1764,33 @@ fn newest_hashed_runtime(profile_dir: &Path, filename: &str) -> Option<PathBuf> 
     } else {
         ("libarandu_runtime-", "a")
     };
-    let deps = if profile_dir.join("deps").is_dir() {
-        profile_dir.join("deps")
-    } else {
-        profile_dir.to_path_buf()
-    };
-    let mut candidates = std::fs::read_dir(deps)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_stem()
+    let mut search_dirs = vec![profile_dir.join("deps"), profile_dir.to_path_buf()];
+    let build_rt = profile_dir.join("build").join("arandu_runtime");
+    if let Ok(entries) = std::fs::read_dir(build_rt) {
+        for entry in entries.filter_map(Result::ok) {
+            let out_dir = entry.path().join("out");
+            if out_dir.is_dir() {
+                search_dirs.push(out_dir);
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for dir in search_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+            let is_hashed = path
+                .file_stem()
                 .and_then(|stem| stem.to_str())
                 .is_some_and(|stem| stem.starts_with(prefix))
                 && path.extension().and_then(|ext| ext.to_str()) == Some(extension)
-                && path.file_name().and_then(|name| name.to_str()) != Some(filename)
-        })
-        .collect::<Vec<_>>();
+                && path.file_name().and_then(|name| name.to_str()) != Some(filename);
+            if is_hashed && path.is_file() {
+                candidates.push(path);
+            }
+        }
+    }
     candidates.sort_by(|left, right| {
         let modified = |path: &Path| {
             std::fs::metadata(path)
@@ -1828,6 +1838,7 @@ const env={
   ar_vec_buf_free: (ptr,size)=>{instance.exports.cabi_realloc(ptr,size,8,0)},
   ar_rt_alloc_aligned: (size,align)=>instance.exports.cabi_realloc(0,0,align||8,size),
   ar_rt_free_aligned: (ptr,size,align)=>{instance.exports.cabi_realloc(ptr,size,align||8,0)},
+  ar_rt_realloc_aligned: (ptr,oldSize,newSize,align)=>instance.exports.cabi_realloc(ptr,oldSize,align||8,newSize),
   ar_string_push_str: (raw,valuePtr,valueLen)=>{
     const memory=instance.exports.memory;
     const owner=Number(raw), source=Number(valuePtr), count=Number(valueLen);

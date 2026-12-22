@@ -78,17 +78,52 @@ pub fn print_parse_error_and_exit(err: &arandu_parser::ParseError, filepath: &st
     print_diagnostics_and_exit(std::iter::once(diag), filepath);
 }
 
+fn active_remark_filter() -> arandu_middle::remarks::RemarkFilter {
+    arandu_middle::remarks::RemarkFilter {
+        include_passed: arandu_base::remarks_opt(),
+        include_missed: arandu_base::remarks_missed(),
+        include_analysis: arandu_base::remarks_analysis(),
+    }
+}
+
+fn emit_collected_remarks(
+    collector: &arandu_middle::remarks::RemarkCollector,
+    filter: arandu_middle::remarks::RemarkFilter,
+) {
+    let rendered = if arandu_base::remarks_json() {
+        collector.render_json(filter)
+    } else {
+        collector.render_text(filter)
+    };
+    if !rendered.is_empty() {
+        crate::output::write(crate::output::Stream::Stderr, &rendered);
+        if arandu_base::remarks_json() && !rendered.ends_with('\n') {
+            crate::output::write(crate::output::Stream::Stderr, "\n");
+        }
+    }
+}
+
 pub fn optimize_amir_or_exit(
     amir: &mut arandu_semantics::amir::AmirProgram,
     type_check: &arandu_semantics::TypeCheckResult,
     filepath: &str,
 ) {
-    if let Err(diag) = arandu_semantics::optimize_amir_checked(
+    let filter = active_remark_filter();
+    let mut collector = filter
+        .any()
+        .then(arandu_middle::remarks::RemarkCollector::new);
+    if let Err(diag) = arandu_mir::optimize_amir_checked_with_context(
         amir,
         type_check.symbols.as_ref(),
         &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
+        arandu_mir::OptLevel::O1,
+        collector.as_mut(),
     ) {
         print_diagnostics_and_exit(std::iter::once(diag), filepath);
+    }
+    if let Some(collector) = collector.as_ref() {
+        emit_collected_remarks(collector, filter);
     }
 }
 
@@ -113,25 +148,70 @@ pub fn product_opt_level(
     }
 }
 
-/// The AMIR a product consumes: optimized at `level`, or `None` for baseline.
+/// The AMIR a product consumes: optimized at `level` (with tree-shaking at `O2`/`Os`), or `None` for baseline.
 pub fn product_amir(
     amir: &arandu_semantics::amir::AmirProgram,
     type_check: &arandu_semantics::TypeCheckResult,
     level: Option<arandu_semantics::OptLevel>,
     filepath: &str,
 ) -> Result<Option<arandu_semantics::amir::AmirProgram>, CliFailure> {
+    product_amir_impl(amir, type_check, level, filepath, true)
+}
+
+/// Same optimization pipeline as [`product_amir`] without dead-function pruning,
+/// for `arandu amir` inspection commands.
+pub fn inspection_amir_or_exit(
+    amir: &arandu_semantics::amir::AmirProgram,
+    type_check: &arandu_semantics::TypeCheckResult,
+    level: Option<arandu_semantics::OptLevel>,
+    filepath: &str,
+) -> Option<arandu_semantics::amir::AmirProgram> {
+    product_amir_impl(amir, type_check, level, filepath, false)
+        .unwrap_or_else(|failure| finish(Err(failure)))
+}
+
+fn product_amir_impl(
+    amir: &arandu_semantics::amir::AmirProgram,
+    type_check: &arandu_semantics::TypeCheckResult,
+    level: Option<arandu_semantics::OptLevel>,
+    filepath: &str,
+    prune: bool,
+) -> Result<Option<arandu_semantics::amir::AmirProgram>, CliFailure> {
     let Some(level) = level else {
         return Ok(None);
     };
     arandu_base::time_pass!("optimize-amir");
     let mut amir = amir.clone();
-    arandu_semantics::optimize_amir_checked_with_level(
+    let filter = active_remark_filter();
+    let mut collector = filter
+        .any()
+        .then(arandu_middle::remarks::RemarkCollector::new);
+    arandu_mir::optimize_amir_checked_with_context(
         &mut amir,
         type_check.symbols.as_ref(),
         &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
         level,
+        collector.as_mut(),
     )
     .map_err(|diag| diagnostics_failure(std::iter::once(diag), filepath))?;
+    if prune
+        && matches!(
+            level,
+            arandu_semantics::OptLevel::O2 | arandu_semantics::OptLevel::Os
+        )
+    {
+        let _ = arandu_mir::reachability::prune_unreachable_program(
+            &mut amir,
+            type_check.symbols.as_ref(),
+            &type_check.type_info.type_interner,
+            type_check.type_info.as_ref(),
+            collector.as_mut(),
+        );
+    }
+    if let Some(collector) = collector.as_ref() {
+        emit_collected_remarks(collector, filter);
+    }
     Ok(Some(amir))
 }
 
@@ -264,6 +344,39 @@ pub fn handle_accumulated_diags(
     render_nonfatal_diagnostics(db, &deduped, filepath);
 }
 
+fn collect_other_file_parse_errors(
+    db: &dyn arandu_query::db::ArandCompilerDb,
+    entry_file: arandu_query::db::SourceFile,
+) -> Vec<arandu_middle::Diagnostic> {
+    let Some(impl_db) = db.as_db_impl() else {
+        return Vec::new();
+    };
+    let entry_id = *entry_file.file_id(db);
+    let stdlib_root = impl_db.stdlib_root();
+    let mut by_id = std::collections::BTreeMap::new();
+    for (_key, sf) in impl_db.registered_source_files() {
+        let fid = *sf.file_id(db);
+        if fid == entry_id {
+            continue;
+        }
+        if let Some(root) = &stdlib_root
+            && sf.path(db).starts_with(root)
+        {
+            continue;
+        }
+        by_id.entry(fid).or_insert(sf);
+    }
+    let mut errors = Vec::new();
+    for sf in by_id.into_values() {
+        for diag in arandu_query::passes::parse_diagnostics(db, sf).iter() {
+            if matches!(diag.severity, arandu_middle::Severity::Error) && !errors.contains(diag) {
+                errors.push(diag.clone());
+            }
+        }
+    }
+    errors
+}
+
 /// Pure, non-emitting pipeline boundary used by parallel CLI orchestration.
 /// Diagnostics are returned to the caller so observable output can be emitted
 /// later in stable input order.
@@ -297,6 +410,11 @@ pub fn pipeline_lower_checked(
         .iter()
         .any(|diagnostic| matches!(diagnostic.severity, arandu_middle::Severity::Error))
     {
+        let mut parse_errors = collect_other_file_parse_errors(db, file);
+        if !parse_errors.is_empty() {
+            parse_errors.extend(diagnostics);
+            return Err(parse_errors);
+        }
         return Err(diagnostics);
     }
 

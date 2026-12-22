@@ -13,9 +13,12 @@ use arandu_middle::diagnostics::Diagnostic;
 use arandu_middle::symbol_table::SymbolTable;
 use arandu_middle::type_context::CodegenTypeContext;
 
+pub mod cpu;
 pub mod string_interp;
 pub mod temp_slots;
 pub mod testing;
+
+pub use cpu::TargetCpuConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JitError {

@@ -206,7 +206,6 @@ impl RebuildLog {
     }
 
     /// Lightweight Salsa callback for `-Zprofile-queries` when `-Zexplain-rebuild` is off.
-    #[must_use]
     pub fn profile_queries_callback() -> Box<dyn Fn(Event) + Send + Sync + 'static> {
         Box::new(|event| match event.kind {
             EventKind::WillExecute { .. } => {

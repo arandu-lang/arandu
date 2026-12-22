@@ -39,13 +39,21 @@ import std.core.option as option
 
 import std.core.intrinsics as intrinsics
 
+@Cold
 func allocationFailure(): void {
+    unsafe { intrinsics.abort() }
+}
+
+@Cold
+func genArenaAbort(): void {
     unsafe { intrinsics.abort() }
 }
 
 extern "C" {
     /// Allocator for typed buffers using target-provided alignment.
     func ar_rt_alloc_aligned(size: usize, align: usize): ptr[u8]
+    /// Reallocator for typed buffers using target-provided alignment.
+    func ar_rt_realloc_aligned(p: ptr[u8], oldSize: usize, newSize: usize, align: usize): ptr[u8]
     /// Matching deallocator for `ar_rt_alloc_aligned`.
     func ar_rt_free_aligned(p: ptr[u8], size: usize, align: usize): void
     /// Host allocator for a raw byte buffer.
@@ -125,6 +133,7 @@ public func GenArena.withCapacity<T>(cap: usize): GenArena<T> {
     return a
 }
 
+@Cold
 func growSlots<T>(a: mut ref GenArena<T>, minCap: usize): void {
     if a.slots_cap >= minCap {
         return
@@ -158,41 +167,30 @@ func growSlots<T>(a: mut ref GenArena<T>, minCap: usize): void {
     let dataAlign = genArenaDataAlign<T>()
     unsafe {
         let nullp: ptr[u8] = nil
-        let pData = ar_rt_alloc_aligned(newCap * elem, dataAlign)
-        if pData == nullp {
-            intrinsics.abort()
+        let pData = if oldSlots == (0 as usize) {
+            ar_rt_alloc_aligned(newCap * elem, dataAlign)
+        } else {
+            ar_rt_realloc_aligned(a.data as ptr[u8], oldSlots * elem, newCap * elem, dataAlign)
         }
+        if pData == nullp {
+            allocationFailure()
+        }
+        a.data = pData as ptr[T]
         let pGen = ar_vec_realloc(a.gen as ptr[u8], oldSlots * genElem, newCap * genElem)
         if pGen == nullp {
-            ar_rt_free_aligned(pData, newCap * elem, dataAlign)
-            intrinsics.abort()
+            allocationFailure()
         }
+        a.gen = pGen as ptr[u32]
         let pUsed = ar_vec_realloc(a.used as ptr[u8], oldSlots * usedElem, newCap * usedElem)
         if pUsed == nullp {
-            ar_rt_free_aligned(pData, newCap * elem, dataAlign)
-            intrinsics.abort()
+            allocationFailure()
         }
-        let newData = pData as ptr[T]
-        if oldSlots > (0 as usize) {
-            let mut idx: usize = 0 as usize
-            while idx < a.slots {
-                let u = mem.ptrRead<u8>(mem.ptrOffset<u8>(pUsed, idx as isize))
-                if u != (0 as u8) {
-                    let src = mem.ptrOffset<T>(a.data, idx as isize)
-                    let dst = mem.ptrOffset<T>(newData, idx as isize)
-                    mem.ptrWrite<T>(dst, mem.ptrRead<T>(src))
-                }
-                idx = idx + (1 as usize)
-            }
-            ar_rt_free_aligned(a.data as ptr[u8], oldSlots * elem, dataAlign)
-        }
-        a.data = newData
-        a.gen = pGen as ptr[u32]
         a.used = pUsed as ptr[u8]
         a.slots_cap = newCap
     }
 }
 
+@Cold
 func growFree<T>(a: mut ref GenArena<T>, minCap: usize): void {
     if a.free_cap >= minCap {
         return
@@ -238,7 +236,7 @@ func insert<T>(a: mut ref GenArena<T>, value: T): GenRef {
             let g = mem.ptrRead<u32>(genPtr)
             let maxGeneration: u32 = 4294967295 as u32
             if g == maxGeneration {
-                intrinsics.abort()
+                genArenaAbort()
             }
             let nextG = g + 1 as u32
             a.free_len = lastIdx
@@ -251,18 +249,6 @@ func insert<T>(a: mut ref GenArena<T>, value: T): GenRef {
                 generation: nextG,
             }
         }
-    }
-    let maxBytes: usize = mem.maxAllocBytes()
-    let elem = mem.sizeOf<T>()
-    if elem == (0 as usize) {
-        allocationFailure()
-    }
-    let mut maxSlots = maxBytes / elem
-    if maxSlots > maxBytes / mem.sizeOf<u32>() {
-        maxSlots = maxBytes / mem.sizeOf<u32>()
-    }
-    if a.slots >= maxSlots {
-        allocationFailure()
     }
     let need = a.slots + (1 as usize)
     if a.slots_cap < need {
@@ -277,7 +263,7 @@ func insert<T>(a: mut ref GenArena<T>, value: T): GenRef {
         let usedPtr = mem.ptrOffset<u8>(a.used, a.slots as isize)
         mem.ptrWrite<u8>(usedPtr, 1 as u8)
     }
-    a.slots = a.slots + (1 as usize)
+    a.slots = need
     return GenRef {
         index: idx,
         generation: 0 as u32,
@@ -298,12 +284,18 @@ public func GenArena.insert<T>(self: mut ref GenArena<T>, value: T): GenRef {
 
 func checkedPointer<T>(a: ref GenArena<T>, r: GenRef): ptr[T] {
     let idx = r.index as usize
-    if idx >= a.slots { unsafe { intrinsics.abort() } }
+    if idx >= a.slots {
+        genArenaAbort()
+    }
     unsafe {
         let usedPtr = mem.ptrOffset<u8>(a.used, r.index as isize)
-        if mem.ptrRead<u8>(usedPtr) == (0 as u8) { intrinsics.abort() }
+        if mem.ptrRead<u8>(usedPtr) == (0 as u8) {
+            genArenaAbort()
+        }
         let genPtr = mem.ptrOffset<u32>(a.gen, r.index as isize)
-        if mem.ptrRead<u32>(genPtr) != r.generation { intrinsics.abort() }
+        if mem.ptrRead<u32>(genPtr) != r.generation {
+            genArenaAbort()
+        }
         return mem.ptrOffset<T>(a.data, r.index as isize)
     }
 }

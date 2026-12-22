@@ -27,6 +27,153 @@ module std.math.linalg
 
 import std.math.view as view
 import std.alloc.arena as arena
+import std.core.cpu as cpu
+import std.core.intrinsics as intrinsics
+import std.core.mem as mem
+import std.core.simd as simd
+
+@TargetFeature("avx2", "fma")
+func mulAddContiguousF64Avx2(
+    a: ref view.ArrayView<float>,
+    b: ref view.ArrayView<float>,
+    c: ref view.ArrayView<float>,
+    out: mut ref view.ArrayViewMut<float>,
+    aBase: ptr[f64],
+    bBase: ptr[f64],
+    cBase: ptr[f64],
+    outBase: ptr[f64],
+    total: usize
+): void {
+    let mut idx: usize = 0 as usize
+    unsafe {
+        while idx + (2 as usize) <= total {
+            let av = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(a, mem.ptrOffset<f64>(aBase, idx as isize), 2 as usize))
+            let bv = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(b, mem.ptrOffset<f64>(bBase, idx as isize), 2 as usize))
+            let cv = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(c, mem.ptrOffset<f64>(cBase, idx as isize), 2 as usize))
+            let rv = av.mulAdd(bv, cv)
+            simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, mem.ptrOffset<f64>(outBase, idx as isize), 2 as usize), rv)
+            idx = idx + (2 as usize)
+        }
+        while idx < total {
+            let av = mem.ptrRead<f64>(mem.ptrOffset<f64>(aBase, idx as isize))
+            let bv = mem.ptrRead<f64>(mem.ptrOffset<f64>(bBase, idx as isize))
+            let cv = mem.ptrRead<f64>(mem.ptrOffset<f64>(cBase, idx as isize))
+            mem.ptrWrite<f64>(mem.ptrOffset<f64>(outBase, idx as isize), intrinsics.fma64(av, bv, cv))
+            idx = idx + (1 as usize)
+        }
+    }
+}
+
+func gemmContiguousF64Simd(
+    a: ref view.ArrayView<float>,
+    b: ref view.ArrayView<float>,
+    out: mut ref view.ArrayViewMut<float>,
+    aBase: ptr[f64],
+    bBase: ptr[f64],
+    outBase: ptr[f64],
+    mUs: usize,
+    kUs: usize,
+    nUs: usize
+): void {
+    unsafe {
+        let mut i: usize = 0 as usize
+        while i + (2 as usize) <= mUs {
+            let aRow0 = mem.ptrOffset<f64>(aBase, (i * kUs) as isize)
+            let aRow1 = mem.ptrOffset<f64>(aRow0, kUs as isize)
+            let outRow0 = mem.ptrOffset<f64>(outBase, (i * nUs) as isize)
+            let outRow1 = mem.ptrOffset<f64>(outRow0, nUs as isize)
+
+            let mut j: usize = 0 as usize
+            while j + (4 as usize) <= nUs {
+                let mut c00 = simd.F64x2.splat(0.0 as f64)
+                let mut c01 = simd.F64x2.splat(0.0 as f64)
+                let mut c10 = simd.F64x2.splat(0.0 as f64)
+                let mut c11 = simd.F64x2.splat(0.0 as f64)
+
+                let mut k: usize = 0 as usize
+                while k < kUs {
+                    let a0 = simd.F64x2.splat(mem.ptrRead<f64>(mem.ptrOffset<f64>(aRow0, k as isize)))
+                    let a1 = simd.F64x2.splat(mem.ptrRead<f64>(mem.ptrOffset<f64>(aRow1, k as isize)))
+                    let bPtr = mem.ptrOffset<f64>(bBase, (k * nUs + j) as isize)
+                    let bLo = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(b, bPtr, 2 as usize))
+                    let bHi = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(b, mem.ptrOffset<f64>(bPtr, 2 as isize), 2 as usize))
+                    c00 = a0.mulAdd(bLo, c00)
+                    c01 = a0.mulAdd(bHi, c01)
+                    c10 = a1.mulAdd(bLo, c10)
+                    c11 = a1.mulAdd(bHi, c11)
+                    k = k + (1 as usize)
+                }
+
+                let o0 = mem.ptrOffset<f64>(outRow0, j as isize)
+                simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, o0, 2 as usize), c00)
+                simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, mem.ptrOffset<f64>(o0, 2 as isize), 2 as usize), c01)
+
+                let o1 = mem.ptrOffset<f64>(outRow1, j as isize)
+                simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, o1, 2 as usize), c10)
+                simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, mem.ptrOffset<f64>(o1, 2 as isize), 2 as usize), c11)
+
+                j = j + (4 as usize)
+            }
+
+            while j < nUs {
+                let mut s0: f64 = 0.0 as f64
+                let mut s1: f64 = 0.0 as f64
+                let mut k: usize = 0 as usize
+                while k < kUs {
+                    let a0 = mem.ptrRead<f64>(mem.ptrOffset<f64>(aRow0, k as isize))
+                    let a1 = mem.ptrRead<f64>(mem.ptrOffset<f64>(aRow1, k as isize))
+                    let bv = mem.ptrRead<f64>(mem.ptrOffset<f64>(bBase, (k * nUs + j) as isize))
+                    s0 = s0 + a0 * bv
+                    s1 = s1 + a1 * bv
+                    k = k + (1 as usize)
+                }
+                mem.ptrWrite<f64>(mem.ptrOffset<f64>(outRow0, j as isize), s0)
+                mem.ptrWrite<f64>(mem.ptrOffset<f64>(outRow1, j as isize), s1)
+                j = j + (1 as usize)
+            }
+            i = i + (2 as usize)
+        }
+
+        if i < mUs {
+            let outTail = mem.ptrOffset<f64>(outBase, (i * nUs) as isize)
+            mem.writeBytes<f64>(outTail, 0 as u8, (mUs - i) * nUs)
+            while i < mUs {
+                let aRow = mem.ptrOffset<f64>(aBase, (i * kUs) as isize)
+                let outRow = mem.ptrOffset<f64>(outBase, (i * nUs) as isize)
+                let mut k: usize = 0 as usize
+                while k < kUs {
+                    let aik = mem.ptrRead<f64>(mem.ptrOffset<f64>(aRow, k as isize))
+                    let bRow = mem.ptrOffset<f64>(bBase, (k * nUs) as isize)
+                    let mut j: usize = 0 as usize
+                    while j < nUs {
+                        let outPtr = mem.ptrOffset<f64>(outRow, j as isize)
+                        let bVal = mem.ptrRead<f64>(mem.ptrOffset<f64>(bRow, j as isize))
+                        let cur = mem.ptrRead<f64>(outPtr)
+                        mem.ptrWrite<f64>(outPtr, cur + aik * bVal)
+                        j = j + (1 as usize)
+                    }
+                    k = k + (1 as usize)
+                }
+                i = i + (1 as usize)
+            }
+        }
+    }
+}
+
+@TargetFeature("avx2", "fma")
+func gemmContiguousF64Avx2(
+    a: ref view.ArrayView<float>,
+    b: ref view.ArrayView<float>,
+    out: mut ref view.ArrayViewMut<float>,
+    aBase: ptr[f64],
+    bBase: ptr[f64],
+    outBase: ptr[f64],
+    mUs: usize,
+    kUs: usize,
+    nUs: usize
+): void {
+    gemmContiguousF64Simd(a, b, out, aBase, bBase, outBase, mUs, kUs, nUs)
+}
 
 /// Computes elementwise matrix addition: `out = a + b`.
 ///
@@ -42,6 +189,55 @@ public func addInto(
     let cCount = a.cols()
     if b.rows() != rCount || b.cols() != cCount || out.rows() != rCount || out.cols() != cCount {
         return false
+    }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let bBase = b.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && bBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            b.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                if mem.sizeOf<float>() == (8 as usize) {
+                    let ap = aBase as ptr[f64]
+                    let bp = bBase as ptr[f64]
+                    let op = outBase as ptr[f64]
+                    while idx + (2 as usize) <= total {
+                        let av = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(a, mem.ptrOffset<f64>(ap, idx as isize), 2 as usize))
+                        let bv = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(b, mem.ptrOffset<f64>(bp, idx as isize), 2 as usize))
+                        simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, mem.ptrOffset<f64>(op, idx as isize), 2 as usize), av.add(bv))
+                        idx = idx + (2 as usize)
+                    }
+                } else if mem.sizeOf<float>() == (4 as usize) {
+                    let ap = aBase as ptr[f32]
+                    let bp = bBase as ptr[f32]
+                    let op = outBase as ptr[f32]
+                    while idx + (4 as usize) <= total {
+                        let av = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(a, mem.ptrOffset<f32>(ap, idx as isize), 4 as usize))
+                        let bv = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(b, mem.ptrOffset<f32>(bp, idx as isize), 4 as usize))
+                        simd.simdF32x4StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f32>(out, mem.ptrOffset<f32>(op, idx as isize), 4 as usize), av.add(bv))
+                        idx = idx + (4 as usize)
+                    }
+                }
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av + bv)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
     }
 
     let mut r: uint = 0
@@ -75,6 +271,55 @@ public func subInto(
     if b.rows() != rCount || b.cols() != cCount || out.rows() != rCount || out.cols() != cCount {
         return false
     }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let bBase = b.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && bBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            b.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                if mem.sizeOf<float>() == (8 as usize) {
+                    let ap = aBase as ptr[f64]
+                    let bp = bBase as ptr[f64]
+                    let op = outBase as ptr[f64]
+                    while idx + (2 as usize) <= total {
+                        let av = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(a, mem.ptrOffset<f64>(ap, idx as isize), 2 as usize))
+                        let bv = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(b, mem.ptrOffset<f64>(bp, idx as isize), 2 as usize))
+                        simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, mem.ptrOffset<f64>(op, idx as isize), 2 as usize), av.sub(bv))
+                        idx = idx + (2 as usize)
+                    }
+                } else if mem.sizeOf<float>() == (4 as usize) {
+                    let ap = aBase as ptr[f32]
+                    let bp = bBase as ptr[f32]
+                    let op = outBase as ptr[f32]
+                    while idx + (4 as usize) <= total {
+                        let av = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(a, mem.ptrOffset<f32>(ap, idx as isize), 4 as usize))
+                        let bv = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(b, mem.ptrOffset<f32>(bp, idx as isize), 4 as usize))
+                        simd.simdF32x4StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f32>(out, mem.ptrOffset<f32>(op, idx as isize), 4 as usize), av.sub(bv))
+                        idx = idx + (4 as usize)
+                    }
+                }
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av - bv)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
+    }
 
     let mut r: uint = 0
     while r < rCount {
@@ -106,6 +351,50 @@ public func scaleInto(
     let cCount = a.cols()
     if out.rows() != rCount || out.cols() != cCount {
         return false
+    }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                if mem.sizeOf<float>() == (8 as usize) {
+                    let ap = aBase as ptr[f64]
+                    let op = outBase as ptr[f64]
+                    let alphaVec = simd.F64x2.splat(alpha as f64)
+                    while idx + (2 as usize) <= total {
+                        let av = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(a, mem.ptrOffset<f64>(ap, idx as isize), 2 as usize))
+                        simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, mem.ptrOffset<f64>(op, idx as isize), 2 as usize), av.mul(alphaVec))
+                        idx = idx + (2 as usize)
+                    }
+                } else if mem.sizeOf<float>() == (4 as usize) {
+                    let ap = aBase as ptr[f32]
+                    let op = outBase as ptr[f32]
+                    let alphaVec = simd.F32x4.splat(alpha as f32)
+                    while idx + (4 as usize) <= total {
+                        let av = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(a, mem.ptrOffset<f32>(ap, idx as isize), 4 as usize))
+                        simd.simdF32x4StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f32>(out, mem.ptrOffset<f32>(op, idx as isize), 4 as usize), av.mul(alphaVec))
+                        idx = idx + (4 as usize)
+                    }
+                }
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av * alpha)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
     }
 
     let mut r: uint = 0
@@ -140,6 +429,66 @@ public func mulAddInto(
         || c.rows() != rCount || c.cols() != cCount
         || out.rows() != rCount || out.cols() != cCount {
         return false
+    }
+    if rCount == (0 as uint) || cCount == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && c.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let aBase = a.ptrAt(0, 0)
+        let bBase = b.ptrAt(0, 0)
+        let cBase = c.ptrAt(0, 0)
+        let outBase = out.ptrAt(0, 0)
+        let lastR = rCount - (1 as uint)
+        let lastC = cCount - (1 as uint)
+        if aBase != nullp && bBase != nullp && cBase != nullp && outBase != nullp &&
+            a.ptrAt(lastR, lastC) != nullp &&
+            b.ptrAt(lastR, lastC) != nullp &&
+            c.ptrAt(lastR, lastC) != nullp &&
+            out.ptrAt(lastR, lastC) != nullp {
+            let total = (rCount as usize) * (cCount as usize)
+            let mut idx: usize = 0 as usize
+            unsafe {
+                if mem.sizeOf<float>() == (8 as usize) {
+                    let ap = aBase as ptr[f64]
+                    let bp = bBase as ptr[f64]
+                    let cp = cBase as ptr[f64]
+                    let op = outBase as ptr[f64]
+                    if cpu.hasFeature(cpu.Feature.Avx2) && cpu.hasFeature(cpu.Feature.Fma) {
+                        mulAddContiguousF64Avx2(a, b, c, out, ap, bp, cp, op, total)
+                        return true
+                    }
+                    while idx + (2 as usize) <= total {
+                        let av = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(a, mem.ptrOffset<f64>(ap, idx as isize), 2 as usize))
+                        let bv = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(b, mem.ptrOffset<f64>(bp, idx as isize), 2 as usize))
+                        let cv = simd.simdF64x2LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f64>(c, mem.ptrOffset<f64>(cp, idx as isize), 2 as usize))
+                        simd.simdF64x2StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f64>(out, mem.ptrOffset<f64>(op, idx as isize), 2 as usize), av.mulAdd(bv, cv))
+                        idx = idx + (2 as usize)
+                    }
+                } else if mem.sizeOf<float>() == (4 as usize) {
+                    let ap = aBase as ptr[f32]
+                    let bp = bBase as ptr[f32]
+                    let cp = cBase as ptr[f32]
+                    let op = outBase as ptr[f32]
+                    while idx + (4 as usize) <= total {
+                        let av = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(a, mem.ptrOffset<f32>(ap, idx as isize), 4 as usize))
+                        let bv = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(b, mem.ptrOffset<f32>(bp, idx as isize), 4 as usize))
+                        let cv = simd.simdF32x4LoadUnaligned(intrinsics.sliceFromRaw<view.ArrayView<float>, f32>(c, mem.ptrOffset<f32>(cp, idx as isize), 4 as usize))
+                        simd.simdF32x4StoreUnaligned(intrinsics.mutSliceFromRaw<view.ArrayViewMut<float>, f32>(out, mem.ptrOffset<f32>(op, idx as isize), 4 as usize), av.mulAdd(bv, cv))
+                        idx = idx + (4 as usize)
+                    }
+                }
+                while idx < total {
+                    let av = mem.ptrRead<float>(mem.ptrOffset<float>(aBase, idx as isize))
+                    let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, idx as isize))
+                    let cv = mem.ptrRead<float>(mem.ptrOffset<float>(cBase, idx as isize))
+                    mem.ptrWrite<float>(mem.ptrOffset<float>(outBase, idx as isize), av * bv + cv)
+                    idx = idx + (1 as usize)
+                }
+            }
+            return true
+        }
     }
 
     let mut r: uint = 0
@@ -187,6 +536,132 @@ public func gemmInto(
 
     if b.rows() != kCount || out.rows() != m || out.cols() != n {
         return false
+    }
+    if m == (0 as uint) || n == (0 as uint) {
+        return true
+    }
+
+    if a.isContiguous() && b.isContiguous() && out.isContiguous() {
+        let nullp: ptr[float] = nil
+        let outBase = out.ptrAt(0, 0)
+        if outBase != nullp && out.ptrAt(m - (1 as uint), n - (1 as uint)) != nullp {
+            let mUs = m as usize
+            let kUs = kCount as usize
+            let nUs = n as usize
+            if kCount == (0 as uint) {
+                let totalOut = mUs * nUs
+                unsafe {
+                    mem.writeBytes<float>(outBase, 0 as u8, totalOut)
+                }
+                return true
+            }
+            let aBase = a.ptrAt(0, 0)
+            let bBase = b.ptrAt(0, 0)
+            if aBase != nullp && bBase != nullp &&
+                a.ptrAt(m - (1 as uint), kCount - (1 as uint)) != nullp &&
+                b.ptrAt(kCount - (1 as uint), n - (1 as uint)) != nullp {
+                if mem.sizeOf<float>() == (8 as usize) {
+                    let ap = aBase as ptr[f64]
+                    let bp = bBase as ptr[f64]
+                    let op = outBase as ptr[f64]
+                    if cpu.hasFeature(cpu.Feature.Avx2) && cpu.hasFeature(cpu.Feature.Fma) {
+                        gemmContiguousF64Avx2(a, b, out, ap, bp, op, mUs, kUs, nUs)
+                    } else {
+                        gemmContiguousF64Simd(a, b, out, ap, bp, op, mUs, kUs, nUs)
+                    }
+                    return true
+                }
+                unsafe {
+                    // 2x4 register-blocked micro-kernel over target `float` (fits x86-64 16 XMMs).
+                    let mut i: usize = 0 as usize
+                    while i + (2 as usize) <= mUs {
+                        let aRow0 = mem.ptrOffset<float>(aBase, (i * kUs) as isize)
+                        let aRow1 = mem.ptrOffset<float>(aRow0, kUs as isize)
+                        let outRow0 = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
+                        let outRow1 = mem.ptrOffset<float>(outRow0, nUs as isize)
+
+                        let mut j: usize = 0 as usize
+                        while j + (4 as usize) <= nUs {
+                            let mut c00: float = 0.0; let mut c01: float = 0.0; let mut c02: float = 0.0; let mut c03: float = 0.0
+                            let mut c10: float = 0.0; let mut c11: float = 0.0; let mut c12: float = 0.0; let mut c13: float = 0.0
+
+                            let mut k: usize = 0 as usize
+                            while k < kUs {
+                                let a0 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow0, k as isize))
+                                let a1 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow1, k as isize))
+                                let bPtr = mem.ptrOffset<float>(bBase, (k * nUs + j) as isize)
+                                let b0 = mem.ptrRead<float>(bPtr)
+                                let b1 = mem.ptrRead<float>(mem.ptrOffset<float>(bPtr, 1 as isize))
+                                let b2 = mem.ptrRead<float>(mem.ptrOffset<float>(bPtr, 2 as isize))
+                                let b3 = mem.ptrRead<float>(mem.ptrOffset<float>(bPtr, 3 as isize))
+
+                                c00 = c00 + a0 * b0; c01 = c01 + a0 * b1; c02 = c02 + a0 * b2; c03 = c03 + a0 * b3
+                                c10 = c10 + a1 * b0; c11 = c11 + a1 * b1; c12 = c12 + a1 * b2; c13 = c13 + a1 * b3
+                                k = k + (1 as usize)
+                            }
+
+                            let o0 = mem.ptrOffset<float>(outRow0, j as isize)
+                            mem.ptrWrite<float>(o0, c00)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o0, 1 as isize), c01)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o0, 2 as isize), c02)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o0, 3 as isize), c03)
+
+                            let o1 = mem.ptrOffset<float>(outRow1, j as isize)
+                            mem.ptrWrite<float>(o1, c10)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o1, 1 as isize), c11)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o1, 2 as isize), c12)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(o1, 3 as isize), c13)
+
+                            j = j + (4 as usize)
+                        }
+
+                        while j < nUs {
+                            let mut s0: float = 0.0
+                            let mut s1: float = 0.0
+                            let mut k: usize = 0 as usize
+                            while k < kUs {
+                                let a0 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow0, k as isize))
+                                let a1 = mem.ptrRead<float>(mem.ptrOffset<float>(aRow1, k as isize))
+                                let bv = mem.ptrRead<float>(mem.ptrOffset<float>(bBase, (k * nUs + j) as isize))
+                                s0 = s0 + a0 * bv
+                                s1 = s1 + a1 * bv
+                                k = k + (1 as usize)
+                            }
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(outRow0, j as isize), s0)
+                            mem.ptrWrite<float>(mem.ptrOffset<float>(outRow1, j as isize), s1)
+                            j = j + (1 as usize)
+                        }
+                        i = i + (2 as usize)
+                    }
+
+                    // Scalarized unit-stride tail for remaining `m % 2` row.
+                    if i < mUs {
+                        let outTail = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
+                        mem.writeBytes<float>(outTail, 0 as u8, (mUs - i) * nUs)
+                        while i < mUs {
+                            let aRow = mem.ptrOffset<float>(aBase, (i * kUs) as isize)
+                            let outRow = mem.ptrOffset<float>(outBase, (i * nUs) as isize)
+                            let mut k: usize = 0 as usize
+                            while k < kUs {
+                                let aik = mem.ptrRead<float>(mem.ptrOffset<float>(aRow, k as isize))
+                                let bRow = mem.ptrOffset<float>(bBase, (k * nUs) as isize)
+                                let mut j: usize = 0 as usize
+                                while j < nUs {
+                                    let outPtr = mem.ptrOffset<float>(outRow, j as isize)
+                                    let bVal = mem.ptrRead<float>(mem.ptrOffset<float>(bRow, j as isize))
+                                    let cur = mem.ptrRead<float>(outPtr)
+                                    mem.ptrWrite<float>(outPtr, cur + aik * bVal)
+                                    j = j + (1 as usize)
+                                }
+                                k = k + (1 as usize)
+                            }
+                            i = i + (1 as usize)
+                        }
+                    }
+                }
+                return true
+            }
+        }
     }
 
     let mut i: uint = 0

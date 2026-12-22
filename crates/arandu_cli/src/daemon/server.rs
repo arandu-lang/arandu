@@ -26,10 +26,10 @@ const MAX_SESSIONS: usize = 4;
 /// Connections served at once; more are refused and those clients build in
 /// batch, so a burst cannot grow the daemon without bound.
 const MAX_CONNECTIONS: usize = 32;
-const HEARTBEAT: Duration = Duration::from_secs(1);
+pub(super) const HEARTBEAT: Duration = Duration::from_secs(1);
 
 /// `ARANDU_DAEMON_IDLE_SECS`, 15 minutes by default.
-fn idle_timeout() -> Duration {
+pub(super) fn idle_timeout() -> Duration {
     Duration::from_secs(
         std::env::var("ARANDU_DAEMON_IDLE_SECS")
             .ok()
@@ -40,7 +40,7 @@ fn idle_timeout() -> Duration {
 
 /// `ARANDU_DAEMON_MAX_RSS_MB`, 4 GiB by default: past it the daemon finishes
 /// its builds and exits, and the next build starts a fresh one.
-fn rss_ceiling() -> u64 {
+pub(super) fn rss_ceiling() -> u64 {
     std::env::var("ARANDU_DAEMON_MAX_RSS_MB")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -48,7 +48,7 @@ fn rss_ceiling() -> u64 {
         << 20
 }
 
-fn resident_bytes() -> Option<u64> {
+pub(super) fn resident_bytes() -> Option<u64> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::ProcessStatus::{
@@ -311,6 +311,7 @@ fn serve_connection(
                 }
             }
         }
+        Request::Test { .. } => write_frame(&mut stream, &Response::Unsupported),
     }
 }
 

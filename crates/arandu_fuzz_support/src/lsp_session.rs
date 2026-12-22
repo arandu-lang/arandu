@@ -92,9 +92,7 @@ fn run_with_sequence_reduction(data: &[u8], mut verify: impl FnMut(&[u8]) -> Res
         .collect::<String>();
     panic!(
         "LSP session fuzz failure: {original_failure}; {sequence_label}={sequence_hex}; shrink_reproduced={}; shrink_confirmed={shrink_confirmed}; shrink_attempts={}; shrink_reductions={}",
-        reduced.reproduced,
-        reduced.attempts,
-        reduced.reductions
+        reduced.reproduced, reduced.attempts, reduced.reductions
     );
 }
 
@@ -815,10 +813,13 @@ fn assert_final_completion(
                 .iter()
                 .any(|item| item.get("label").and_then(Value::as_str) == Some("answer")),
             "completion at `math.` must include the exported `answer` member: {value}; source={source:?}; prior diagnostics={:?}",
-            prior_messages.iter().filter(|message| {
-                message.get("method").and_then(Value::as_str)
-                    == Some("textDocument/publishDiagnostics")
-            }).collect::<Vec<_>>()
+            prior_messages
+                .iter()
+                .filter(|message| {
+                    message.get("method").and_then(Value::as_str)
+                        == Some("textDocument/publishDiagnostics")
+                })
+                .collect::<Vec<_>>()
         );
     }
 }

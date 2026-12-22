@@ -12,6 +12,8 @@ mod endpoint;
 mod protocol;
 #[cfg(any(unix, windows))]
 mod server;
+#[cfg(unix)]
+mod test_server;
 
 use crate::args::CliInvocation;
 use crate::cli_error::CliResult;
@@ -48,6 +50,32 @@ pub fn eligible(invocation: &CliInvocation) -> bool {
         && invocation.z_flags.is_empty()
         && !invocation.watch
         && !invocation.no_daemon
+        && match requested.as_deref() {
+            Some("0") => false,
+            Some("1" | "require") => true,
+            _ => default,
+        }
+}
+
+/// Whether this invocation may go through the warm test daemon: `arandu test`
+/// on Unix, without `-Z` switches, `--watch`, `--no-daemon`, `--doc`, or
+/// `--harness-child`, respecting `ARANDU_DAEMON` / `CI`.
+pub fn eligible_test(invocation: &CliInvocation) -> bool {
+    let requested = std::env::var("ARANDU_DAEMON").ok();
+    let default = std::env::var_os("CI").is_none_or(|value| value.is_empty());
+    cfg!(unix)
+        && invocation
+            .args
+            .get(1)
+            .is_some_and(|command| command == "test")
+        && invocation.z_flags.is_empty()
+        && !invocation.watch
+        && !invocation.no_daemon
+        && !invocation
+            .args
+            .iter()
+            .skip(2)
+            .any(|arg| matches!(arg.as_str(), "--doc" | "--harness-child"))
         && match requested.as_deref() {
             Some("0") => false,
             Some("1" | "require") => true,
@@ -163,6 +191,31 @@ pub fn try_build(raw_args: &[String], color: bool, verbose: bool) -> Option<CliR
     }
 }
 
+/// Runs `arandu test` through the warm project test daemon, starting one when
+/// none serves it. `None` falls back to batch execution.
+pub fn try_test(raw_args: &[String], color: bool, verbose: bool) -> Option<CliResult> {
+    #[cfg(unix)]
+    {
+        let result = client::test(raw_args, color);
+        if verbose {
+            eprintln!(
+                "{}",
+                if result.is_some() {
+                    "[daemon] tested by the warm test daemon"
+                } else {
+                    "[daemon] test daemon unavailable; running in this process"
+                }
+            );
+        }
+        result
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (raw_args, color, verbose);
+        None
+    }
+}
+
 /// `arandu __daemon <root> <socket>`: serves builds of `root` until idle.
 pub fn serve(args: &[String]) -> CliResult {
     #[cfg(any(unix, windows))]
@@ -174,6 +227,21 @@ pub fn serve(args: &[String]) -> CliResult {
         let _ = args;
         Err(crate::cli_error::CliFailure::usage(
             "the build daemon runs on Unix and Windows only",
+        ))
+    }
+}
+
+/// `arandu __test-daemon <root> <socket>`: serves `arandu test` of `root` until idle.
+pub fn serve_test(args: &[String]) -> CliResult {
+    #[cfg(unix)]
+    {
+        test_server::serve(args)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        Err(crate::cli_error::CliFailure::usage(
+            "the warm test daemon runs on Unix only",
         ))
     }
 }
@@ -206,7 +274,18 @@ mod client {
     /// A daemon that stays silent this long is treated as gone: it sends a
     /// heartbeat every second while it builds.
     const SILENCE: Duration = Duration::from_secs(5);
+    /// Cold test compilation runs synchronously in a single-threaded daemon to
+    /// remain fork-safe; if the daemon crashes, EOF wakes the client immediately.
+    #[cfg(unix)]
+    const TEST_SILENCE: Duration = Duration::from_secs(120);
     const SPAWN_WAIT: Duration = Duration::from_secs(5);
+
+    #[derive(Clone, Copy)]
+    enum ServiceKind {
+        Build,
+        #[cfg(unix)]
+        Test,
+    }
 
     fn project_root(cwd: &Path, args: &[String]) -> Option<PathBuf> {
         let start = args
@@ -216,6 +295,32 @@ mod client {
             .map_or_else(|| cwd.to_path_buf(), |path| cwd.join(path));
         let discovery = crate::manifest_io::find_manifest(&start).ok()??;
         std::fs::canonicalize(discovery.path.parent()?).ok()
+    }
+
+    #[cfg(unix)]
+    fn test_project_root(cwd: &Path, args: &[String]) -> Option<PathBuf> {
+        let inv = crate::args::parse_invocation(args.to_vec());
+        let parsed = crate::commands::test::parse_test_args(&inv, cwd).ok()?;
+        let discovery = crate::manifest_io::find_manifest(&parsed.start).ok()??;
+        std::fs::canonicalize(discovery.path.parent()?).ok()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn test(raw_args: &[String], color: bool) -> Option<CliResult> {
+        let identity = super::identity().ok()?;
+        let cwd = std::env::current_dir().ok()?;
+        let root = test_project_root(&cwd, raw_args)?;
+        let socket = endpoint::test_socket_path(&root).ok()?;
+        let request = Request::Test {
+            identity,
+            cwd,
+            args: raw_args.to_vec(),
+            style: RenderStyle {
+                color,
+                width: terminal_width(),
+            },
+        };
+        send_request(&root, &socket, &request, ServiceKind::Test, TEST_SILENCE)
     }
 
     pub(super) fn build(raw_args: &[String], color: bool) -> Option<CliResult> {
@@ -232,17 +337,27 @@ mod client {
                 width: terminal_width(),
             },
         };
+        send_request(&root, &socket, &request, ServiceKind::Build, SILENCE)
+    }
+
+    fn send_request(
+        root: &Path,
+        socket: &Path,
+        request: &Request,
+        kind: ServiceKind,
+        silence: Duration,
+    ) -> Option<CliResult> {
         // A daemon of another toolchain answers `Mismatch` and stops; the
         // second attempt starts one of this toolchain.
         for _ in 0..2 {
-            let stream = connect_or_spawn(&root, &socket)?;
-            match exchange(stream, &request)? {
+            let stream = connect_or_spawn(root, socket, kind)?;
+            match exchange(stream, request, silence)? {
                 Exchange::Done(result) => return Some(result),
                 Exchange::Replaced => {
                     // The old daemon removes its socket once it stops
                     // listening; connecting earlier would reach it again.
                     let deadline = Instant::now() + SPAWN_WAIT;
-                    while endpoint::listening(&socket) && Instant::now() < deadline {
+                    while endpoint::listening(socket) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                 }
@@ -258,11 +373,11 @@ mod client {
         Unsupported,
     }
 
-    fn exchange(mut stream: Connection, request: &Request) -> Option<Exchange> {
+    fn exchange(mut stream: Connection, request: &Request, silence: Duration) -> Option<Exchange> {
         if !endpoint::peer_is_owner(&stream) {
             return None;
         }
-        stream.set_read_timeout(Some(SILENCE)).ok()?;
+        stream.set_read_timeout(Some(silence)).ok()?;
         write_frame(&mut stream, request).ok()?;
         loop {
             match read_frame::<Response>(&mut stream).ok()? {
@@ -286,12 +401,16 @@ mod client {
     /// Connects to the daemon of `root`, starting it when none listens. A
     /// stale socket left by a dead daemon is replaced by the new one, which
     /// takes the project's daemon lock before it binds.
-    fn connect_or_spawn(root: &Path, socket: &Path) -> Option<Connection> {
+    fn connect_or_spawn(root: &Path, socket: &Path, kind: ServiceKind) -> Option<Connection> {
         if let Ok(stream) = endpoint::connect(socket) {
             return Some(stream);
         }
         let executable = std::env::current_exe().ok()?;
-        let mut child = endpoint::spawn_daemon(&executable, root, socket).ok()?;
+        let mut child = match kind {
+            ServiceKind::Build => endpoint::spawn_daemon(&executable, root, socket).ok()?,
+            #[cfg(unix)]
+            ServiceKind::Test => endpoint::spawn_test_daemon(&executable, root, socket).ok()?,
+        };
         let deadline = Instant::now() + SPAWN_WAIT;
         while Instant::now() < deadline {
             if let Ok(stream) = endpoint::connect(socket) {
@@ -359,8 +478,22 @@ mod client {
             && let Ok(mut stream) = endpoint::connect(&socket)
             && endpoint::peer_is_owner(&stream)
         {
-            let _ = write_frame(&mut stream, &Request::Shutdown { identity });
+            let _ = write_frame(
+                &mut stream,
+                &Request::Shutdown {
+                    identity: identity.clone(),
+                },
+            );
             // The daemon closes the connection once it has stopped listening.
+            let _ = stream.set_read_timeout(Some(SPAWN_WAIT));
+            let _ = read_frame::<Response>(&mut stream);
+        }
+        #[cfg(unix)]
+        if let Ok(socket) = endpoint::test_socket_path(&root)
+            && let Ok(mut stream) = endpoint::connect(&socket)
+            && endpoint::peer_is_owner(&stream)
+        {
+            let _ = write_frame(&mut stream, &Request::Shutdown { identity });
             let _ = stream.set_read_timeout(Some(SPAWN_WAIT));
             let _ = read_frame::<Response>(&mut stream);
         }

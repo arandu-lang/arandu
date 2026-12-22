@@ -31,7 +31,13 @@ import std.core.slice as slice
 
 // Allocation capacity ceiling uses `mem.maxAllocBytes()` at call sites.
 
+@Cold
 func allocationFailure(): void {
+    unsafe { intrinsics.abort() }
+}
+
+@Cold
+func smallVecBoundsAbort(): void {
     unsafe { intrinsics.abort() }
 }
 
@@ -48,14 +54,22 @@ extern "C" {
     func ar_rt_alloc_aligned(size: usize, align: usize): ptr[u8]
     /// Matching deallocator for `ar_rt_alloc_aligned`.
     func ar_rt_free_aligned(p: ptr[u8], size: usize, align: usize): void
+    /// Resizing allocator for buffers allocated by `ar_rt_alloc_aligned`.
+    func ar_rt_realloc_aligned(p: ptr[u8], oldSize: usize, newSize: usize, align: usize): ptr[u8]
 }
 
 func smallVecAllocAlign<T>(): usize {
-    let a = mem.alignOf<Option<T>>()
+    let a = mem.alignOf<T>()
     if a < (16 as usize) {
         return 16 as usize
     }
     return a
+}
+
+@Union
+struct InlineSlot<T> {
+    uninit: u8,
+    value: T,
 }
 
 /// Small vector optimized for holding up to 4 elements inline on the stack without heap allocation.
@@ -66,16 +80,14 @@ func smallVecAllocAlign<T>(): usize {
 @UnsafeSend
 @UnsafeSync
 public struct SmallVec4<T> {
-    /// Pointer to heap elements when the vector has spilled.
-    data: ptr[Option<T>]
-    /// Number of stored elements or valid bytes.
+    /// Pointer to heap elements when spilled, or `nil` while inline.
+    data: ptr[T]
+    /// Number of active elements.
     len: usize
     /// Current element capacity; initially four inline slots.
     capacity: usize
-    /// Whether the elements reside in heap storage.
-    is_heap: bool
-    /// Four inline element slots.
-    inline_buf: [4]Option<T>
+    /// Four uninitialized-capable inline slots (zero Option-tag overhead).
+    inline_buf: [4]InlineSlot<T>
 }
 
 func new<T>(): SmallVec4<T> {
@@ -83,8 +95,12 @@ func new<T>(): SmallVec4<T> {
         data: nil,
         len: 0 as usize,
         capacity: 4 as usize,
-        is_heap: false,
-        inline_buf: [Option.None, Option.None, Option.None, Option.None],
+        inline_buf: [
+            InlineSlot<T> { uninit: 0 as u8 },
+            InlineSlot<T> { uninit: 0 as u8 },
+            InlineSlot<T> { uninit: 0 as u8 },
+            InlineSlot<T> { uninit: 0 as u8 },
+        ],
     }
 }
 
@@ -113,7 +129,73 @@ public func SmallVec4.capacity<T>(self: ref SmallVec4<T>): usize {
 
 /// Returns `true` if storage has spilled into the heap.
 public func SmallVec4.isHeap<T>(self: ref SmallVec4<T>): bool {
-    return self.is_heap
+    return self.data != (nil as ptr[T])
+}
+
+/// Returns a shared slice view of all elements without copying.
+public func SmallVec4.asSlice<T>(self: ref SmallVec4<T>): []T {
+    let mut base = self.data
+    if base == (nil as ptr[T]) {
+        base = unsafe { intrinsics.addressOfShared<InlineSlot<T>>(ref self.inline_buf[0]) as ptr[T] }
+    }
+    return unsafe { intrinsics.sliceFromRaw<SmallVec4<T>, T>(self, base, self.len) }
+}
+
+/// Returns a mutable slice view of all elements without copying.
+public func SmallVec4.asMutSlice<T>(self: mut ref SmallVec4<T>): mut []T {
+    let mut base = self.data
+    if base == (nil as ptr[T]) {
+        base = unsafe { intrinsics.addressOf<InlineSlot<T>>(mut ref self.inline_buf[0]) as ptr[T] }
+    }
+    return unsafe { intrinsics.mutSliceFromRaw<SmallVec4<T>, T>(self, base, self.len) }
+}
+
+@Cold
+func SmallVec4.spillToHeap<T>(self: mut ref SmallVec4<T>, val: T): void {
+    let new_cap: usize = 8 as usize
+    let elem_size = mem.sizeOf<T>()
+    if !allocationFits(new_cap, elem_size) {
+        allocationFailure()
+    }
+    unsafe {
+        let raw = ar_rt_alloc_aligned(new_cap * elem_size, smallVecAllocAlign<T>())
+        let nullp: ptr[u8] = nil
+        if raw == nullp {
+            allocationFailure()
+        }
+        let heap_ptr = raw as ptr[T]
+        let inline_ptr = intrinsics.addressOfShared<InlineSlot<T>>(ref self.inline_buf[0]) as ptr[T]
+        mem.copyNonOverlapping<T>(heap_ptr, inline_ptr, 4 as usize)
+        let p4 = mem.ptrOffset<T>(heap_ptr, 4 as isize)
+        mem.ptrWrite<T>(p4, val)
+        self.data = heap_ptr
+    }
+    self.capacity = new_cap
+    self.len = 5 as usize
+}
+
+@Cold
+func SmallVec4.growHeap<T>(self: mut ref SmallVec4<T>): void {
+    if self.capacity > (1073741823 as usize) {
+        allocationFailure()
+    }
+    let new_cap = self.capacity * (2 as usize)
+    let elem_size = mem.sizeOf<T>()
+    if !allocationFits(new_cap, elem_size) {
+        allocationFailure()
+    }
+    unsafe {
+        let align = smallVecAllocAlign<T>()
+        let old_bytes = self.capacity * elem_size
+        let new_bytes = new_cap * elem_size
+        let raw = ar_rt_realloc_aligned(self.data as ptr[u8], old_bytes, new_bytes, align)
+        let nullp: ptr[u8] = nil
+        if raw == nullp {
+            allocationFailure()
+        }
+        self.data = raw as ptr[T]
+    }
+    self.capacity = new_cap
 }
 
 /// Appends an element to the small vector.
@@ -124,128 +206,38 @@ public func SmallVec4.isHeap<T>(self: ref SmallVec4<T>): bool {
 /// capacity. Capacity overflow or allocation failure aborts before any pointer
 /// write; this infallible API does not return an allocation error.
 public func SmallVec4.push<T>(self: mut ref SmallVec4<T>, val: T): void {
-    if !self.is_heap {
-        if self.len == (0 as usize) {
-            self.inline_buf[0] = Option.Some(val)
-            self.len = 1 as usize
-            return
-        }
-        if self.len == (1 as usize) {
-            self.inline_buf[1] = Option.Some(val)
-            self.len = 2 as usize
-            return
-        }
-        if self.len == (2 as usize) {
-            self.inline_buf[2] = Option.Some(val)
-            self.len = 3 as usize
-            return
-        }
-        if self.len == (3 as usize) {
-            self.inline_buf[3] = Option.Some(val)
-            self.len = 4 as usize
-            return
-        }
-        let new_cap: usize = 8 as usize
-        let elem_size = mem.sizeOf<Option<T>>()
-        if !allocationFits(new_cap, elem_size) {
-            allocationFailure()
-        }
-        unsafe {
-            let raw = ar_rt_alloc_aligned(new_cap * elem_size, smallVecAllocAlign<T>())
-            let nullp: ptr[u8] = nil
-            if raw == nullp {
-                allocationFailure()
+    let curLen = self.len
+    if self.data == (nil as ptr[T]) {
+        if curLen < (4 as usize) {
+            unsafe {
+                let base = intrinsics.addressOf<InlineSlot<T>>(mut ref self.inline_buf[0]) as ptr[T]
+                let p = mem.ptrOffset<T>(base, curLen as isize)
+                mem.ptrWrite<T>(p, val)
             }
-            let heap_ptr = raw as ptr[Option<T>]
-
-            let p0 = mem.ptrOffset<Option<T>>(heap_ptr, 0 as isize)
-            let source0 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[0])
-            let inline0 = mem.ptrRead<Option<T>>(source0)
-            mem.ptrWrite<Option<T>>(source0, Option.None)
-            mem.ptrWrite<Option<T>>(p0, inline0)
-            let p1 = mem.ptrOffset<Option<T>>(heap_ptr, 1 as isize)
-            let source1 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[1])
-            let inline1 = mem.ptrRead<Option<T>>(source1)
-            mem.ptrWrite<Option<T>>(source1, Option.None)
-            mem.ptrWrite<Option<T>>(p1, inline1)
-            let p2 = mem.ptrOffset<Option<T>>(heap_ptr, 2 as isize)
-            let source2 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[2])
-            let inline2 = mem.ptrRead<Option<T>>(source2)
-            mem.ptrWrite<Option<T>>(source2, Option.None)
-            mem.ptrWrite<Option<T>>(p2, inline2)
-            let p3 = mem.ptrOffset<Option<T>>(heap_ptr, 3 as isize)
-            let source3 = intrinsics.addressOf<Option<T>>(mut ref self.inline_buf[3])
-            let inline3 = mem.ptrRead<Option<T>>(source3)
-            mem.ptrWrite<Option<T>>(source3, Option.None)
-            mem.ptrWrite<Option<T>>(p3, inline3)
-            let p4 = mem.ptrOffset<Option<T>>(heap_ptr, 4 as isize)
-            mem.ptrWrite<Option<T>>(p4, Option.Some(val))
-
-            self.data = heap_ptr
+            self.len = curLen + (1 as usize)
+            return
         }
-        self.capacity = new_cap
-        self.len = 5 as usize
-        self.is_heap = true
+        self.spillToHeap(val)
         return
     }
 
-    if self.len >= self.capacity {
-        if self.capacity > (1073741823 as usize) {
-            allocationFailure()
-        }
-        let new_cap = self.capacity * (2 as usize)
-        let elem_size = mem.sizeOf<Option<T>>()
-        if !allocationFits(new_cap, elem_size) {
-            allocationFailure()
-        }
-        unsafe {
-            let align = smallVecAllocAlign<T>()
-            let raw = ar_rt_alloc_aligned(new_cap * elem_size, align)
-            let nullp: ptr[u8] = nil
-            if raw == nullp {
-                allocationFailure()
-            }
-            let new_ptr = raw as ptr[Option<T>]
-            let mut idx: usize = 0 as usize
-            while idx < self.len {
-                let src = mem.ptrOffset<Option<T>>(self.data, idx as isize)
-                let dst = mem.ptrOffset<Option<T>>(new_ptr, idx as isize)
-                mem.ptrWrite<Option<T>>(dst, mem.ptrRead<Option<T>>(src))
-                idx = idx + (1 as usize)
-            }
-            ar_rt_free_aligned(self.data as ptr[u8], self.capacity * elem_size, align)
-            self.data = new_ptr
-        }
-        self.capacity = new_cap
+    if curLen >= self.capacity {
+        self.growHeap()
     }
 
     unsafe {
-        let p = mem.ptrOffset<Option<T>>(self.data, self.len as isize)
-        mem.ptrWrite<Option<T>>(p, Option.Some(val))
+        let p = mem.ptrOffset<T>(self.data, curLen as isize)
+        mem.ptrWrite<T>(p, val)
     }
-    self.len = self.len + (1 as usize)
+    self.len = curLen + (1 as usize)
 }
 
 func get<Element: marker.Copy>(self: ref SmallVec4<Element>, index: usize): Option<Element> {
-    if index >= self.len {
+    let items = self.asSlice()
+    if index >= items.len {
         return Option.None
     }
-    if !self.is_heap {
-        if index == (0 as usize) {
-            return self.inline_buf[0]
-        }
-        if index == (1 as usize) {
-            return self.inline_buf[1]
-        }
-        if index == (2 as usize) {
-            return self.inline_buf[2]
-        }
-        return self.inline_buf[3]
-    }
-    unsafe {
-        let p = mem.ptrOffset<Option<Element>>(self.data, index as isize)
-        return mem.ptrRead<Option<Element>>(p)
-    }
+    return Option.Some(items[index])
 }
 
 /// Returns a copy of the `Copy` element at `index`, or `None` when out of bounds.
@@ -261,32 +253,11 @@ public func SmallVec4.getCopy<Element: marker.Copy>(self: ref SmallVec4<Element>
 }
 
 func getRef<T>(self: ref SmallVec4<T>, index: usize): Option<ref T> {
-    if index >= self.len {
+    let items = self.asSlice()
+    if index >= items.len {
         return Option.None
     }
-    if self.is_heap {
-        unsafe {
-            let slots = intrinsics.sliceFromRaw<SmallVec4<T>, Option<T>>(
-                self,
-                self.data,
-                self.len,
-            )
-            match slice.get<Option<T>>(slots, index) {
-                Some(slot) => { return slot.asRef() }
-                None => { return Option.None }
-            }
-        }
-    }
-    if index == (0 as usize) {
-        return self.inline_buf[0].asRef()
-    }
-    if index == (1 as usize) {
-        return self.inline_buf[1].asRef()
-    }
-    if index == (2 as usize) {
-        return self.inline_buf[2].asRef()
-    }
-    return self.inline_buf[3].asRef()
+    return Option.Some(ref items[index])
 }
 
 /// Returns a shared reference to an element without copying it.
@@ -300,77 +271,19 @@ public func SmallVec4.getRef<T>(self: ref SmallVec4<T>, index: usize): Option<re
 /// Shared indexing (`sv[idx]`), aborting if `idx` is out of bounds.
 public func SmallVec4.index<T>(self: ref SmallVec4<T>, idx: usize): ref T {
     if idx >= self.len {
-        unsafe { intrinsics.abort() }
+        smallVecBoundsAbort()
     }
-    if self.is_heap {
-        let slots = unsafe {
-            intrinsics.sliceFromRaw<SmallVec4<T>, Option<T>>(self, self.data, self.len)
-        }
-        match slots[idx].asRef() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    if idx == (0 as usize) {
-        match self.inline_buf[0].asRef() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    if idx == (1 as usize) {
-        match self.inline_buf[1].asRef() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    if idx == (2 as usize) {
-        match self.inline_buf[2].asRef() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    match self.inline_buf[3].asRef() {
-        Some(r) => { return r }
-        None => { unsafe { intrinsics.abort() } }
-    }
+    let items = self.asSlice()
+    return ref items[idx]
 }
 
 /// Mutable indexing (`sv[idx] = val`, `mut ref sv[idx]`), aborting if `idx` is out of bounds.
 public func SmallVec4.indexMut<T>(self: mut ref SmallVec4<T>, idx: usize): mut ref T {
     if idx >= self.len {
-        unsafe { intrinsics.abort() }
+        smallVecBoundsAbort()
     }
-    if self.is_heap {
-        let mut slots = unsafe {
-            intrinsics.mutSliceFromRaw<SmallVec4<T>, Option<T>>(self, self.data, self.len)
-        }
-        match slots[idx].asMut() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    if idx == (0 as usize) {
-        match self.inline_buf[0].asMut() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    if idx == (1 as usize) {
-        match self.inline_buf[1].asMut() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    if idx == (2 as usize) {
-        match self.inline_buf[2].asMut() {
-            Some(r) => { return r }
-            None => { unsafe { intrinsics.abort() } }
-        }
-    }
-    match self.inline_buf[3].asMut() {
-        Some(r) => { return r }
-        None => { unsafe { intrinsics.abort() } }
-    }
+    let mut items = self.asMutSlice()
+    return mut ref items[idx]
 }
 
 /// Decreases the length and returns the former last element, or `None` if empty.
@@ -382,53 +295,38 @@ public func SmallVec4.pop<T>(self: mut ref SmallVec4<T>): Option<T> {
         return Option.None
     }
     let last_idx = self.len - (1 as usize)
-    let mut val: Option<T> = Option.None
-    if self.is_heap {
-        unsafe {
-            let p = mem.ptrOffset<Option<T>>(self.data, last_idx as isize)
-            val = mem.ptrRead<Option<T>>(p)
-            mem.ptrWrite<Option<T>>(p, Option.None)
-        }
-    } else if last_idx == (0 as usize) {
-        val = self.inline_buf[0]
-        self.inline_buf[0] = Option.None
-    } else if last_idx == (1 as usize) {
-        val = self.inline_buf[1]
-        self.inline_buf[1] = Option.None
-    } else if last_idx == (2 as usize) {
-        val = self.inline_buf[2]
-        self.inline_buf[2] = Option.None
-    } else {
-        val = self.inline_buf[3]
-        self.inline_buf[3] = Option.None
-    }
     self.len = last_idx
-    return val
+    unsafe {
+        let mut base = self.data
+        if base == (nil as ptr[T]) {
+            base = intrinsics.addressOf<InlineSlot<T>>(mut ref self.inline_buf[0]) as ptr[T]
+        }
+        let p = mem.ptrOffset<T>(base, last_idx as isize)
+        return Option.Some(mem.ptrRead<T>(p))
+    }
 }
 
 /// Sets the length to zero while retaining the current storage and capacity.
 ///
 /// In particular, a spilled vector stays on the heap. No deallocation occurs.
 public func SmallVec4.clear<T>(self: mut ref SmallVec4<T>): void {
-    let mut i: usize = 0 as usize
-    while i < self.len {
-        if self.is_heap {
-            unsafe {
-                let p = mem.ptrOffset<Option<T>>(self.data, i as isize)
-                mem.dropInPlace<Option<T>>(p)
+    let count = self.len
+    if count == (0 as usize) {
+        return
+    }
+    if mem.needsDrop<T>() {
+        unsafe {
+            let mut base = self.data
+            if base == (nil as ptr[T]) {
+                base = intrinsics.addressOf<InlineSlot<T>>(mut ref self.inline_buf[0]) as ptr[T]
             }
-        } else {
-            if i == (0 as usize) {
-                self.inline_buf[0] = Option.None
-            } else if i == (1 as usize) {
-                self.inline_buf[1] = Option.None
-            } else if i == (2 as usize) {
-                self.inline_buf[2] = Option.None
-            } else if i == (3 as usize) {
-                self.inline_buf[3] = Option.None
+            let mut i: usize = 0 as usize
+            while i < count {
+                let p = mem.ptrOffset<T>(base, i as isize)
+                mem.dropInPlace<T>(p)
+                i = i + (1 as usize)
             }
         }
-        i = i + (1 as usize)
     }
     self.len = 0 as usize
 }
@@ -436,13 +334,12 @@ public func SmallVec4.clear<T>(self: mut ref SmallVec4<T>): void {
 /// Internal helper that releases heap storage when present and resets a spilled vector.
 func destroySmallVec<T>(v: mut ref SmallVec4<T>): void {
     v.clear()
-    if v.is_heap {
-        let elem_size = mem.sizeOf<Option<T>>()
+    if v.data != (nil as ptr[T]) {
+        let elem_size = mem.sizeOf<T>()
         unsafe {
             ar_rt_free_aligned(v.data as ptr[u8], v.capacity * elem_size, smallVecAllocAlign<T>())
         }
         v.data = nil
-        v.is_heap = false
         v.capacity = 4 as usize
         v.len = 0 as usize
     }

@@ -44,6 +44,7 @@ impl TypeInfo {
         view.private_fields.retain(kept);
         view.interior_mutable_types.retain(kept);
         view.non_copy_types.retain(kept);
+        view.empty_enums.retain(kept);
         view.non_send_types.retain(kept);
         view.non_sync_types.retain(kept);
         view.unsafe_send_types.retain(kept);
@@ -65,6 +66,7 @@ impl TypeInfo {
         view.unsafe_functions.retain(kept);
         view.exported_functions.retain(kept);
         view.cold_functions.retain(kept);
+        view.target_feature_functions.retain(|sym, _| kept(sym));
         view.variadic_functions.retain(kept);
         view.struct_repr_c.retain(kept);
         view.struct_unions.retain(kept);
@@ -140,6 +142,7 @@ impl TypeInfo {
                 .keys()
                 .chain(self.struct_fields.keys())
                 .chain(self.enum_variants.keys())
+                .chain(self.empty_enums.iter())
                 .chain(self.interfaces.keys())
                 .chain(self.generic_params.keys())
                 .copied()

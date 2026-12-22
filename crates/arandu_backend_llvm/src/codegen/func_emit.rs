@@ -7,6 +7,7 @@ use arandu_middle::amir::{
 };
 use arandu_middle::types::ArType;
 
+use super::alias_scopes::FuncAliasScopeMap;
 use super::export::lanes_ty;
 use super::{
     ExportReturn, FuncEmitter, ModuleEmitter, TypedValue, block_label, ice, local_name, quote_name,
@@ -20,6 +21,12 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         module: &'m ModuleEmitter<'a>,
         func: &'a AmirFunc,
     ) -> Result<Self, Diagnostic> {
+        let func_name = module.function_name(func.symbol);
+        let alias_scopes = module
+            .alias_metadata
+            .and_then(|meta| meta.for_func(func.symbol))
+            .map(|meta| FuncAliasScopeMap::from_metadata(module, &func_name, meta))
+            .unwrap_or_default();
         let mut this = Self {
             module,
             func,
@@ -40,6 +47,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             edge_args: HashMap::new(),
             export_return: None,
             emit_as_tail_call: false,
+            current_stmt_id: None,
+            alias_scopes,
         };
         for temp in &func.params {
             this.define(*temp, "function parameter")?;
@@ -73,7 +82,14 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             counts[temp.as_usize()] += 1;
         }
         for temp in assignments {
-            if counts[temp.as_usize()] > 1 {
+            let ty = module.interner.resolve(func.temps[temp.as_usize()].ty);
+            if module.is_void(&ty) {
+                if temp.as_usize() != 0 {
+                    this.define(temp, "assignment")?;
+                }
+            } else if counts[temp.as_usize()] > 1
+                && (temp.as_usize() != 0 || temp_zero_needs_slot(func))
+            {
                 this.temp_slots[temp.as_usize()] = Some(String::new());
             } else if temp.as_usize() != 0 {
                 this.define(temp, "assignment")?;
@@ -187,6 +203,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             });
         }
 
+        let func_meta = self
+            .module
+            .alias_metadata
+            .and_then(|meta| meta.for_func(self.func.symbol));
         let mut params = Vec::new();
         let mut aggregate_params = Vec::new();
         if let Some((aggregate, align)) = &sret {
@@ -211,18 +231,44 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 }
                 aggregate_params.push((*temp, info, aggregate));
             } else {
-                let attribute = if matches!(ty, ArType::Ref(_) | ArType::RefMut(_)) {
-                    "nonnull "
-                } else if exported {
-                    super::export::scalar_extension(&ty)
-                } else {
-                    ""
+                if self.module.is_void(&ty) {
+                    continue;
+                }
+                let param_llvm_ty = self.module.llvm_ty(&ty)?;
+                let attribute = match &ty {
+                    ArType::Ref(inner) | ArType::RefMut(inner) if param_llvm_ty == "ptr" => {
+                        if let Some(meta) = func_meta {
+                            let mut attr = String::new();
+                            if meta.memory_attrs.no_alias_params.contains(temp) {
+                                attr.push_str("noalias ");
+                            }
+                            if meta.memory_attrs.read_only_params.contains(temp) {
+                                attr.push_str("readonly ");
+                            }
+                            attr.push_str("nonnull ");
+                            let inner_ar = self.module.interner.resolve(*inner);
+                            if let Ok(layout) = self.module.layout.layout_of_type(
+                                &inner_ar,
+                                self.module.interner,
+                                self.module.info,
+                            ) && layout.size > 0
+                            {
+                                attr.push_str(&format!(
+                                    "align {} dereferenceable({}) ",
+                                    layout.align.max(1),
+                                    layout.size
+                                ));
+                            }
+                            attr
+                        } else {
+                            "nonnull ".to_owned()
+                        }
+                    }
+                    ArType::Ref(_) | ArType::RefMut(_) => "nonnull ".to_owned(),
+                    _ if exported => super::export::scalar_extension(&ty).to_owned(),
+                    _ => String::new(),
                 };
-                params.push(format!(
-                    "{} {attribute}{}",
-                    self.module.llvm_ty(&ty)?,
-                    temp_name(*temp)
-                ));
+                params.push(format!("{param_llvm_ty} {attribute}{}", temp_name(*temp)));
             }
         }
 
@@ -232,12 +278,44 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let cold_attr = if self.module.info.is_cold_function(self.func.symbol)
             || self.module.symbols.is_cold(self.func.symbol)
         {
-            "cold "
+            "cold noinline "
+        } else {
+            ""
+        };
+        let target_features = {
+            let from_sym = self.module.symbols.target_features(self.func.symbol);
+            if !from_sym.is_empty() {
+                from_sym
+            } else {
+                self.module.info.target_features(self.func.symbol)
+            }
+        };
+        let tf_noinline = if !target_features.is_empty() && cold_attr.is_empty() {
+            "noinline "
+        } else {
+            ""
+        };
+        let tf_attr_ref = self
+            .module
+            .require_target_features_attr(target_features)
+            .map_or_else(String::new, |id| format!("#{id} "));
+        let mem_attr = if let Some(meta) = func_meta {
+            if meta.memory_attrs.read_none {
+                "memory(none) "
+            } else if meta.memory_attrs.arg_mem_read_only {
+                "memory(argmem: read) "
+            } else if meta.memory_attrs.read_only {
+                "memory(read) "
+            } else if meta.memory_attrs.arg_mem_read_write {
+                "memory(argmem: readwrite) "
+            } else {
+                ""
+            }
         } else {
             ""
         };
         self.writer.line(format!(
-            "define {linkage}{return_text} @{}({}) {cold_attr}nounwind {{",
+            "define {linkage}{return_text} @{}({}) {cold_attr}{tf_noinline}{mem_attr}nounwind {tf_attr_ref}{{",
             quote_name(&function_name),
             params.join(", ")
         ));
@@ -319,10 +397,17 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             self.current_return = None;
             let mut body = IrWriter::default();
             std::mem::swap(&mut self.writer, &mut body);
-            let statements = self.func.block_stmts(block.id).cloned().collect::<Vec<_>>();
-            for (stmt_idx, statement) in statements.iter().enumerate() {
+            let stmt_ids = self.func.block_stmt_ids(block.id).collect::<Vec<_>>();
+            let statements = stmt_ids
+                .iter()
+                .map(|&id| self.func.stmt(id).clone())
+                .collect::<Vec<_>>();
+            for (stmt_idx, (&stmt_id, statement)) in stmt_ids.iter().zip(&statements).enumerate() {
+                self.emit_noalias_decl_if_window(stmt_id);
+                self.current_stmt_id = Some(stmt_id);
                 self.emit_as_tail_call = self.can_emit_tail_call(block, &statements, stmt_idx);
                 let res = self.emit_statement(statement);
+                self.current_stmt_id = None;
                 self.emit_as_tail_call = false;
                 res?;
             }
@@ -368,9 +453,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
     }
 
     fn function_has_stack_escapes(&self) -> bool {
-        if self.func.locals.iter().any(|local| local.is_memory)
-            || self.module.info.is_variadic_function(self.func.symbol)
-        {
+        if self.module.info.is_variadic_function(self.func.symbol) {
             return true;
         }
         if self.temp_slots.iter().enumerate().any(|(idx, slot)| {
@@ -451,4 +534,48 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             _ => false,
         }
     }
+}
+
+fn temp_zero_needs_slot(func: &AmirFunc) -> bool {
+    let mut needs_slot = false;
+    for block in &func.blocks {
+        let mut writes_t0 = false;
+        for stmt in func.block_stmts(block.id) {
+            match stmt {
+                AmirStmt::Assign { lhs, rhs } if lhs.as_usize() == 0 => {
+                    writes_t0 = true;
+                    if matches!(rhs, AmirRvalue::FieldAccess { .. }) {
+                        return true;
+                    }
+                }
+                AmirStmt::Call { lhs: Some(lhs), .. } if lhs.as_usize() == 0 => {
+                    writes_t0 = true;
+                }
+                _ => {}
+            }
+            arandu_middle::amir::visit::for_each_stmt_operand(stmt, |op| {
+                if matches!(
+                    op,
+                    AmirOperand::Copy(t) | AmirOperand::Move(t) if t.as_usize() == 0
+                ) {
+                    needs_slot = true;
+                }
+            });
+            if needs_slot {
+                return true;
+            }
+        }
+        arandu_middle::amir::visit::for_each_terminator_operand(&block.terminator, |op| {
+            if matches!(
+                op,
+                AmirOperand::Copy(t) | AmirOperand::Move(t) if t.as_usize() == 0
+            ) {
+                needs_slot = true;
+            }
+        });
+        if needs_slot || (matches!(block.terminator, AmirTerminator::Return) && !writes_t0) {
+            return true;
+        }
+    }
+    false
 }

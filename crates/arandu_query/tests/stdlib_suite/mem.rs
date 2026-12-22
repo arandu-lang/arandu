@@ -5,9 +5,9 @@ use arandu_query::db::DatabaseImpl;
 use arandu_query::file_ide_diagnostics;
 use arandu_query::passes::{exported_symbols, parse};
 
+use crate::common;
+
 const MEM_ARU: &str = include_str!("../../../../stdlib/core/mem.aru");
-const INTRINSICS_ARU: &str = include_str!("../../../../stdlib/core/intrinsics.aru");
-const OPTION_ARU: &str = include_str!("../../../../stdlib/core/option.aru");
 
 #[test]
 fn stdlib_mem_parses_and_exports_expected_symbols() {
@@ -21,6 +21,7 @@ fn stdlib_mem_parses_and_exports_expected_symbols() {
     let expected = [
         "sizeOf",
         "alignOf",
+        "needsDrop",
         "ptrOffset",
         "ptrRead",
         "ptrWrite",
@@ -41,14 +42,18 @@ fn stdlib_mem_parses_and_exports_expected_symbols() {
 #[test]
 fn stdlib_mem_usage_in_program() {
     let mut db = DatabaseImpl::default();
-    let _ = db.new_stdlib_file(
-        "stdlib/core/intrinsics.aru".to_string(),
-        INTRINSICS_ARU.to_string(),
-    );
-    let _ = db.new_stdlib_file("stdlib/core/option.aru".to_string(), OPTION_ARU.to_string());
-    let mem_file = db.new_stdlib_file("stdlib/core/mem.aru".to_string(), MEM_ARU.to_string());
+    let mut mem_file = None;
+    for (path, source) in common::STDLIB_MODULES {
+        let file = db.new_stdlib_file((*path).to_string(), (*source).to_string());
+        if *path == "stdlib/core/mem.aru" {
+            mem_file = Some(file);
+        }
+    }
+    let mem_file = mem_file.expect("mem module is in the canonical stdlib graph");
     let main_src = r#"
 import std.core.mem as mem
+import std.alloc.string as strings
+import std.alloc.vec as vec
 
 func testUsage(p1: mut ref int, p2: mut ref int): int {
     mem.swap<int>(p1, p2)
@@ -64,6 +69,12 @@ func main(): int {
     let al = mem.alignOf<int>()
     if sz == 0 || al == 0 {
         return 1
+    }
+    if mem.needsDrop<int>() || mem.needsDrop<u8>() {
+        return 2
+    }
+    if !mem.needsDrop<strings.String>() || !mem.needsDrop<vec.Vec<int>>() {
+        return 3
     }
     return 0
 }

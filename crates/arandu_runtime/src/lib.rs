@@ -19,6 +19,7 @@
 mod ffi;
 
 pub mod c_compat;
+pub mod cpu_runtime;
 pub mod fs_runtime;
 pub mod gen_runtime;
 pub mod gen_runtime_gold;

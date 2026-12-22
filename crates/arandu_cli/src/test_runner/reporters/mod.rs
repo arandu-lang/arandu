@@ -48,7 +48,7 @@ pub fn report(events: &[TestEventV1], options: &RunnerOptions) -> Result<(), Str
             if let Some(output) = &options.output {
                 atomic_write_file(output, encoded.as_bytes())?;
             } else {
-                println!("{encoded}");
+                crate::output::outln!("{encoded}");
             }
             Ok(())
         }

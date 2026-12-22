@@ -88,7 +88,7 @@ pub(super) fn block_is_cyclic_merge(
     false
 }
 
-pub(super) fn block_param_safe(
+pub(crate) fn block_param_safe(
     ty: TypeId,
     interner: &TypeInterner,
     in_cycle: bool,
@@ -98,7 +98,8 @@ pub(super) fn block_param_safe(
         return false;
     }
     match interner.resolve(ty) {
-        ArType::Primitive(p) => p != Primitive::Str,
+        ArType::Primitive(Primitive::Str) => !in_cycle,
+        ArType::Primitive(_) => true,
         ArType::Ptr(_)
         | ArType::Vector(_)
         | ArType::Void
@@ -124,9 +125,10 @@ pub(super) fn block_param_safe(
                     .iter()
                     .all(|&inner| block_param_safe(inner, interner, in_cycle, depth + 1))
         }
-        ArType::Ref(_)
-        | ArType::RefMut(_)
-        | ArType::Coroutine(_)
+        ArType::Ref(inner) | ArType::RefMut(inner) => {
+            !in_cycle && block_param_safe(inner, interner, in_cycle, depth + 1)
+        }
+        ArType::Coroutine(_)
         | ArType::Range(_)
         | ArType::Func(..)
         | ArType::ConstArray(..)

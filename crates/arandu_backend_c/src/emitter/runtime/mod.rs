@@ -135,7 +135,7 @@ impl<'a> CEmitter<'a> {
         if features.concat || features.path {
             let _ = writeln!(&mut self.output, "#include <stdarg.h>");
         }
-        if features.formats.iter().any(|&f| f) {
+        if features.math || features.formats.iter().any(|&f| f) {
             let _ = writeln!(&mut self.output, "#include <math.h>");
         }
         let _ = writeln!(
@@ -253,6 +253,74 @@ impl<'a> CEmitter<'a> {
         if features.env {
             self.emit_env_runtime(len_c_ty);
         }
+        if features.cpu_features {
+            let _ = writeln!(
+                &mut self.output,
+                "#if defined(_MSC_VER) && (defined(_M_X64) || defined(__x86_64__))\n\
+#include <intrin.h>\n\
+#endif\n\
+static uint8_t ar_rt_cpu_has_feature(uint32_t tag) {{\n\
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__) && !defined(_MSC_VER)\n\
+    static uint64_t ar_cpu_cache = 0;\n\
+    if (ar_cpu_cache == 0) {{\n\
+        uint64_t m = (1ULL << 63);\n\
+        __builtin_cpu_init();\n\
+        if (__builtin_cpu_supports(\"sse4.1\")) m |= (1ULL << 1);\n\
+        if (__builtin_cpu_supports(\"sse4.2\")) m |= (1ULL << 2);\n\
+        if (__builtin_cpu_supports(\"popcnt\")) m |= (1ULL << 3);\n\
+        if (__builtin_cpu_supports(\"avx\")) m |= (1ULL << 4);\n\
+        if (__builtin_cpu_supports(\"avx2\")) m |= (1ULL << 5);\n\
+        if (__builtin_cpu_supports(\"fma\")) m |= (1ULL << 6);\n\
+        if (__builtin_cpu_supports(\"bmi\")) m |= (1ULL << 7);\n\
+        if (__builtin_cpu_supports(\"bmi2\")) m |= (1ULL << 8);\n\
+        if (__builtin_cpu_supports(\"f16c\")) m |= (1ULL << 9);\n\
+        if (__builtin_cpu_supports(\"avx512f\")) m |= (1ULL << 10);\n\
+        ar_cpu_cache = m;\n\
+    }}\n\
+    if (tag == 0 || tag >= 63) return 0;\n\
+    return (uint8_t)((ar_cpu_cache >> tag) & 1ULL);\n\
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(__x86_64__))\n\
+    static uint64_t ar_cpu_cache = 0;\n\
+    if (ar_cpu_cache == 0) {{\n\
+        uint64_t m = (1ULL << 63);\n\
+        int info0[4] = {{0, 0, 0, 0}};\n\
+        __cpuid(info0, 0);\n\
+        if (info0[0] >= 1) {{\n\
+            int info1[4] = {{0, 0, 0, 0}};\n\
+            __cpuid(info1, 1);\n\
+            uint32_t ecx = (uint32_t)info1[2];\n\
+            if ((ecx & (1u << 19)) != 0) m |= (1ULL << 1);\n\
+            if ((ecx & (1u << 20)) != 0) m |= (1ULL << 2);\n\
+            if ((ecx & (1u << 23)) != 0) m |= (1ULL << 3);\n\
+            int osxsave = (ecx & (1u << 27)) != 0;\n\
+            uint64_t xcr0 = osxsave ? _xgetbv(0) : 0;\n\
+            int os_avx = osxsave && ((xcr0 & 0x6ULL) == 0x6ULL);\n\
+            int os_avx512 = osxsave && ((xcr0 & 0xE6ULL) == 0xE6ULL);\n\
+            int has_avx = os_avx && ((ecx & (1u << 28)) != 0);\n\
+            if (has_avx) m |= (1ULL << 4);\n\
+            if (has_avx && ((ecx & (1u << 12)) != 0)) m |= (1ULL << 6);\n\
+            if (has_avx && ((ecx & (1u << 29)) != 0)) m |= (1ULL << 9);\n\
+            if (info0[0] >= 7) {{\n\
+                int info7[4] = {{0, 0, 0, 0}};\n\
+                __cpuidex(info7, 7, 0);\n\
+                uint32_t ebx = (uint32_t)info7[1];\n\
+                if ((ebx & (1u << 3)) != 0) m |= (1ULL << 7);\n\
+                if (has_avx && ((ebx & (1u << 5)) != 0)) m |= (1ULL << 5);\n\
+                if ((ebx & (1u << 8)) != 0) m |= (1ULL << 8);\n\
+                if (os_avx512 && ((ebx & (1u << 16)) != 0)) m |= (1ULL << 10);\n\
+            }}\n\
+        }}\n\
+        ar_cpu_cache = m;\n\
+    }}\n\
+    if (tag == 0 || tag >= 63) return 0;\n\
+    return (uint8_t)((ar_cpu_cache >> tag) & 1ULL);\n\
+#else\n\
+    (void)tag;\n\
+    return 0;\n\
+#endif\n\
+}}"
+            );
+        }
         let _ = writeln!(&mut self.output);
         if !needs_str {
             return;
@@ -267,7 +335,7 @@ impl<'a> CEmitter<'a> {
         if features.concat || features.path {
             self.emit_str_concat_runtime();
         }
-        if features.formats.iter().any(|&f| f) {
+        if features.math || features.formats.iter().any(|&f| f) {
             self.emit_str_format_runtime();
         }
     }

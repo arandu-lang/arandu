@@ -487,6 +487,23 @@ pub(super) fn hash_symbol_table_until(
         hash_symbol_id(hasher, symbol);
     }
 
+    let mut target_features: Vec<_> = table
+        .target_feature_functions
+        .iter()
+        .map(|(symbol, features)| (*symbol, features))
+        .collect();
+    target_features.sort_by_key(|(symbol, _)| (symbol.file_id, symbol.local_id.0));
+    hasher.update(b"TargetFeatureFunctions/v1");
+    hasher.update(&u64_le(target_features.len() as u64));
+    for (symbol, features) in target_features {
+        hash_symbol_id(hasher, symbol);
+        hasher.update(&u64_le(features.len() as u64));
+        for feat in features {
+            hasher.update(&u64_le(feat.len() as u64));
+            hasher.update(feat.as_bytes());
+        }
+    }
+
     // Sealed-interface status and implementation edges affect exported
     // surfaces and downstream type checking, so they belong to both the full
     // resolution hash and the span-independent module-signature hash.

@@ -1484,3 +1484,21 @@ fn non_null_wrapper_grants_one_word_null_niche_recursively() {
     );
     assert_eq!((opt_box.size, opt_box.align), (8, 8));
 }
+
+#[test]
+fn empty_enum_layout_is_zst() {
+    let interner = TypeInterner::new();
+    let empty_enum_sym = SymbolId::new(0, 299);
+    let mut enum_map = FxHashMap::<SymbolId, Vec<EnumPayloadShape>>::default();
+    enum_map.insert(empty_enum_sym, Vec::new());
+    let provider = StructMockProvider {
+        fields: FxHashMap::default(),
+        generic_params: FxHashMap::default(),
+        enum_variants: enum_map,
+        repr_c: rustc_hash::FxHashSet::default(),
+    };
+    let enum_id = interner.intern(ArType::Named(empty_enum_sym, IndexRange::empty()));
+    let layout = LayoutEngine::new(8).layout_of(enum_id, &interner, &provider);
+    assert_eq!((layout.size, layout.align), (0, 1));
+    assert!(layout.tag_encoding.is_none());
+}

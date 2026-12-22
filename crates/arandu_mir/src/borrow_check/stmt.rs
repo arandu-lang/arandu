@@ -196,6 +196,19 @@ fn check_stmt(
         AmirStmt::Free(op) | AmirStmt::ArenaRewind(op) => {
             check_operand_move(op, point, live, facts, temp_origins, func, symbols, diags);
         }
+        AmirStmt::VectorStoreUnaligned { dest, value } => {
+            check_operand_move(dest, point, live, facts, temp_origins, func, symbols, diags);
+            check_operand_move(
+                value,
+                point,
+                live,
+                facts,
+                temp_origins,
+                func,
+                symbols,
+                diags,
+            );
+        }
         AmirStmt::Destroy(place) => {
             if super::places::place_borrowed_at(place, live, facts, point) {
                 diags.push((

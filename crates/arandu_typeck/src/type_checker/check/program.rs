@@ -34,22 +34,8 @@ pub fn check_bodies(checker: &mut TypeChecker<'_>, program: &Program) {
             TopLevelDecl::Const(const_decl) => {
                 super::program_items::check_const_value(checker, const_decl);
             }
-            TopLevelDecl::Extern(extern_decl)
-                if arandu_parser::AbiKind::from_abi_str(&extern_decl.abi)
-                    == arandu_parser::AbiKind::AranduIntrinsic
-                    && !checker.symbols.trusted_stdlib =>
-            {
-                let already_reported = checker.diagnostics.iter().any(|d| {
-                    d.code == crate::DiagCode::U001FeatureNotSupported && d.span == extern_decl.span
-                });
-                if !already_reported {
-                    checker.diagnostics.push(crate::Diagnostic::error(
-                        crate::DiagCode::U001FeatureNotSupported,
-                        "the 'arandu-intrinsic' ABI requires a trusted standard-library source"
-                            .to_string(),
-                        extern_decl.span,
-                    ));
-                }
+            TopLevelDecl::Extern(extern_decl) => {
+                super::program_items::validate_extern_abi(checker, extern_decl);
             }
             _ => {}
         }

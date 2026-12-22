@@ -289,6 +289,28 @@ fn shares_preflight_process_group() -> bool {
     parent == Some(std::os::unix::process::parent_id())
 }
 
+fn spawn_with_transient_retry(command: &mut Command) -> Result<std::process::Child, String> {
+    #[cfg(windows)]
+    {
+        for attempt in 0..8 {
+            match command.spawn() {
+                Ok(child) => return Ok(child),
+                Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) && attempt < 7 => {
+                    thread::sleep(Duration::from_millis(5 << attempt.min(3)));
+                }
+                Err(error) => return Err(format!("failed to start process: {error}")),
+            }
+        }
+        Err("failed to start process: retry limit exhausted".to_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        command
+            .spawn()
+            .map_err(|error| format!("failed to start process: {error}"))
+    }
+}
+
 pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<BoundedOutput, String> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
@@ -300,11 +322,9 @@ pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<Boun
             command.process_group(0);
         }
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("failed to start process: {error}"))?;
+    let mut child = spawn_with_transient_retry(command)?;
     #[cfg(windows)]
-    if let Err(error) = job.assign(child.id()) {
+    if let Err(error) = job.assign_child(&child) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);

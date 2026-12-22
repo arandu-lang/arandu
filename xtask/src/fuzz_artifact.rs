@@ -166,7 +166,7 @@ fn verify_in_subprocess(source: &str, seed: u64) -> Result<(), String> {
             .spawn()
             .map_err(|error| format!("cannot start isolated preflight: {error}"))?;
         #[cfg(windows)]
-        if let Err(error) = job.assign(child.id()) {
+        if let Err(error) = job.assign_child(&child) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);

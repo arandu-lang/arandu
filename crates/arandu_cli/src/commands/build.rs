@@ -372,23 +372,25 @@ impl BuildSession {
         )
         .map_err(CliFailure::usage)?
         .fingerprint_key();
+        let session_backend_base = if is_wasm {
+            if ctx.target_kind == project::TargetKind::Component {
+                "wasm-component"
+            } else {
+                "wasm-core"
+            }
+        } else if is_llvm {
+            llvm_product::session_backend(plan.stop)
+        } else {
+            "cranelift"
+        };
+        let session_backend = format!("{session_backend_base}:{}", ctx.entry_rel);
         let session_config = crate::incremental::SessionConfig {
             project_root: &ctx.root,
             ctfe_limits: flags.ctfe_limits,
             package: &ctx.name,
             version: &ctx.version,
             profile,
-            backend: if is_wasm {
-                if ctx.target_kind == project::TargetKind::Component {
-                    "wasm-component"
-                } else {
-                    "wasm-core"
-                }
-            } else if is_llvm {
-                llvm_product::session_backend(plan.stop)
-            } else {
-                "cranelift"
-            },
+            backend: &session_backend,
             pointer_width: if is_wasm || plan.embedded.is_some() {
                 4
             } else {

@@ -38,6 +38,7 @@ impl TestSessionKey {
             && self.flags.target == flags.target
             && self.flags.cpu == flags.cpu
             && self.flags.target_feature == flags.target_feature
+            && self.flags.target_selection == flags.target_selection
     }
 }
 

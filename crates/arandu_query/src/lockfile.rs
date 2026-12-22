@@ -465,12 +465,26 @@ fn validate_digest(value: &str) -> Result<(), LockfileError> {
 
 fn validate_portable_source(source: &str) -> Result<(), LockfileError> {
     let portable_path = source.strip_prefix("path+").is_some_and(|path| {
-        !path.is_empty()
-            && !path.contains('\\')
-            && !path.starts_with('/')
-            && !path
-                .split('/')
-                .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        if path.is_empty() || path.contains('\\') || path.starts_with('/') {
+            return false;
+        }
+        let mut saw_normal = false;
+        for segment in path.split('/') {
+            if segment.is_empty() || segment == "." {
+                return false;
+            }
+            if segment == ".." {
+                if saw_normal {
+                    return false;
+                }
+            } else {
+                if !saw_normal && segment.as_bytes().get(1) == Some(&b':') {
+                    return false;
+                }
+                saw_normal = true;
+            }
+        }
+        true
     });
     let git = source.starts_with("git+");
     if source != "root" && !portable_path && !git {

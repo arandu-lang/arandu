@@ -409,6 +409,37 @@ fn insert_planned_binding(
     Ok(())
 }
 
+fn relative_path_between(base: &Path, target: &Path) -> Option<String> {
+    use std::path::Component;
+
+    let base_components: Vec<Component<'_>> = base.components().collect();
+    let target_components: Vec<Component<'_>> = target.components().collect();
+    let common = base_components
+        .iter()
+        .zip(target_components.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for component in &base_components[common..] {
+        match component {
+            Component::Normal(_) => parts.push("..".to_string()),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    for component in &target_components[common..] {
+        match component {
+            Component::Normal(segment) => parts.push(segment.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn discover_package(
     workspace_root: &Path,
@@ -428,19 +459,41 @@ fn discover_package(
         .ok_or_else(|| format!("manifest {} has no parent", manifest_path.display()))?;
     let package_root = fs::canonicalize(package_root)
         .map_err(|error| format!("cannot canonicalize {}: {error}", package_root.display()))?;
-    let boundary = remote_boundary.unwrap_or(workspace_root);
-    if !package_root.starts_with(boundary) {
-        return Err(format!(
-            "path dependency {} escapes package boundary {}",
-            package_root.display(),
-            boundary.display()
-        ));
-    }
-    let relative = package_root
-        .strip_prefix(boundary)
-        .map_err(|error| error.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let relative = if let Some(remote) = remote_boundary {
+        if !package_root.starts_with(remote) {
+            return Err(format!(
+                "path dependency {} escapes package boundary {}",
+                package_root.display(),
+                remote.display()
+            ));
+        }
+        package_root
+            .strip_prefix(remote)
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else if allowed_members.is_some() {
+        if !package_root.starts_with(workspace_root) {
+            return Err(format!(
+                "path dependency {} escapes package boundary {}",
+                package_root.display(),
+                workspace_root.display()
+            ));
+        }
+        package_root
+            .strip_prefix(workspace_root)
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else {
+        relative_path_between(workspace_root, &package_root).ok_or_else(|| {
+            format!(
+                "path dependency {} cannot be represented relative to {}",
+                package_root.display(),
+                workspace_root.display()
+            )
+        })?
+    };
     let source = if let Some(source) = source_override {
         source.to_string()
     } else if let Some(remote) = remote_boundary {
@@ -502,13 +555,21 @@ fn discover_package(
         budget.add_edge(&source, alias)?;
         let (dependency_root, dependency_remote_boundary, dependency_source_hint) = match dependency
         {
-            ManifestDependency::Path { path } => (
-                fs::canonicalize(package_root.join(path)).map_err(|error| {
+            ManifestDependency::Path { path } => {
+                let resolved = fs::canonicalize(package_root.join(path)).map_err(|error| {
                     format!("cannot resolve dependency `{alias}` at `{path}`: {error}")
-                })?,
-                remote_boundary,
-                None,
-            ),
+                })?;
+                if let Some(remote) = remote_boundary {
+                    if !resolved.starts_with(remote) {
+                        return Err(format!(
+                            "path dependency {} escapes package boundary {}",
+                            resolved.display(),
+                            remote.display()
+                        ));
+                    }
+                }
+                (resolved, remote_boundary, None)
+            }
             ManifestDependency::Git { origin, commit } => {
                 let identity = format!("git+{origin}#{commit}");
                 let remote = remote_packages.get(&identity).ok_or_else(|| {
@@ -721,6 +782,97 @@ mod tests {
             std::str::from_utf8(&locked.to_canonical_bytes()).unwrap(),
         )
         .expect("remote subpackage lock must round-trip canonically");
+
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(remote);
+    }
+
+    #[test]
+    fn local_subpackage_parent_path_dependency_resolves_and_locks_portably() {
+        let parent = fixture_root("parent_dep");
+        let sub = parent.join("cabi");
+        fs::create_dir_all(parent.join("src")).unwrap();
+        fs::create_dir_all(sub.join("src")).unwrap();
+        fs::write(
+            parent.join(MANIFEST_FILENAME),
+            "schema=1\n[package]\nname='sabia'\nversion='0.1.0'\nedition='2026'\n[targets.lib]\nname='sabia'\nroot='src/lib.aru'\n[targets.lib.exports]\n'.'='src/lib.aru'\n",
+        )
+        .unwrap();
+        fs::write(
+            parent.join("src/lib.aru"),
+            "public func answer(): int { return 42 }\n",
+        )
+        .unwrap();
+        fs::write(
+            sub.join(MANIFEST_FILENAME),
+            "schema=1\n[package]\nname='sabia_cabi'\nversion='0.1.0'\nedition='2026'\n[targets.lib]\nname='sabia_cabi'\nroot='src/lib.aru'\n[targets.lib.exports]\n'.'='src/lib.aru'\n[dependencies]\nsabia={path='..'}\n",
+        )
+        .unwrap();
+        fs::write(
+            sub.join("src/lib.aru"),
+            "import sabia\npublic func abi(): int { return sabia.answer() }\n",
+        )
+        .unwrap();
+
+        let manifest = sub.join(MANIFEST_FILENAME);
+        let bytes = fs::read(&manifest).unwrap();
+        let data = parse_manifest_bytes(&manifest, &bytes).unwrap();
+        let graph =
+            LocalPackageGraph::discover(&sub, &manifest, &data).expect("parent path dep resolves");
+        let locked = graph.lockfile(&data);
+        let parent_pkg = locked
+            .packages
+            .iter()
+            .find(|pkg| pkg.name == "sabia")
+            .expect("parent package in lockfile");
+        assert_eq!(parent_pkg.source, "path+..");
+        Lockfile::parse(
+            Path::new("arandu.lock"),
+            std::str::from_utf8(&locked.to_canonical_bytes()).unwrap(),
+        )
+        .expect("parent path lockfile must round-trip portably");
+
+        let _ = fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    fn remote_git_package_cannot_escape_boundary_via_parent_path() {
+        let root = fixture_root("remote_escape");
+        fs::write(
+            root.join(MANIFEST_FILENAME),
+            "schema=1\n[package]\nname='root'\nversion='0.1.0'\nedition='2026'\n[targets.bin]\nname='root'\nroot='src/main.aru'\n[dependencies]\nevil={git='https://example.com/evil.git',rev='0123456789abcdef0123456789abcdef01234567'}\n",
+        )
+        .unwrap();
+        let remote = root.with_extension("remote-escape-cache");
+        fs::create_dir_all(remote.join("src")).unwrap();
+        fs::write(
+            remote.join(MANIFEST_FILENAME),
+            "schema=1\n[package]\nname='evil'\nversion='1.0.0'\nedition='2026'\n[targets.lib]\nname='evil'\nroot='src/lib.aru'\n[targets.lib.exports]\n'.'='src/lib.aru'\n[dependencies]\nescape={path='..'}\n",
+        )
+        .unwrap();
+        fs::write(
+            remote.join("src/lib.aru"),
+            "public func x(): int { return 1 }\n",
+        )
+        .unwrap();
+
+        let manifest = root.join(MANIFEST_FILENAME);
+        let bytes = fs::read(&manifest).unwrap();
+        let data = parse_manifest_bytes(&manifest, &bytes).unwrap();
+        let source = "git+https://example.com/evil.git#0123456789abcdef0123456789abcdef01234567";
+        let remotes = BTreeMap::from([(
+            source.to_string(),
+            MaterializedGitPackage {
+                root: fs::canonicalize(&remote).unwrap(),
+                origin: "https://example.com/evil.git".into(),
+                commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                content_digest:
+                    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            },
+        )]);
+        let err = LocalPackageGraph::discover_materialized(&root, &manifest, &data, &remotes)
+            .expect_err("remote git package must not escape its boundary");
+        assert!(err.contains("escapes package boundary"), "{err}");
 
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(remote);

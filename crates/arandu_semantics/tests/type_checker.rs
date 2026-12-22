@@ -1226,6 +1226,21 @@ fn test_result_ok_generic() {
 }
 
 #[test]
+fn test_result_explicit_discard_let_underscore_suppresses_w006() {
+    assert_type_errors!(
+        "
+        func ok(): Result<int, Err>  {
+            return Result.Ok<int>(1)
+        }
+        func main() {
+            let _ = ok()
+        }
+        ",
+        []
+    );
+}
+
+#[test]
 fn test_result_ok_custom_error_enum() {
     // Bidirectional: return type Result<T, E> pins E for Result.Ok / Result.Err.
     assert_type_errors!(

@@ -63,6 +63,13 @@ pub struct ProjectContext {
     pub build_inputs: Vec<crate::incremental::IncrementalInput>,
 }
 
+/// Explicit CLI target selection (`--lib`, `--bin`, or `--bin=<name>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetSelection {
+    Lib,
+    Bin(Option<String>),
+}
+
 /// Shared flags for project / doctor commands.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectFlags {
@@ -93,6 +100,8 @@ pub struct ProjectFlags {
     pub linker_script: Option<PathBuf>,
     /// Explicit `-o` path for the selected artifact.
     pub output: Option<PathBuf>,
+    /// Explicit target override when a package defines multiple targets (`--lib` / `--bin`).
+    pub target_selection: Option<TargetSelection>,
 }
 
 fn missing_option_value(args: &[String], index: usize) -> bool {
@@ -241,6 +250,24 @@ pub fn parse_project_flags(args: &[String]) -> Result<(ProjectFlags, Vec<String>
             }
             i += 1;
             flags.linker_script = Some(PathBuf::from(&args[i]));
+        } else if a == "--lib" {
+            if matches!(flags.target_selection, Some(TargetSelection::Bin(_))) {
+                return Err("--lib and --bin cannot be combined; choose one target".into());
+            }
+            flags.target_selection = Some(TargetSelection::Lib);
+        } else if a == "--bin" {
+            if matches!(flags.target_selection, Some(TargetSelection::Lib)) {
+                return Err("--lib and --bin cannot be combined; choose one target".into());
+            }
+            flags.target_selection = Some(TargetSelection::Bin(None));
+        } else if let Some(v) = a.strip_prefix("--bin=") {
+            if v.is_empty() {
+                return Err("--bin=<name> requires a non-empty binary target name".into());
+            }
+            if matches!(flags.target_selection, Some(TargetSelection::Lib)) {
+                return Err("--lib and --bin cannot be combined; choose one target".into());
+            }
+            flags.target_selection = Some(TargetSelection::Bin(Some(v.to_string())));
         } else if let Some(v) = a.strip_prefix("-o=") {
             if v.is_empty() {
                 return Err("-o requires an output path".into());
@@ -327,11 +354,56 @@ pub fn load_project(
     let lockfile = package_graph.lockfile(&data);
     synchronize_lockfile(&canonical_root, lockfile.clone(), flags)?;
 
-    let entry_candidate = canonical_root.join(&data.entry);
+    let (entry_rel, target_kind) = match &flags.target_selection {
+        Some(TargetSelection::Lib) => {
+            let lib = data.library_target.as_ref().ok_or_else(|| {
+                format!(
+                    "package `{}` in {} has no `[targets.lib]`",
+                    data.name,
+                    manifest_path.display()
+                )
+            })?;
+            (lib.root.clone(), TargetKind::Lib)
+        }
+        Some(TargetSelection::Bin(requested_name)) => {
+            let bin = data.binary_target.as_ref().ok_or_else(|| {
+                format!(
+                    "package `{}` in {} has no `[targets.bin]`",
+                    data.name,
+                    manifest_path.display()
+                )
+            })?;
+            if let Some(expected) = requested_name
+                && bin.name != *expected
+            {
+                return Err(format!(
+                    "binary target `{expected}` not found in {} (available: `{}`)",
+                    manifest_path.display(),
+                    bin.name
+                ));
+            }
+            (bin.root.clone(), TargetKind::Bin)
+        }
+        None => {
+            let kind = if data.kind == arandu_query::PackageKind::Component
+                || data.target_type.as_deref() == Some("component")
+                || data.component_target.is_some()
+            {
+                TargetKind::Component
+            } else if data.binary_target.is_some() {
+                TargetKind::Bin
+            } else {
+                TargetKind::Lib
+            };
+            (data.entry.clone(), kind)
+        }
+    };
+
+    let entry_candidate = canonical_root.join(&entry_rel);
     let entry_path = fs::canonicalize(&entry_candidate).map_err(|error| {
         format!(
             "entry `{}` from {} does not exist (resolved to {}): {error}",
-            data.entry,
+            entry_rel,
             manifest_path.display(),
             entry_candidate.display()
         )
@@ -339,7 +411,7 @@ pub fn load_project(
     if !entry_path.starts_with(&canonical_root) || !entry_path.is_file() {
         return Err(format!(
             "entry `{}` from {} escapes the project root or is not a file (resolved to {})",
-            data.entry,
+            entry_rel,
             manifest_path.display(),
             entry_path.display(),
         ));
@@ -386,17 +458,6 @@ pub fn load_project(
 
     let name = data.name.clone();
     let version = data.version.clone();
-    let entry_rel = data.entry.clone();
-    let target_kind = if data.kind == arandu_query::PackageKind::Component
-        || data.target_type.as_deref() == Some("component")
-        || data.component_target.is_some()
-    {
-        TargetKind::Component
-    } else if data.binary_target.is_some() {
-        TargetKind::Bin
-    } else {
-        TargetKind::Lib
-    };
 
     let manifest = register_manifest(db, manifest_path.clone(), data, hash);
     // Touch tracked fingerprint so the input is live in the Salsa graph.
@@ -500,6 +561,30 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn target_selection_flags_parse_and_reject_conflicts() {
+        let (flags, rest) = parse_project_flags(&args(&["--lib", "."])).unwrap();
+        assert_eq!(flags.target_selection, Some(super::TargetSelection::Lib));
+        assert_eq!(rest, vec!["."]);
+
+        let (flags, rest) = parse_project_flags(&args(&["--bin", "."])).unwrap();
+        assert_eq!(
+            flags.target_selection,
+            Some(super::TargetSelection::Bin(None))
+        );
+        assert_eq!(rest, vec!["."]);
+
+        let (flags, rest) = parse_project_flags(&args(&["--bin=sabia", "."])).unwrap();
+        assert_eq!(
+            flags.target_selection,
+            Some(super::TargetSelection::Bin(Some("sabia".to_string())))
+        );
+        assert_eq!(rest, vec!["."]);
+
+        assert!(parse_project_flags(&args(&["--lib", "--bin"])).is_err());
+        assert!(parse_project_flags(&args(&["--bin="])).is_err());
     }
 
     #[test]

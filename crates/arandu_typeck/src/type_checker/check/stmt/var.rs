@@ -155,10 +155,12 @@ fn check_single_var_decl(
             checker.result_ok_err(&expected).is_some()
         });
 
+        let explicit_discard = binding.name == "_";
         let val_ty = checker.resolve(val_ty_id);
-        // Result must be handled via `?`, match, or multi-binding `let ok, err = …`.
-        // A single binding of Result is a warning (not a hard error).
-        if checker.result_ok_err(&val_ty).is_some() && !annotated_as_result {
+        // Result must be handled via `?`, match, multi-binding `let ok, err = …`,
+        // or explicitly discarded with `let _ = …`.
+        // A single named binding of Result without annotation is a warning.
+        if checker.result_ok_err(&val_ty).is_some() && !annotated_as_result && !explicit_discard {
             checker.diagnostics.push(crate::Diagnostic::warning(
                 crate::DiagCode::W006UnhandledResult,
                 "Result value must be handled with `?` or `value, err = f()`",

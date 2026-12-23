@@ -239,3 +239,210 @@ func main(): int {
         "expected T026 error on taking mut ref from immutable VecDeque, got:\n{combined}"
     );
 }
+
+fn build_and_run_llvm(name: &str, source: &str) -> Option<Output> {
+    if std::process::Command::new("clang")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return None;
+    }
+    let directory = common::temp_dir(&format!("arandu-llvm-{name}")).unwrap();
+    let src_dir = directory.join("src");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(
+        directory.join("arandu.toml"),
+        "schema = 1\n\n[package]\nname = \"llvm_reg\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[targets.bin]\nname = \"llvm_reg\"\nroot = \"src/main.aru\"\n",
+    )
+    .unwrap();
+    fs::write(src_dir.join("main.aru"), source).unwrap();
+
+    let build = common::cli_command()
+        .current_dir(&directory)
+        .args(["build", "--release", "--no-daemon", "-b", "llvm"])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "LLVM build failed for {name}:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let bin = fs::read_dir(directory.join("target").join("release"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| fs::read_dir(entry.path().join("bin")).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with("llvm_reg"))
+        })
+        .expect("built LLVM binary not found");
+
+    let run = std::process::Command::new(&bin).output().unwrap();
+    let _ = fs::remove_dir_all(directory);
+    Some(run)
+}
+
+#[test]
+fn llvm_dynamic_index_on_vec_and_mut_ref_fixed_array() {
+    let source = r#"
+import std.alloc.vec as vec
+
+func bump(acc: mut ref [8]u64, lane: usize, delta: u64) {
+    acc[lane] = acc[lane] + delta
+}
+
+func peek(acc: ref [8]u64, lane: usize): u64 {
+    return acc[lane]
+}
+
+func main(): int {
+    let mut acc: [8]u64 = [1, 2, 3, 4, 5, 6, 7, 8]
+    let lane: usize = 5
+    bump(mut ref acc, lane, 20)
+    if peek(ref acc, lane) != 26 {
+        return 1
+    }
+
+    let mut starts = vec.Vec<usize>.withCapacity(4)
+    starts.push(10)
+    starts.push(20)
+    starts.push(30)
+    let ti: usize = 2
+    if starts[ti] != 30 {
+        return 2
+    }
+    return 0
+}
+"#;
+    let cranelift = run_source("vec-mut-ref-array", source);
+    assert!(
+        cranelift.status.success(),
+        "Cranelift run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&cranelift.stdout),
+        String::from_utf8_lossy(&cranelift.stderr)
+    );
+    if let Some(llvm) = build_and_run_llvm("vec-mut-ref-array", source) {
+        assert!(
+            llvm.status.success(),
+            "LLVM run failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
+}
+
+#[test]
+fn result_and_option_local_try_if_let_catch_coalesce_have_no_double_free() {
+    let source = r#"
+import std.alloc.vec as vec
+
+struct ErrWithVec {
+    items: vec.Vec<int>
+}
+
+func makeErr(v: int): Result<int, ErrWithVec> {
+    let mut items = vec.Vec<int>.new()
+    items.push(v)
+    items.push(v + 1)
+    return Result.Err(ErrWithVec { items: items })
+}
+
+func makeOk(v: int): Result<int, ErrWithVec> {
+    return Result.Ok(v)
+}
+
+func propagateLocal(fail: bool): Result<int, ErrWithVec> {
+    let res = if fail { makeErr(40) } else { makeOk(7) }
+    let ok = res?
+    return Result.Ok(ok + 1)
+}
+
+func makeSomeVec(v: int): Option<vec.Vec<int>> {
+    let mut items = vec.Vec<int>.new()
+    items.push(v)
+    return Option.Some(items)
+}
+
+func propagateOpt(present: bool): Option<int> {
+    let opt = if present { makeSomeVec(99) } else { Option.None }
+    let v = opt?
+    return Option.Some(v[0])
+}
+
+func main(): int {
+    // 1. `let res = ...; res?` on Err(ErrWithVec)
+    let r1 = propagateLocal(true)
+    if let Err(e) = r1 {
+        if e.items.len() != 2 || e.items[0] != 40 {
+            return 1
+        }
+    } else {
+        return 2
+    }
+
+    // 2. `let res = ...; res?` on Ok + `if let Ok(v) = res`
+    let r2 = propagateLocal(false)
+    if let Ok(v) = r2 {
+        if v != 8 {
+            return 3
+        }
+    } else {
+        return 4
+    }
+
+    // 3. `let res = ...; res catch |e| { ... }` on ErrWithVec
+    let r3 = makeErr(15)
+    let recovered = r3 catch |e| {
+        e.items[0] + e.items[1]
+    }
+    if recovered != 31 {
+        return 5
+    }
+
+    // 4. `let opt = ...; opt?` with Option<Vec<int>>
+    let o1 = propagateOpt(true)
+    if let Some(v) = o1 {
+        if v != 99 {
+            return 6
+        }
+    } else {
+        return 7
+    }
+
+    // 5. `let opt = ...; opt ?? fallback` with Option<Vec<int>>
+    let o2 = makeSomeVec(55)
+    let fallback = vec.Vec<int>.new()
+    let chosen = o2 ?? fallback
+    if chosen[0] != 55 {
+        return 8
+    }
+
+    return 0
+}
+"#;
+    let cranelift = run_source("result-err-vec-no-double-free", source);
+    assert!(
+        cranelift.status.success(),
+        "Cranelift run failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        cranelift.status.code(),
+        String::from_utf8_lossy(&cranelift.stdout),
+        String::from_utf8_lossy(&cranelift.stderr)
+    );
+    if let Some(llvm) = build_and_run_llvm("result-err-vec-no-double-free", source) {
+        assert!(
+            llvm.status.success(),
+            "LLVM run failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            llvm.status.code(),
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
+}

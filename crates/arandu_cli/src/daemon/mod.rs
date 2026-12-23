@@ -271,13 +271,10 @@ mod client {
     use crate::cli_error::{CliResult, CliSuccess};
     use crate::output::{RenderStyle, Stream};
 
-    /// A daemon that stays silent this long is treated as gone: it sends a
-    /// heartbeat every second while it builds.
+    /// A daemon that stays silent this long is treated as gone: the build
+    /// daemon sends a heartbeat every second while it builds, and the test
+    /// daemon sends an immediate heartbeat upon accepting a request.
     const SILENCE: Duration = Duration::from_secs(5);
-    /// Cold test compilation runs synchronously in a single-threaded daemon to
-    /// remain fork-safe; if the daemon crashes, EOF wakes the client immediately.
-    #[cfg(unix)]
-    const TEST_SILENCE: Duration = Duration::from_secs(120);
     const SPAWN_WAIT: Duration = Duration::from_secs(5);
 
     #[derive(Clone, Copy)]
@@ -320,7 +317,7 @@ mod client {
                 width: terminal_width(),
             },
         };
-        send_request(&root, &socket, &request, ServiceKind::Test, TEST_SILENCE)
+        send_request(&root, &socket, &request, ServiceKind::Test, SILENCE)
     }
 
     pub(super) fn build(raw_args: &[String], color: bool) -> Option<CliResult> {
@@ -351,7 +348,7 @@ mod client {
         // second attempt starts one of this toolchain.
         for _ in 0..2 {
             let stream = connect_or_spawn(root, socket, kind)?;
-            match exchange(stream, request, silence)? {
+            match exchange(stream, request, kind, silence)? {
                 Exchange::Done(result) => return Some(result),
                 Exchange::Replaced => {
                     // The old daemon removes its socket once it stops
@@ -373,19 +370,53 @@ mod client {
         Unsupported,
     }
 
-    fn exchange(mut stream: Connection, request: &Request, silence: Duration) -> Option<Exchange> {
+    fn exchange(
+        mut stream: Connection,
+        request: &Request,
+        kind: ServiceKind,
+        silence: Duration,
+    ) -> Option<Exchange> {
         if !endpoint::peer_is_owner(&stream) {
             return None;
         }
         stream.set_read_timeout(Some(silence)).ok()?;
         write_frame(&mut stream, request).ok()?;
+        let mut accepted = false;
+        let mut streamed_output = false;
         loop {
-            match read_frame::<Response>(&mut stream).ok()? {
+            let response = match read_frame::<Response>(&mut stream) {
+                Ok(response) => response,
+                Err(_) if streamed_output => {
+                    return Some(Exchange::Done(Err(
+                        crate::cli_error::CliFailure::operational(
+                            "communicate with project daemon",
+                            None,
+                            "connection to the daemon was lost after output started; re-run with --no-daemon if this persists",
+                        ),
+                    )));
+                }
+                Err(_) => return None,
+            };
+            if !accepted {
+                accepted = true;
+                #[cfg(unix)]
+                if matches!(kind, ServiceKind::Test) {
+                    // Single-threaded test compilation is fork-safe and may take
+                    // longer than `SILENCE` on large projects (especially in debug
+                    // builds). Once accepted, rely on immediate OS socket EOF if
+                    // the daemon crashes instead of spuriously restarting tests.
+                    let _ = stream.set_read_timeout(None);
+                }
+                #[cfg(not(unix))]
+                let _ = kind;
+            }
+            match response {
                 Response::Heartbeat => {}
                 Response::Output {
                     stream: target,
                     text,
                 } => {
+                    streamed_output = true;
                     let _ = match target {
                         Stream::Stdout => std::io::stdout().write_all(text.as_bytes()),
                         Stream::Stderr => std::io::stderr().write_all(text.as_bytes()),
@@ -498,5 +529,74 @@ mod client {
             let _ = read_frame::<Response>(&mut stream);
         }
         Ok(CliSuccess::Done)
+    }
+
+    #[cfg(all(test, unix))]
+    #[allow(clippy::expect_used)]
+    mod tests {
+        use super::*;
+        use crate::daemon::protocol::Outcome;
+        use std::os::unix::net::UnixStream;
+
+        #[test]
+        fn test_daemon_does_not_timeout_after_initial_heartbeat() {
+            let (client_end, mut server_end) = UnixStream::pair().expect("unix socket pair");
+            let server = std::thread::spawn(move || {
+                let _req: Request = read_frame(&mut server_end).expect("read request");
+                write_frame(&mut server_end, &Response::Heartbeat).expect("send ack");
+                // Sleep longer than the 50ms handshake silence timeout.
+                std::thread::sleep(Duration::from_millis(120));
+                write_frame(
+                    &mut server_end,
+                    &Response::Done(Outcome::of(&Ok(CliSuccess::Done))),
+                )
+                .expect("send done");
+            });
+
+            let req = Request::Shutdown {
+                identity: "test".to_string(),
+            };
+            let result = exchange(
+                client_end,
+                &req,
+                ServiceKind::Test,
+                Duration::from_millis(50),
+            );
+            server.join().expect("server thread");
+            assert!(matches!(result, Some(Exchange::Done(Ok(_)))));
+        }
+
+        #[test]
+        fn daemon_drop_after_output_does_not_fallback_silently() {
+            let (client_end, mut server_end) = UnixStream::pair().expect("unix socket pair");
+            let server = std::thread::spawn(move || {
+                let _req: Request = read_frame(&mut server_end).expect("read request");
+                write_frame(
+                    &mut server_end,
+                    &Response::Output {
+                        stream: Stream::Stderr,
+                        text: String::new(),
+                    },
+                )
+                .expect("send output");
+                // Simulate daemon crash mid-run by closing the socket without Done.
+                drop(server_end);
+            });
+
+            let req = Request::Shutdown {
+                identity: "test".to_string(),
+            };
+            let result = exchange(
+                client_end,
+                &req,
+                ServiceKind::Test,
+                Duration::from_millis(50),
+            );
+            server.join().expect("server thread");
+            assert!(
+                matches!(result, Some(Exchange::Done(Err(_)))),
+                "lost daemon after output must error instead of returning None (silent restart)"
+            );
+        }
     }
 }

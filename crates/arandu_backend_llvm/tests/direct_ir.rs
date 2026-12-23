@@ -1789,3 +1789,33 @@ func main(): int {
         assert_eq!(rc, 42);
     }
 }
+
+#[test]
+fn dynamic_index_projection_on_mut_ref_and_ref_fixed_array() {
+    let ir = emit(
+        r#"
+func bump(acc: mut ref [8]u64, lane: usize, delta: u64) {
+    acc[lane] = acc[lane] + delta
+}
+
+func peek(acc: ref [8]u64, lane: usize): u64 {
+    return acc[lane]
+}
+
+func main(): int {
+    let mut acc: [8]u64 = [1, 2, 3, 4, 5, 6, 7, 8]
+    let lane: usize = 3
+    bump(mut ref acc, lane, 10)
+    let got = peek(ref acc, lane)
+    if got == 14 {
+        return 0
+    }
+    return 1
+}
+"#,
+    );
+    verify(&ir);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 0);
+    }
+}

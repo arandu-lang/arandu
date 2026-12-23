@@ -38,6 +38,7 @@ impl TestSessionKey {
             && self.flags.target == flags.target
             && self.flags.cpu == flags.cpu
             && self.flags.target_feature == flags.target_feature
+            && self.flags.target_selection == flags.target_selection
     }
 }
 
@@ -171,6 +172,15 @@ fn serve_connection(
                 return false;
             }
 
+            // Acknowledge acceptance immediately so the client leaves the
+            // handshake timeout and switches to EOF-driven wait for long
+            // single-threaded compilations.
+            if write_frame(&mut stream, &Response::Heartbeat).is_err() {
+                return false;
+            }
+            crate::test_runner::process::CANCELLED
+                .store(false, std::sync::atomic::Ordering::Release);
+
             let conn = Rc::new(RefCell::new(stream));
             let out_conn = Rc::clone(&conn);
             let hb_conn = Rc::clone(&conn);
@@ -178,19 +188,29 @@ fn serve_connection(
             let mut stop_after = false;
             let outcome = crate::output::capture(
                 move |target, text: &str| {
-                    let _ = write_frame(
+                    if write_frame(
                         &mut *out_conn.borrow_mut(),
                         &Response::Output {
                             stream: target,
                             text: text.to_owned(),
                         },
-                    );
+                    )
+                    .is_err()
+                    {
+                        crate::test_runner::process::CANCELLED
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
                 },
                 style,
                 || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut on_heartbeat = || {
-                            let _ = write_frame(&mut *hb_conn.borrow_mut(), &Response::Heartbeat);
+                            if write_frame(&mut *hb_conn.borrow_mut(), &Response::Heartbeat)
+                                .is_err()
+                            {
+                                crate::test_runner::process::CANCELLED
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                            }
                         };
                         run_test_session(
                             session,
@@ -202,6 +222,8 @@ fn serve_connection(
                     }))
                 },
             );
+            crate::test_runner::process::CANCELLED
+                .store(false, std::sync::atomic::Ordering::Release);
 
             let result = match outcome {
                 Ok(res) => res,

@@ -130,7 +130,11 @@ impl LowerCtx<'_> {
                 }
                 self.seal_block(bb_bind);
                 self.builder.current_block = Some(bb_bind);
-                let _ = self.lower_pattern_match(scrutinee, pat, symbols)?;
+                if self.scrutinee_source_place(scrutinee).is_some() {
+                    self.commit_match_bindings(scrutinee, pat, symbols)?;
+                } else {
+                    let _ = self.lower_pattern_match(scrutinee, pat, symbols)?;
+                }
                 self.emit_goto(if_true);
                 Ok(())
             }

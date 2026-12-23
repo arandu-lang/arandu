@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cache::CacheStore;
 use crate::manifest_io::load_manifest;
@@ -27,9 +27,10 @@ pub fn materialize_remote_graph(
 ) -> Result<BTreeMap<String, MaterializedGitPackage>, String> {
     let locked_digests = read_locked_git_digests(root, policy.locked)?;
     let store = CacheStore::new(cache.clone());
-    let root = fs::canonicalize(root)
+    let _root = fs::canonicalize(root)
         .map_err(|error| format!("cannot canonicalize project root: {error}"))?;
-    let mut queue = VecDeque::from([(manifest_path.to_path_buf(), root_data.clone(), root)]);
+    let mut queue: VecDeque<(PathBuf, ManifestData, Option<PathBuf>)> =
+        VecDeque::from([(manifest_path.to_path_buf(), root_data.clone(), None)]);
     let mut seen_manifests = BTreeSet::new();
     let mut remotes = BTreeMap::new();
     let mut packages = 0usize;
@@ -56,7 +57,9 @@ pub fn materialize_remote_graph(
                         fs::canonicalize(package_root.join(path)).map_err(|error| {
                             format!("cannot resolve dependency `{alias}` at `{path}`: {error}")
                         })?;
-                    if !dependency_root.starts_with(&boundary) {
+                    if let Some(boundary) = &boundary
+                        && !dependency_root.starts_with(boundary)
+                    {
                         return Err(format!(
                             "path dependency `{alias}` escapes package boundary {}",
                             boundary.display()
@@ -97,7 +100,7 @@ pub fn materialize_remote_graph(
                             content_digest: materialized.content_digest.to_string(),
                         },
                     );
-                    queue.push_back((dependency_manifest, dependency_data, remote_root));
+                    queue.push_back((dependency_manifest, dependency_data, Some(remote_root)));
                 }
             }
         }

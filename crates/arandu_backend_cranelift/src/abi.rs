@@ -9,7 +9,7 @@ use arandu_middle::layout::{
 };
 use arandu_middle::types::TypeInterner;
 use arandu_middle::types::{ArType, Primitive};
-use cranelift_codegen::ir::{AbiParam, ArgumentPurpose, Signature, Type};
+use cranelift_codegen::ir::{AbiParam, ArgumentExtension, ArgumentPurpose, Signature, Type};
 use cranelift_codegen::isa::CallConv;
 
 /// Load only object bytes, not the padding of a trailing ABI register. Shared
@@ -85,6 +85,18 @@ pub fn abi_scalar_to_clif(scalar: AbiScalar) -> Type {
 }
 
 /// Appends Cranelift [`AbiParam`] entries for `ty` to `params`.
+fn scalar_abi_param(ty: &ArType, clif_ty: Type) -> AbiParam {
+    let mut param = AbiParam::new(clif_ty);
+    param.extension = match ty {
+        ArType::Primitive(Primitive::I8 | Primitive::I16) => ArgumentExtension::Sext,
+        ArType::Primitive(Primitive::U8 | Primitive::U16 | Primitive::Bool) => {
+            ArgumentExtension::Uext
+        }
+        _ => ArgumentExtension::None,
+    };
+    param
+}
+
 fn append_abi_params(
     params: &mut Vec<AbiParam>,
     ty: &ArType,
@@ -125,7 +137,7 @@ fn append_abi_params(
         }
         _ => {
             for &clif_ty in &clif_types(ty, ptr_type) {
-                params.push(AbiParam::new(clif_ty));
+                params.push(scalar_abi_param(ty, clif_ty));
             }
         }
     }
@@ -259,5 +271,28 @@ mod bounded_slot_tests {
                 Err("ABI slot starts outside aggregate storage")
             );
         }
+    }
+
+    #[test]
+    fn narrow_integer_and_bool_abi_params_declare_extension() {
+        let mut params = Vec::new();
+        for ty in [
+            ArType::Primitive(Primitive::I8),
+            ArType::Primitive(Primitive::I16),
+            ArType::Primitive(Primitive::U8),
+            ArType::Primitive(Primitive::U16),
+            ArType::Primitive(Primitive::Bool),
+            ArType::Primitive(Primitive::I32),
+            ArType::Primitive(Primitive::I64),
+        ] {
+            append_abi_params(&mut params, &ty, types::I64, None);
+        }
+        assert_eq!(params[0].extension, ArgumentExtension::Sext);
+        assert_eq!(params[1].extension, ArgumentExtension::Sext);
+        assert_eq!(params[2].extension, ArgumentExtension::Uext);
+        assert_eq!(params[3].extension, ArgumentExtension::Uext);
+        assert_eq!(params[4].extension, ArgumentExtension::Uext);
+        assert_eq!(params[5].extension, ArgumentExtension::None);
+        assert_eq!(params[6].extension, ArgumentExtension::None);
     }
 }

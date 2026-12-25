@@ -356,9 +356,8 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
                 || s == "--release"
                 || s == "--size"
                 || s == "-Oz"
-                || s == "--lib"
-                || s == "--bin"
-                || s.starts_with("--bin=")
+                || ((s == "--lib" || s == "--bin" || s.starts_with("--bin="))
+                    && !matches!(args.get(1).map(String::as_str), Some("new" | "init")))
                 || s == "-v"
                 || s == "--verbose"
                 || s == "--locked"

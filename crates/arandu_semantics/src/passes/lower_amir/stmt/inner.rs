@@ -615,6 +615,14 @@ impl LowerCtx<'_> {
                     bindings_slice.first()
                 };
                 if let Some(binding) = element {
+                    if iter_op.is_some() && !self.tc.type_info.is_copy(binding.ty) {
+                        return Err(Diagnostic::error(
+                            crate::DiagCode::O015MoveOutOfIndex,
+                            "cannot move a non-Copy element out of an indexed container in `for` loop",
+                            binding.span,
+                        )
+                        .with_hint("iterate by index (`for i in 0..arr.len`) and borrow or clone each element"));
+                    }
                     let local_id = self
                         .symbol_map
                         .get(&binding.symbol)

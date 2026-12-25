@@ -602,4 +602,24 @@ func main(): int {
         stderr.contains("O015"),
         "expected O015 diagnostic for `?[]` on non-Copy element, got:\n{stderr}"
     );
+
+    let for_non_copy_src = r#"
+func main(): int {
+    let arr = [String.from("a"), String.from("b")]
+    for s in arr {
+        let _ = s.len()
+    }
+    return 0
+}
+"#;
+    let for_rejected = run_source("rfc0045-for-non-copy-o015", for_non_copy_src);
+    assert!(
+        !for_rejected.status.success(),
+        "for-in over non-Copy array elements must be rejected with O015"
+    );
+    let for_stderr = String::from_utf8_lossy(&for_rejected.stderr);
+    assert!(
+        for_stderr.contains("O015"),
+        "expected O015 diagnostic for `for` over non-Copy array, got:\n{for_stderr}"
+    );
 }

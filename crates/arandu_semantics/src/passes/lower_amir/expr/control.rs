@@ -296,25 +296,16 @@ impl LowerCtx<'_> {
 
         // Non-optional base with `?.`: access field directly and wrap as `Option<U>`.
         let mut base_resolved = self.resolve_ty(base_expr.ty);
-        let mut field_base_op = base_op;
+        let mut deref_count = 0usize;
         for _ in 0..4 {
             match base_resolved {
                 ArType::Ref(inner) | ArType::RefMut(inner) | ArType::Ptr(inner) => {
-                    let deref_tmp = self.new_temp_id(inner);
-                    self.emit_assign_temp(
-                        deref_tmp,
-                        AmirRvalue::Unary {
-                            op: crate::ops::UnaryOp::Deref,
-                            operand: field_base_op,
-                        },
-                    );
-                    field_base_op = AmirOperand::Copy(deref_tmp);
+                    deref_count += 1;
                     base_resolved = self.resolve_ty(inner);
                 }
                 _ => break,
             }
         }
-        let field_idx = self.resolve_field_index(&base_resolved, field);
         let field_ty = arandu_middle::layout::instantiated_field_type(
             &base_resolved,
             field,
@@ -322,22 +313,79 @@ impl LowerCtx<'_> {
             &*self.tc.type_info,
         )
         .unwrap_or(expr.ty);
-        let field_tmp = self.new_temp_id(field_ty);
-        self.emit_assign_temp(
-            field_tmp,
-            AmirRvalue::FieldAccess {
-                base: field_base_op,
-                field: field_idx,
-            },
-        );
+        let field_is_copy = self.tc.type_info.is_copy(field_ty);
+
+        if !field_is_copy && deref_count > 0 {
+            return Err(Diagnostic::error(
+                crate::DiagCode::O002MoveWhileBorrowed,
+                "cannot move a non-Copy field out through a borrowed place",
+                expr.span,
+            )
+            .with_note("use `.clone()` or borrow the inner value directly"));
+        }
+
+        let field_op = if !field_is_copy
+            && let Some(field_sym) = self.resolve_field_symbol(&base_resolved, field)
+        {
+            let mut place = match self.scrutinee_source_place(base_op) {
+                Some(place) => place,
+                None => {
+                    let tmp_local = self.new_compiler_local_id(base_expr.ty, base_expr.span);
+                    self.mark_local_materialized(tmp_local);
+                    let moved_base = self.operand_as_move(base_op);
+                    self.write_variable_source(tmp_local, moved_base)?;
+                    crate::amir::AmirPlace {
+                        local: tmp_local,
+                        projections: smallvec::SmallVec::new(),
+                    }
+                }
+            };
+            self.mark_local_materialized(place.local);
+            place
+                .projections
+                .push(crate::amir::AmirProjection::Field(field_sym));
+            let field_tmp = self.new_temp_id(field_ty);
+            self.emit_assign_temp(field_tmp, AmirRvalue::Load(place));
+            AmirOperand::Move(field_tmp)
+        } else {
+            let mut cur_ty = self.resolve_ty(base_expr.ty);
+            let mut field_base_op = base_op;
+            for _ in 0..4 {
+                match cur_ty {
+                    ArType::Ref(inner) | ArType::RefMut(inner) | ArType::Ptr(inner) => {
+                        let deref_tmp = self.new_temp_id(inner);
+                        self.emit_assign_temp(
+                            deref_tmp,
+                            AmirRvalue::Unary {
+                                op: crate::ops::UnaryOp::Deref,
+                                operand: field_base_op,
+                            },
+                        );
+                        field_base_op = AmirOperand::Copy(deref_tmp);
+                        cur_ty = self.resolve_ty(inner);
+                    }
+                    _ => break,
+                }
+            }
+            let field_idx = self.resolve_field_index(&cur_ty, field);
+            let field_tmp = self.new_temp_id(field_ty);
+            self.emit_assign_temp(
+                field_tmp,
+                AmirRvalue::FieldAccess {
+                    base: field_base_op,
+                    field: field_idx,
+                },
+            );
+            AmirOperand::Copy(field_tmp)
+        };
         if self.with_ty(field_ty, is_option_type) {
-            self.emit_assign_temp(dest, AmirRvalue::Use(AmirOperand::Copy(field_tmp)));
+            self.emit_assign_temp(dest, AmirRvalue::Use(field_op));
         } else {
             self.emit_assign_temp(
                 dest,
                 AmirRvalue::EnumConstruct {
                     variant_tag: arandu_middle::amir::OPTION_SOME_TAG,
-                    payload: Some(AmirOperand::Copy(field_tmp)),
+                    payload: Some(field_op),
                 },
             );
         }

@@ -837,12 +837,58 @@ impl LowerCtx<'_> {
         } else {
             self.lower_expr(arg, None, symbols)?
         };
+        // Auto-deref: when the type checker accepted `&T` / `&mut T` for formal `T`
+        // (including `ref (ref T)` passed to `ref T`), emit `Deref` so the callee
+        // receives `T` rather than the address of the local holding `T`.
+        // Inspect the lowered operand's actual AMIR type (not just `arg_expr.ty`)
+        // so already-coerced values (e.g. `str` views) are never double-dereferenced.
+        if let AmirOperand::Copy(op_temp) | AmirOperand::Move(op_temp) = op
+            && let Some(op_meta) = self.temps.get(op_temp.as_usize())
+            && let op_ty = self.resolve_ty(op_meta.ty)
+            && let ArType::Ref(inner_id) | ArType::RefMut(inner_id) = op_ty
+            && !matches!(
+                self.resolve_ty(inner_id),
+                ArType::Primitive(crate::types::Primitive::Str)
+                    | ArType::Slice(_)
+                    | ArType::MutSlice(_)
+            )
+            && let Some(formal) = formal_ty
+            && !matches!(formal, ArType::Error | ArType::Infer(_))
+            && self.tc.type_info.is_copy(inner_id)
+            && self.ref_or_ptr_depth(&op_ty) > self.ref_or_ptr_depth(formal)
+        {
+            let deref_temp = self.new_temp_id(inner_id);
+            self.emit_assign_temp(
+                deref_temp,
+                AmirRvalue::Unary {
+                    op: crate::ops::UnaryOp::Deref,
+                    operand: op,
+                },
+            );
+            return Ok(AmirOperand::Copy(deref_temp));
+        }
+
         if mode.is_borrow() || arg_is_ref {
             // shared/mut self or already a reference: do not move.
             Ok(op)
         } else {
             self.consume_operand(op)
         }
+    }
+
+    fn ref_or_ptr_depth(&self, ty: &ArType) -> usize {
+        let mut depth = 0usize;
+        let mut cur = ty.clone();
+        for _ in 0..8 {
+            match cur {
+                ArType::Ref(inner) | ArType::RefMut(inner) | ArType::Ptr(inner) => {
+                    depth += 1;
+                    cur = self.resolve_ty(inner);
+                }
+                _ => break,
+            }
+        }
+        depth
     }
 
     fn match_guard_binding_root(

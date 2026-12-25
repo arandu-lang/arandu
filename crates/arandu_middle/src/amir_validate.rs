@@ -258,8 +258,115 @@ pub fn validate_amir_func(
     validate_gen_operations(func, interner, &mut diags);
     validate_vector_operations(func, interner, span, &mut diags);
     validate_scalar_selects(func, interner, span, &mut diags);
+    validate_non_copy_projections(func, span, &mut diags);
 
     diags
+}
+
+/// RFC 0045 (Laws 1 & 2): prevent lowering/optimization passes from shallow-copying
+/// a non-Copy element via `IndexAccess` or extracting a non-Copy field via
+/// `FieldAccess` from a local-backed `Copy` operand and re-owning it in a `Store`
+/// or aggregate constructor.
+fn validate_non_copy_projections(
+    func: &AmirFunc,
+    fallback_span: crate::Span,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let mut local_backed_temps = vec![false; func.temps.len()];
+    let mut field_copy_non_copy_temps = vec![false; func.temps.len()];
+
+    for stmt in func.stmts.payloads.iter() {
+        let AmirStmt::Assign { lhs, rhs } = stmt else {
+            continue;
+        };
+        let Some(lhs_meta) = func.temps.get(lhs.as_usize()) else {
+            continue;
+        };
+        match rhs {
+            AmirRvalue::Load(_) => {
+                local_backed_temps[lhs.as_usize()] = true;
+            }
+            AmirRvalue::IndexAccess {
+                base: AmirOperand::Copy(_),
+                ..
+            } if !lhs_meta.is_copy => {
+                let diag_span = if lhs_meta.span.start != lhs_meta.span.end {
+                    lhs_meta.span
+                } else {
+                    fallback_span
+                };
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    format!(
+                        "RFC 0045: IndexAccess cannot extract non-Copy temp _{} from Copy operand (OSSA-COPY)",
+                        lhs.as_usize()
+                    ),
+                    diag_span,
+                ));
+            }
+            AmirRvalue::FieldAccess {
+                base: AmirOperand::Copy(base_t),
+                ..
+            } if !lhs_meta.is_copy
+                && local_backed_temps
+                    .get(base_t.as_usize())
+                    .copied()
+                    .unwrap_or(false) =>
+            {
+                field_copy_non_copy_temps[lhs.as_usize()] = true;
+            }
+            _ => {}
+        }
+    }
+
+    if !field_copy_non_copy_temps.iter().any(|&flag| flag) {
+        return;
+    }
+
+    for stmt in func.stmts.payloads.iter() {
+        let check_op = |op: &AmirOperand, diags: &mut Vec<Diagnostic>| {
+            if let AmirOperand::Copy(t) | AmirOperand::Move(t) = op
+                && field_copy_non_copy_temps
+                    .get(t.as_usize())
+                    .copied()
+                    .unwrap_or(false)
+            {
+                let span = func
+                    .temps
+                    .get(t.as_usize())
+                    .map(|m| m.span)
+                    .filter(|s| s.start != s.end)
+                    .unwrap_or(fallback_span);
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    format!(
+                        "RFC 0045: non-Copy temp _{} extracted via FieldAccess from local-backed Copy cannot be stored or re-wrapped (OSSA-COPY)",
+                        t.as_usize()
+                    ),
+                    span,
+                ));
+            }
+        };
+        match stmt {
+            AmirStmt::Store { rhs, .. } => check_op(rhs, diags),
+            AmirStmt::Assign {
+                rhs:
+                    AmirRvalue::EnumConstruct {
+                        payload: Some(op), ..
+                    },
+                ..
+            } => check_op(op, diags),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Array { items } | AmirRvalue::Tuple { items },
+                ..
+            } => {
+                for op in items {
+                    check_op(op, diags);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn is_scalar_select_type(ty: &ArType) -> bool {

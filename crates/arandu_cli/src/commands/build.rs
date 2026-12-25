@@ -380,6 +380,8 @@ impl BuildSession {
             }
         } else if is_llvm {
             llvm_product::session_backend(plan.stop)
+        } else if plan.stop == llvm_product::LlvmStop::Object {
+            "cranelift-obj"
         } else {
             "cranelift"
         };

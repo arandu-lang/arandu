@@ -383,7 +383,8 @@ pub(super) fn emit_native_artifact(
     )
     .map_err(CliFailure::usage)?;
 
-    if profile == artifact::NativeProfile::Dev && !debug_info {
+    let emit_object_only = flags.emit.as_deref() == Some("obj");
+    if profile == artifact::NativeProfile::Dev && !debug_info && !emit_object_only {
         let layout = artifact::layout(&ctx.root, profile.directory());
         let cgu_cache_dir = layout.incremental.join("cgu");
         let result = {
@@ -616,6 +617,39 @@ pub(super) fn emit_native_artifact(
     };
     match object {
         Ok(object) => {
+            if emit_object_only {
+                let plan = llvm_product::LlvmPlan {
+                    embedded: None,
+                    stop: llvm_product::LlvmStop::Object,
+                };
+                let artifact = llvm_product::write_object_artifact(
+                    plan,
+                    flags,
+                    &ctx.root,
+                    &ctx.name,
+                    profile,
+                    object.bytes(),
+                )?;
+                {
+                    arandu_base::time_pass!("incremental-record");
+                    crate::incremental::record_session(
+                        session_config,
+                        &artifact.path,
+                        Some(artifact.digest),
+                        reusable_input_fingerprints,
+                    )?;
+                }
+                if !flags.quiet {
+                    outln!(
+                        "built {} v{} (backend=cranelift-obj, entry={}, artifact={})",
+                        ctx.name,
+                        ctx.version,
+                        ctx.entry_rel,
+                        artifact.path.display()
+                    );
+                }
+                return Ok(CliSuccess::Done);
+            }
             let artifact = {
                 arandu_base::time_pass!("native-artifact");
                 artifact::publish_native_artifact(

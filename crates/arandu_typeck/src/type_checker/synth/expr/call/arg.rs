@@ -145,6 +145,16 @@ pub(crate) fn check_call_arg(
     {
         return;
     }
+    // Auto-reborrow: formal `ref T`, actual `ref (mut ref T)` (e.g. `foo(ref b)`
+    // where `b: mut ref T`). `RefMut` is non-Copy, so it isn't covered above,
+    // but a shared reborrow of a `mut ref` is sound and lowered via Deref + reborrow.
+    if let ArType::Ref(outer_inner) = arg_ty
+        && let ArType::RefMut(pointee) = checker.resolve(outer_inner)
+        && let ArType::Ref(expected_pointee) = param_ty
+        && checker.is_assignable(pointee, expected_pointee)
+    {
+        return;
+    }
 
     checker.add_subtype_constraint(
         param_id,

@@ -246,6 +246,10 @@ pub enum LangItem {
     Index,
     /// Mutable indexing operator: `std.core.ops.IndexMut`.
     IndexMut,
+    /// Primitive 32-bit float type (`f32`).
+    F32,
+    /// Primitive 64-bit float type (`f64`).
+    F64,
 }
 
 /// What an owning closure type allows (RFC 0032, L3).
@@ -349,6 +353,8 @@ pub struct BuiltinTypes {
     pub char_type: Option<SymbolId>,
     pub int_type: Option<SymbolId>,
     pub float_type: Option<SymbolId>,
+    pub f32_type: Option<SymbolId>,
+    pub f64_type: Option<SymbolId>,
     pub ptr_type: Option<SymbolId>,
     pub u32_type: Option<SymbolId>,
     pub u64_type: Option<SymbolId>,

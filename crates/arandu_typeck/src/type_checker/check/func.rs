@@ -108,6 +108,16 @@ fn validate_method_receiver(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
             {
                 Some(self_ty.clone())
             }
+            ArType::Primitive(arandu_middle::types::Primitive::F32)
+                if checker.symbols.builtins.f32_type == Some(owner) =>
+            {
+                Some(self_ty.clone())
+            }
+            ArType::Primitive(arandu_middle::types::Primitive::F64)
+                if checker.symbols.builtins.f64_type == Some(owner) =>
+            {
+                Some(self_ty.clone())
+            }
             ArType::Slice(_) | ArType::MutSlice(_)
                 if checker.symbols.builtins.slice_type == Some(owner) =>
             {
@@ -329,6 +339,7 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     let ret_id = checker.intern(ret_ty);
     checker.ctx.push_return(ret_id, return_decl_span);
     let old_effects = checker.current_observed_effects;
+    let old_effect_sites = std::mem::take(&mut checker.current_effect_sites);
     checker.current_observed_effects = arandu_middle::EffectFlags::NONE;
 
     // SYN.1: last expression in the function body is an implicit return.
@@ -347,21 +358,45 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
                     arandu_parser::FuncName::Free { span, .. }
                     | arandu_parser::FuncName::Method { span, .. } => *span,
                 };
-                checker.diagnostics.push(
-                    arandu_middle::Diagnostic::error(
-                        arandu_middle::DiagCode::T039UnsatisfiedEffect,
-                        format!("function performs undeclared effect '{names}'"),
-                        decl.span,
+                let offending_site = checker
+                    .current_effect_sites
+                    .iter()
+                    .find(|(eff, _)| !eff.difference(declared_flags).is_empty())
+                    .copied();
+                let (primary_span, diag) = if let Some((site_eff, site_span)) = offending_site {
+                    let site_missing = site_eff.difference(declared_flags).to_names().join(", ");
+                    (
+                        site_span,
+                        arandu_middle::Diagnostic::error(
+                            arandu_middle::DiagCode::T039UnsatisfiedEffect,
+                            format!("function performs undeclared effect '{names}'"),
+                            site_span,
+                        )
+                        .with_label(site_span, format!("requires '{site_missing}'"))
+                        .with_label(
+                            name_span,
+                            format!("declared effects do not permit '{names}'"),
+                        ),
                     )
-                    .with_label(
+                } else {
+                    (
                         name_span,
-                        format!("declared effects do not permit '{names}'"),
+                        arandu_middle::Diagnostic::error(
+                            arandu_middle::DiagCode::T039UnsatisfiedEffect,
+                            format!("function performs undeclared effect '{names}'"),
+                            name_span,
+                        )
+                        .with_label(
+                            name_span,
+                            format!("declared effects do not permit '{names}'"),
+                        ),
                     )
-                    .with_hint(format!(
-                        "declare '@Effects({})' or eliminate operations causing '{names}'",
-                        checker.current_observed_effects.to_names().join(", ")
-                    )),
-                );
+                };
+                let _ = primary_span;
+                checker.diagnostics.push(diag.with_hint(format!(
+                    "declare '@Effects({})' or eliminate operations causing '{names}'",
+                    checker.current_observed_effects.to_names().join(", ")
+                )));
             }
         }
         let total = declared
@@ -370,6 +405,7 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
         checker.type_info.function_effects.insert(symbol_id, total);
     }
     checker.current_observed_effects = old_effects.union(checker.current_observed_effects);
+    checker.current_effect_sites = old_effect_sites;
     checker.current_owner_type = old_owner;
     checker.closure_owner = old_closure_owner;
 }

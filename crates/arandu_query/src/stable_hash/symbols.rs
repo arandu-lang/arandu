@@ -381,6 +381,8 @@ fn lang_item_discriminant(item: arandu_middle::symbol_table::LangItem) -> u8 {
         LangItem::NonNull => 79,
         LangItem::Index => 80,
         LangItem::IndexMut => 81,
+        LangItem::F32 => 82,
+        LangItem::F64 => 83,
     }
 }
 
@@ -601,6 +603,8 @@ pub(super) fn hash_symbol_table_until(
             table.builtins.char_type,
             table.builtins.int_type,
             table.builtins.float_type,
+            table.builtins.f32_type,
+            table.builtins.f64_type,
             table.builtins.ptr_type,
             table.builtins.u32_type,
             table.builtins.u64_type,

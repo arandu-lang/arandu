@@ -583,21 +583,23 @@ pub fn run_exact_test(
             let doctest_key = format!("{}#{function}", filepath);
             let doctest_file = db.new_file(doctest_key, synthetic_source);
             let artifacts = pipeline_lower_checked(db, doctest_file, warnings_as_errors)
-                .map_err(|diagnostics| CliFailure::diagnostics(diagnostics, Some(path.clone())))?
+                .map_err(|diagnostics| {
+                    crate::pipeline::pipeline_failure(db, diagnostics, &filepath)
+                })?
                 .artifacts;
             if snippet.no_run {
                 return Ok(CliSuccess::Done);
             }
             ensure_host_jit_layout(data_layout)?;
             let backend = arandu_backend_cranelift::CraneliftBackend::try_new()
-                .map_err(|diag| CliFailure::diagnostics([diag], Some(path.clone())))?;
+                .map_err(|diag| crate::pipeline::pipeline_failure(db, vec![diag], &filepath))?;
             let output = arandu_semantics::CodegenBackend::compile(
                 backend,
                 &artifacts.amir,
                 artifacts.type_check.symbols.as_ref(),
                 artifacts.type_check.type_info.as_ref(),
             )
-            .map_err(|diag| CliFailure::diagnostics([diag], Some(path.clone())))?;
+            .map_err(|diag| crate::pipeline::pipeline_failure(db, vec![diag], &filepath))?;
             let host_name = artifacts.amir.funcs.iter().find_map(|func_def| {
                 let symbol = artifacts.type_check.symbols.get(func_def.symbol);
                 (symbol.name.as_str() == function)
@@ -635,18 +637,18 @@ pub fn run_exact_test(
         // A harness child must report compilation failures through its terminal
         // event, not exit inside the pipeline before the IPC frame is written.
         let artifacts = pipeline_lower_checked(db, file, warnings_as_errors)
-            .map_err(|diagnostics| CliFailure::diagnostics(diagnostics, Some(path.clone())))?
+            .map_err(|diagnostics| crate::pipeline::pipeline_failure(db, diagnostics, &filepath))?
             .artifacts;
         ensure_host_jit_layout(data_layout)?;
         let backend = arandu_backend_cranelift::CraneliftBackend::try_new()
-            .map_err(|diag| CliFailure::diagnostics([diag], Some(path.clone())))?;
+            .map_err(|diag| crate::pipeline::pipeline_failure(db, vec![diag], &filepath))?;
         let output = arandu_semantics::CodegenBackend::compile(
             backend,
             &artifacts.amir,
             artifacts.type_check.symbols.as_ref(),
             artifacts.type_check.type_info.as_ref(),
         )
-        .map_err(|diag| CliFailure::diagnostics([diag], Some(path.clone())))?;
+        .map_err(|diag| crate::pipeline::pipeline_failure(db, vec![diag], &filepath))?;
         let function_def = artifacts.amir.funcs.iter().find(|func_def| {
             artifacts
                 .type_check

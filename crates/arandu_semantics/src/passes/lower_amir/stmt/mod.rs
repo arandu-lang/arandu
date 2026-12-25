@@ -625,6 +625,40 @@ impl LowerCtx<'_> {
                         continue;
                     }
                 }
+                // A trailing `if ... else ...` is likewise the block's value
+                // (e.g. nested `if / else if` expressions).
+                if let (
+                    HirStmtKind::If {
+                        condition,
+                        then_block,
+                        else_block: Some(else_block),
+                    },
+                    Some(dest),
+                    None,
+                ) = (&stmt.kind, target, async_payload_ty)
+                {
+                    let dest_ty = self.temps[dest.as_usize()].ty;
+                    if !matches!(self.resolve_ty(dest_ty), ArType::Void | ArType::Never) {
+                        let synth_expr = crate::hir::HirExpr {
+                            span: stmt.span,
+                            ty: dest_ty,
+                            kind: crate::hir::HirExprKind::If {
+                                condition: condition.clone(),
+                                then_block: *then_block,
+                                else_block: *else_block,
+                            },
+                        };
+                        self.lower_if(
+                            condition,
+                            *then_block,
+                            *else_block,
+                            &synth_expr,
+                            Some(dest),
+                            symbols,
+                        )?;
+                        continue;
+                    }
+                }
                 if let HirStmtKind::Expr(expr) = stmt.kind
                     && !dest_is_void
                 {

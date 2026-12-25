@@ -37,7 +37,7 @@ impl LowerCtx<'_> {
         AmirOperand::Copy(wrapped)
     }
 
-    pub(super) fn lower_if(
+    pub(crate) fn lower_if(
         &mut self,
         condition: &HirCondition,
         then_block: HirBlockId,

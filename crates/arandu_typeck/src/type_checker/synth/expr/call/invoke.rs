@@ -101,7 +101,7 @@ pub(super) fn synth_invoked_call(
             return Some(err);
         }
         if let Some(&eff) = checker.type_info.function_effects.get(&callee_sym) {
-            checker.current_observed_effects = checker.current_observed_effects.union(eff);
+            checker.record_observed_effect(eff, span);
         }
         let sym = checker.symbols.get(callee_sym);
         if sym.kind == arandu_middle::SymbolKind::ExternFunc {
@@ -130,9 +130,7 @@ pub(super) fn synth_invoked_call(
             }) && checker.type_info.function_effects.get(&callee_sym)
                 == Some(&arandu_middle::EffectFlags::NONE);
             if !pure_bits && !pure_simd && !pure_math_or_hint {
-                checker.current_observed_effects = checker
-                    .current_observed_effects
-                    .union(arandu_middle::EffectFlags::FOREIGN);
+                checker.record_observed_effect(arandu_middle::EffectFlags::FOREIGN, span);
             }
             // Intrinsics that only inspect already-valid fat-pointer descriptors
             // or produce compile-time constants are safe without `unsafe {}`.
@@ -160,9 +158,7 @@ pub(super) fn synth_invoked_call(
             }
         }
         if checker.symbols.is_alloc_func(callee_sym) {
-            checker.current_observed_effects = checker
-                .current_observed_effects
-                .union(arandu_middle::EffectFlags::HEAP);
+            checker.record_observed_effect(arandu_middle::EffectFlags::HEAP, span);
             let arg_ids = checker.pool.expr_list(args_range).to_vec();
             let arg_ty = if let Some(first) = arg_ids.first() {
                 super::synth_expr(checker, *first)
@@ -174,9 +170,7 @@ pub(super) fn synth_invoked_call(
             return Some(ptr_ty);
         }
         if checker.symbols.is_free_func(callee_sym) {
-            checker.current_observed_effects = checker
-                .current_observed_effects
-                .union(arandu_middle::EffectFlags::HEAP);
+            checker.record_observed_effect(arandu_middle::EffectFlags::HEAP, span);
             let arg_ids = checker.pool.expr_list(args_range).to_vec();
             if let Some(first) = arg_ids.first() {
                 let arg_ty_id = super::synth_expr(checker, *first);

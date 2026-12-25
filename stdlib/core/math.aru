@@ -694,3 +694,43 @@ public func mulAdd(a: float, b: float, c: float): float {
 public func float.mulAdd(self: float, b: float, c: float): float {
     return mulAdd(self, b, c)
 }
+
+/// Absolute value of a 32-bit floating-point scalar.
+public func f32.abs(self: f32): f32 {
+    if self < (0.0 as f32) {
+        return -self
+    }
+    return self
+}
+
+/// Minimum of two `f32` values.
+public func f32.min(self: f32, other: f32): f32 {
+    if self < other {
+        return self
+    }
+    return other
+}
+
+/// Maximum of two `f32` values.
+public func f32.max(self: f32, other: f32): f32 {
+    if self > other {
+        return self
+    }
+    return other
+}
+
+/// Clamps `self` to `[minVal, maxVal]`.
+public func f32.clamp(self: f32, minVal: f32, maxVal: f32): f32 {
+    if self < minVal {
+        return minVal
+    }
+    if self > maxVal {
+        return maxVal
+    }
+    return self
+}
+
+/// Square root of a 32-bit floating-point scalar.
+public func f32.sqrt(self: f32): f32 {
+    return sqrt(self as float) as f32
+}

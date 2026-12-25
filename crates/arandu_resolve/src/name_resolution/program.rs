@@ -385,6 +385,8 @@ impl<'a> Resolver<'a> {
             ("usize", arandu_middle::symbol_table::LangItem::Usize),
             ("i32", arandu_middle::symbol_table::LangItem::I32),
             ("i64", arandu_middle::symbol_table::LangItem::I64),
+            ("f32", arandu_middle::symbol_table::LangItem::F32),
+            ("f64", arandu_middle::symbol_table::LangItem::F64),
         ] {
             let symbol = self
                 .symbols

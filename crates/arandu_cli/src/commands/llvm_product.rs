@@ -56,9 +56,13 @@ pub(crate) fn prepare(is_llvm: bool, flags: &ProjectFlags) -> Result<LlvmPlan, C
             "--cpu and --target-feature are not supported with bare-metal or wasm32 targets",
         ));
     }
-    if !is_llvm && stop != LlvmStop::Executable && stop != LlvmStop::Header {
+    if !is_llvm
+        && stop != LlvmStop::Executable
+        && stop != LlvmStop::Header
+        && stop != LlvmStop::Object
+    {
         return Err(CliFailure::usage(
-            "--emit, --crate-type and --linker-script require -b llvm",
+            "--emit=llvm-ir, --crate-type and --linker-script require -b llvm",
         ));
     }
     Ok(LlvmPlan { embedded, stop })
@@ -198,6 +202,20 @@ pub(crate) fn publish(
     };
     let _ = fs::remove_file(&temp_obj);
     published
+}
+
+/// Writes a compiled native object (`.o`) produced by Cranelift directly to the
+/// requested `-o` path or the package's default object artifact path.
+pub(crate) fn write_object_artifact(
+    plan: LlvmPlan,
+    flags: &ProjectFlags,
+    project_root: &Path,
+    package: &str,
+    profile: NativeProfile,
+    bytes: &[u8],
+) -> Result<PublishedNativeArtifact, CliFailure> {
+    let output = output_path(&plan, flags, project_root, package, profile, "o")?;
+    write_bytes(&output, bytes)
 }
 
 fn output_path(

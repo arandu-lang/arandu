@@ -837,9 +837,9 @@ impl LowerCtx<'_> {
         } else {
             self.lower_expr(arg, None, symbols)?
         };
-        // Auto-deref: when the type checker accepted `&T` / `&mut T` for formal `T`
-        // (including `ref (ref T)` passed to `ref T`), emit `Deref` so the callee
-        // receives `T` rather than the address of the local holding `T`.
+        // Auto-deref / auto-reborrow: when the type checker accepted `&T` / `&mut T`
+        // for formal `T` (including `ref (ref T) -> ref T` and `ref (mut ref T) -> ref T`),
+        // emit `Deref` so the callee receives `T` rather than the address of the local holding `T`.
         // Inspect the lowered operand's actual AMIR type (not just `arg_expr.ty`)
         // so already-coerced values (e.g. `str` views) are never double-dereferenced.
         if let AmirOperand::Copy(op_temp) | AmirOperand::Move(op_temp) = op
@@ -854,7 +854,9 @@ impl LowerCtx<'_> {
             )
             && let Some(formal) = formal_ty
             && !matches!(formal, ArType::Error | ArType::Infer(_))
-            && self.tc.type_info.is_copy(inner_id)
+            && (self.tc.type_info.is_copy(inner_id)
+                || (matches!(self.resolve_ty(inner_id), ArType::RefMut(_))
+                    && matches!(formal, ArType::Ref(_))))
             && self.ref_or_ptr_depth(&op_ty) > self.ref_or_ptr_depth(formal)
         {
             let deref_temp = self.new_temp_id(inner_id);

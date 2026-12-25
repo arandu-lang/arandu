@@ -171,6 +171,44 @@ pub fn check_block_tail(
                 Stmt::Match { expr, span } if tail_non_void => {
                     last_ty = check_tail_expr(checker, *expr, *span, tail_expected, true);
                 }
+                Stmt::If {
+                    is_comptime: false,
+                    condition,
+                    then_block,
+                    else_block: Some(else_block),
+                    ..
+                } if !tail_is_void => {
+                    super::condition::check_condition(checker, condition);
+                    let then_ty = check_block_tail(checker, pool, then_block, tail_expected);
+                    let else_ty = check_block_tail(checker, pool, else_block, tail_expected);
+                    let then_diverges =
+                        block_diverges(pool, then_block) || matches!(then_ty, ArType::Never);
+                    let else_diverges =
+                        block_diverges(pool, else_block) || matches!(else_ty, ArType::Never);
+                    last_ty = if then_diverges && else_diverges {
+                        ArType::Never
+                    } else if then_diverges {
+                        else_ty
+                    } else if else_diverges {
+                        then_ty
+                    } else {
+                        if !super::super::types::unify(
+                            &then_ty,
+                            &else_ty,
+                            &checker.type_info.type_interner,
+                        ) {
+                            checker.add_constraint(
+                                then_ty.clone(),
+                                else_ty,
+                                ConstraintOrigin::IfBranches {
+                                    then_span: then_block.span,
+                                    else_span: else_block.span,
+                                },
+                            );
+                        }
+                        then_ty
+                    };
+                }
                 Stmt::Unsafe { block, .. } => {
                     checker.ctx.enter_unsafe();
                     let inner_ty = check_block_tail(

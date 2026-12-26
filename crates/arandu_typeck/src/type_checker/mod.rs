@@ -168,6 +168,8 @@ pub struct TypeChecker<'a> {
     pub pool: &'a AstPool,
     pub target_info: TargetInfo,
     pub current_observed_effects: arandu_middle::EffectFlags,
+    /// Call/expression sites that introduced each observed effect in the current function body.
+    pub(crate) current_effect_sites: Vec<(arandu_middle::EffectFlags, arandu_middle::Span)>,
     pub literal_table: solver::LiteralTable,
     /// Concrete owner arguments during isolated instance checking. Source
     /// templates keep this empty; it never becomes exported declaration data.
@@ -301,6 +303,7 @@ impl<'a> TypeChecker<'a> {
             pool,
             target_info,
             current_observed_effects: arandu_middle::EffectFlags::NONE,
+            current_effect_sites: Vec::new(),
             literal_table: solver::LiteralTable::new(),
             generic_substitution: arandu_middle::types::GenericSubst::new(),
             infer: infer::InferState::default(),
@@ -311,6 +314,17 @@ impl<'a> TypeChecker<'a> {
 
     pub fn intern(&mut self, ty: ArType) -> TypeId {
         self.type_info.type_interner.intern(ty)
+    }
+
+    pub(crate) fn record_observed_effect(
+        &mut self,
+        eff: arandu_middle::EffectFlags,
+        span: arandu_middle::Span,
+    ) {
+        if !eff.is_empty() {
+            self.current_observed_effects = self.current_observed_effects.union(eff);
+            self.current_effect_sites.push((eff, span));
+        }
     }
 
     /// Runs `f` with the type annotation span that governs a direct literal.

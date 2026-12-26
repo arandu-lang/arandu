@@ -295,3 +295,22 @@ public func Option.take<T>(self: mut ref Option<T>): Option<T> {
 public func Option.replace<T>(self: mut ref Option<T>, value: T): Option<T> {
     return mem.replace<Option<T>>(self, Option.Some(value))
 }
+
+/// Returns the contained `Some` value, aborting with `msg` if `self` is `None`.
+public func Option.expect<T>(self: own Option<T>, msg: str): T {
+    match self {
+        Some(v) => {
+            return v
+        }
+        None => {
+            unsafe {
+                intrinsics.abortWithMessage(msg)
+            }
+        }
+    }
+}
+
+/// Returns the contained `Some` value, aborting if `self` is `None`.
+public func Option.unwrap<T>(self: own Option<T>): T {
+    return self.expect("called `Option.unwrap()` on a `None` value")
+}

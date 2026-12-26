@@ -146,26 +146,35 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             AmirLiteralEntry::Float(text) => {
                 let value = arandu_middle::literal_pool::parse_float_literal(text)
                     .ok_or_else(|| ice(format!("invalid float literal {text:?}")))?;
+                // LLVM IR rejects decimal literals for `float` (f32) that are
+                // not exact in single precision; hex `0x<f64 bits>` of the
+                // promoted f32 value is always exact and accepted by LLVM.
                 let rendered = if expected_text == "float" {
-                    format!("{:?}", value as f32)
+                    format!("0x{:016X}", f64::from(value as f32).to_bits())
+                } else if !value.is_finite() {
+                    format!("0x{:016X}", value.to_bits())
                 } else {
-                    format!("{value:?}")
+                    ensure_float_decimal(&format!("{value:?}"))
                 };
-                Ok(TypedValue::new(
-                    expected_text.to_owned(),
-                    ensure_float_decimal(&rendered),
-                ))
+                Ok(TypedValue::new(expected_text.to_owned(), rendered))
             }
             AmirLiteralEntry::FloatBits(value) => {
-                let rendered = if value.ty().bit_width() == 32 {
-                    format!("{:?}", f32::from_bits(value.bits() as u32))
+                let rendered = if expected_text == "float" || value.ty().bit_width() == 32 {
+                    let f = if value.ty().bit_width() == 32 {
+                        f32::from_bits(value.bits() as u32)
+                    } else {
+                        f64::from_bits(value.bits()) as f32
+                    };
+                    format!("0x{:016X}", f64::from(f).to_bits())
                 } else {
-                    format!("{:?}", f64::from_bits(value.bits()))
+                    let d = f64::from_bits(value.bits());
+                    if !d.is_finite() {
+                        format!("0x{:016X}", d.to_bits())
+                    } else {
+                        ensure_float_decimal(&format!("{d:?}"))
+                    }
                 };
-                Ok(TypedValue::new(
-                    expected_text.to_owned(),
-                    ensure_float_decimal(&rendered),
-                ))
+                Ok(TypedValue::new(expected_text.to_owned(), rendered))
             }
             AmirLiteralEntry::Char(text) => {
                 let ch = parse_char_literal(text)

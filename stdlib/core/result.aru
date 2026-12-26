@@ -290,3 +290,22 @@ public func Result.inspectErr<T, E>(self: ref Result<T, E>, f: (ref E) -> void):
         }
     }
 }
+
+/// Returns the contained `Ok` value, aborting with `msg` if `self` is `Err`.
+public func Result.expect<T, E>(self: own Result<T, E>, msg: str): T {
+    match self {
+        Ok(v) => {
+            return v
+        }
+        Err(_) => {
+            unsafe {
+                intrinsics.abortWithMessage(msg)
+            }
+        }
+    }
+}
+
+/// Returns the contained `Ok` value, aborting if `self` is `Err`.
+public func Result.unwrap<T, E>(self: own Result<T, E>): T {
+    return self.expect("called `Result.unwrap()` on an `Err` value")
+}

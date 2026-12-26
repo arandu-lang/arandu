@@ -390,6 +390,35 @@ pub(crate) fn is_memory_type(ty: &ArType) -> bool {
 }
 
 pub fn prune_dummy_loads_stores(func: &mut AmirFunc) {
+    // Any local referenced via Borrow/BorrowMut or a projected Load/Store
+    // requires stack memory so its initializing store cannot be pruned.
+    for stmt in func.stmts.payloads.iter() {
+        match stmt {
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Borrow(place) | AmirRvalue::BorrowMut(place),
+                ..
+            } => {
+                if let Some(local) = func.locals.get_mut(place.local.as_usize()) {
+                    local.is_memory = true;
+                }
+            }
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Load(place),
+                ..
+            } if !place.projections.is_empty() => {
+                if let Some(local) = func.locals.get_mut(place.local.as_usize()) {
+                    local.is_memory = true;
+                }
+            }
+            AmirStmt::Store { lhs, .. } if !lhs.projections.is_empty() => {
+                if let Some(local) = func.locals.get_mut(lhs.local.as_usize()) {
+                    local.is_memory = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
     let mut new_stmts = AmirStmtTable::new();
     let mut new_blocks = Vec::with_capacity(func.blocks.len());
 

@@ -61,6 +61,8 @@ fn resolve_method_target(
         ArType::Primitive(Primitive::I32) => symbols.builtins.i32_type,
         ArType::Primitive(Primitive::I64) => symbols.builtins.i64_type,
         ArType::Primitive(Primitive::Float) | ArType::FloatLiteral => symbols.builtins.float_type,
+        ArType::Primitive(Primitive::F32) => symbols.builtins.f32_type,
+        ArType::Primitive(Primitive::F64) => symbols.builtins.f64_type,
         ArType::Slice(_) | ArType::MutSlice(_) | ArType::Array(_, _) => symbols.builtins.slice_type,
         ArType::Ptr(_) => symbols.builtins.ptr_type,
         _ => None,

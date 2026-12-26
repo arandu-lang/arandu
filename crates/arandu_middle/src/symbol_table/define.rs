@@ -164,6 +164,12 @@ impl super::SymbolTable {
         if self.builtins.float_type.is_none() {
             self.builtins.float_type = other.builtins.float_type.map(map_symbol);
         }
+        if self.builtins.f32_type.is_none() {
+            self.builtins.f32_type = other.builtins.f32_type.map(map_symbol);
+        }
+        if self.builtins.f64_type.is_none() {
+            self.builtins.f64_type = other.builtins.f64_type.map(map_symbol);
+        }
         if self.builtins.u32_type.is_none() {
             self.builtins.u32_type = other.builtins.u32_type.map(map_symbol);
         }
@@ -211,6 +217,8 @@ impl super::SymbolTable {
         self.builtins.char_type = valid(self.builtins.char_type);
         self.builtins.int_type = valid(self.builtins.int_type);
         self.builtins.float_type = valid(self.builtins.float_type);
+        self.builtins.f32_type = valid(self.builtins.f32_type);
+        self.builtins.f64_type = valid(self.builtins.f64_type);
         self.builtins.ptr_type = valid(self.builtins.ptr_type);
         self.builtins.u32_type = valid(self.builtins.u32_type);
         self.builtins.u64_type = valid(self.builtins.u64_type);
@@ -246,6 +254,8 @@ impl super::SymbolTable {
             LangItem::Char => self.builtins.char_type = Some(sym),
             LangItem::Int => self.builtins.int_type = Some(sym),
             LangItem::Float => self.builtins.float_type = Some(sym),
+            LangItem::F32 => self.builtins.f32_type = Some(sym),
+            LangItem::F64 => self.builtins.f64_type = Some(sym),
             LangItem::Ptr => self.builtins.ptr_type = Some(sym),
             LangItem::U32 => self.builtins.u32_type = Some(sym),
             LangItem::U64 => self.builtins.u64_type = Some(sym),

@@ -605,21 +605,315 @@ func main(): int {
 
     let for_non_copy_src = r#"
 func main(): int {
-    let arr = [String.from("a"), String.from("b")]
+    let arr = [String.from("a"), String.from("bb")]
+    let mut total: usize = 0
     for s in arr {
-        let _ = s.len()
+        total += s.len()
+    }
+    if total != 3 {
+        return 1
     }
     return 0
 }
 "#;
-    let for_rejected = run_source("rfc0045-for-non-copy-o015", for_non_copy_src);
+    let for_borrowed = run_source("rfc0045-for-non-copy-borrow", for_non_copy_src);
     assert!(
-        !for_rejected.status.success(),
-        "for-in over non-Copy array elements must be rejected with O015"
+        for_borrowed.status.success(),
+        "for-in over non-Copy array elements now borrows as `ref T` without double-free:\n{}",
+        String::from_utf8_lossy(&for_borrowed.stderr)
     );
-    let for_stderr = String::from_utf8_lossy(&for_rejected.stderr);
+}
+
+#[test]
+fn wave16_arasy_audit_ergonomics_stdlib_and_cranelift_llvm_parity() {
+    let source = r#"
+import std.alloc.vec as vec
+import std.bytes as bytes
+import std.core.math as math
+
+const SENTINEL: int = 7
+
+struct BigEntity {
+    id: int
+    payload: [32]u64
+    score: f32
+}
+
+func readEntityId(e: ref BigEntity): int {
+    return e.id
+}
+
+func checkAutoReborrow(e: mut ref BigEntity): int {
+    // P1.6: passing `ref e` where `e: mut ref BigEntity` to `ref BigEntity`
+    return readEntityId(ref e)
+}
+
+func main(): int {
+    // P1.7: uppercase constant directly before `{` in `if` header
+    let mut flag = 0
+    if SENTINEL == 7 {
+        flag |= 4
+    }
+    if flag != 4 {
+        return 1
+    }
+
+    // P1.5: nested `if / else if` value expression
+    let largest = 1
+    let qy: f32 = -2.5 as f32
+    let sign: f32 = if largest == 0 {
+        if qy < (0.0 as f32) { -1.0 as f32 } else { 1.0 as f32 }
+    } else if largest == 1 {
+        if qy < (0.0 as f32) { -1.0 as f32 } else { 1.0 as f32 }
+    } else {
+        1.0 as f32
+    }
+    if sign >= (0.0 as f32) {
+        return 2
+    }
+
+    // P2.2: f32 inherent math methods
+    let c = (-3.5 as f32).abs().clamp(0.0 as f32, 2.0 as f32)
+    if c != (2.0 as f32) {
+        return 3
+    }
+    let root = (9.0 as f32).sqrt()
+    let lo_r: f32 = 2.99 as f32
+    let hi_r: f32 = 3.01 as f32
+    if root < lo_r || root > hi_r {
+        return 4
+    }
+
+    // P2.1: Vec.insert, Vec.remove, Vec.sortBy + Option.unwrap/expect + Result.expect
+    let mut ents = vec.Vec<BigEntity>.new()
+    ents.push(BigEntity { id: 30, payload: [0 as u64; 32], score: 1.0 as f32 })
+    ents.push(BigEntity { id: 10, payload: [0 as u64; 32], score: 2.0 as f32 })
+    ents.insert(1 as usize, BigEntity { id: 20, payload: [0 as u64; 32], score: 3.0 as f32 })
+    ents.sortBy((a: ref BigEntity, b: ref BigEntity) => a.id - b.id)
+    if ents.index(0 as usize).id != 10 || ents.index(1 as usize).id != 20 || ents.index(2 as usize).id != 30 {
+        return 5
+    }
+    let removed = ents.remove(1 as usize)
+    if removed.id != 20 || ents.len() != (2 as usize) {
+        return 6
+    }
+    let mut e0 = ents.remove(0 as usize)
+    if checkAutoReborrow(mut ref e0) != 10 {
+        return 7
+    }
+
+    let optVal = Option.Some(99).expect("must be some")
+    let optUnwrap = Option.Some(1).unwrap()
+    let resVal: Result<int, str> = Result.Ok(50)
+    if optVal + optUnwrap + resVal.expect("must be ok") != 150 {
+        return 8
+    }
+
+    // P2.2: std.bytes endianness round-trip
+    let mut buf = vec.Vec<u8>.new()
+    bytes.pushU32Le(mut ref buf, 0x12345678 as u32)
+    bytes.pushF32Le(mut ref buf, 1.5 as f32)
+    let got_u32 = bytes.readU32Le(buf.asSlice(), 0 as usize).unwrap()
+    let got_f32 = bytes.readF32Le(buf.asSlice(), 4 as usize).unwrap()
+    if got_u32 != (0x12345678 as u32) || got_f32 != (1.5 as f32) {
+        return 9
+    }
+
+    return 0
+}
+"#;
+    let cranelift = run_source("wave16-arasy-audit", source);
     assert!(
-        for_stderr.contains("O015"),
-        "expected O015 diagnostic for `for` over non-Copy array, got:\n{for_stderr}"
+        cranelift.status.success(),
+        "Cranelift wave16 failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        cranelift.status.code(),
+        String::from_utf8_lossy(&cranelift.stdout),
+        String::from_utf8_lossy(&cranelift.stderr)
     );
+    if let Some(llvm) = build_and_run_llvm("wave16-arasy-audit", source) {
+        assert!(
+            llvm.status.success(),
+            "LLVM wave16 failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            llvm.status.code(),
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
+
+    // P0.1: Cranelift `--emit obj` produces a standalone object file cleanly.
+    let dir = common::temp_dir("wave16-cranelift-emit-obj").expect("temp dir");
+    fs::create_dir_all(dir.join("src")).expect("mkdir src");
+    fs::write(
+        dir.join("arandu.toml"),
+        "schema = 1\n[package]\nname = \"objpkg\"\nversion = \"0.1.0\"\nedition = \"2026\"\n[targets.bin]\nname = \"objpkg\"\nroot = \"src/main.aru\"\n",
+    )
+    .expect("write manifest");
+    fs::write(dir.join("src/main.aru"), "func main(): int { return 0 }\n").expect("write main");
+    let obj_out = dir.join("out.o");
+    let out = common::cli_command()
+        .args([
+            "build",
+            dir.to_str().unwrap(),
+            "-b",
+            "cranelift",
+            "--emit",
+            "obj",
+            "-o",
+            obj_out.to_str().unwrap(),
+            "--no-daemon",
+        ])
+        .output()
+        .expect("run cranelift --emit obj");
+    assert!(
+        out.status.success(),
+        "cranelift --emit obj failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        fs::metadata(&obj_out).is_ok_and(|m| m.len() > 0),
+        "expected non-empty object file at {}",
+        obj_out.display()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave16_phase3_for_vec_literals_derive_ptr_and_fmt_spec() {
+    let source = r#"
+import std.alloc.vec as vec
+
+@Derive(PartialEq)
+struct Vec2 {
+    x: f32
+    y: f32
+}
+
+@Derive(Clone)
+struct Entity {
+    id: u64
+    name: String
+}
+
+enum EditorMode {
+    Edit,
+    Playing,
+}
+
+func checkPtrParam(ptr: ptr[u8]): bool {
+    let nullp: ptr[u8] = nil
+    return ptr == nullp
+}
+
+func main(): int {
+    // P1.1: `for e in vec` (Copy + index + non-Copy borrowed as `ref T` + `ref Vec<T>`)
+    let mut nums = vec.Vec<int>.new()
+    nums.push(10)
+    nums.push(20)
+    nums.push(30)
+    let mut sum = 0
+    for x in nums {
+        sum += x
+    }
+    if sum != 60 {
+        return 1
+    }
+    let mut weighted: usize = 0
+    for i, x in nums {
+        weighted += i * (x as usize)
+    }
+    // 0*10 + 1*20 + 2*30 = 80
+    if weighted != (80 as usize) {
+        return 2
+    }
+
+    let mut ents = vec.Vec<Entity>.new()
+    ents.push(Entity { id: 1, name: String.from("hero") })
+    ents.push(Entity { id: 2, name: String.from("boss") })
+    let mut id_sum: u64 = 0
+    let mut name_len: usize = 0
+    for e in ents {
+        id_sum += e.id
+        name_len += e.name.len()
+    }
+    if id_sum != 3 || name_len != 8 || ents.len() != 2 {
+        return 3
+    }
+    let ents_ref = ref ents
+    let mut id_sum2: u64 = 0
+    for e in ents_ref {
+        id_sum2 += e.id
+    }
+    if id_sum2 != 3 {
+        return 4
+    }
+
+    // P1.3: Bidirectional numeric literal inference (shifts, masks, u64 assignments)
+    let v: u64 = 0x123456789ABCDEF0
+    let lo = (v & 0xFFFFFFFF) as u32
+    let hi = ((v >> 32) & 0xFFFFFFFF) as u32
+    let bit: u64 = 1 << 40
+    let mut largest: u64 = 3
+    largest = 0
+    largest += 1
+    if lo != (0x9ABCDEF0 as u32) || hi != (0x12345678 as u32) || bit != (1099511627776 as u64) || largest != 1 {
+        return 5
+    }
+
+    // P1.4: `@Derive(PartialEq)` with `f32`, `@Derive(Clone)` with `String`, unit enum `==`
+    let a = Vec2 { x: 1.5 as f32, y: 2.5 as f32 }
+    let b = Vec2 { x: 1.5 as f32, y: 2.5 as f32 }
+    let c = Vec2 { x: 0.0 as f32, y: 2.5 as f32 }
+    if !(a == b) || a == c {
+        return 6
+    }
+    let mode = EditorMode.Edit
+    if !(mode == EditorMode.Edit) || mode == EditorMode.Playing {
+        return 7
+    }
+    let cloned = ents[0].clone()
+    if cloned.id != 1 || cloned.name.asStr() != "hero" {
+        return 8
+    }
+
+    // P1.7 (Bug 2): contextual `ptr` identifier
+    let ptr = 42
+    let nullp: ptr[u8] = nil
+    if ptr != 42 || !checkPtrParam(nullp) {
+        return 9
+    }
+
+    // P2.3: format specifiers (`:.2`, `:016x`, `:04X`, `:04d`, `:08b`)
+    let px: f32 = 3.14159 as f32
+    let py: f32 = -0.5 as f32
+    let h: u64 = 0xdeadbeef
+    let n: u32 = 0x2a
+    let d: i32 = 7
+    let bval: u32 = 42
+    let formatted: String = "pos=(${px:.2}, ${py:.2}) hex=0x${h:016x} HEX=${n:04X} dec=${d:04d} bin=${bval:08b}"
+    if formatted.asStr() != "pos=(3.14, -0.50) hex=0x00000000deadbeef HEX=002A dec=0007 bin=00101010" {
+        println(formatted.asStr())
+        return 10
+    }
+
+    return 0
+}
+"#;
+    let cranelift = run_source("wave16-phase3", source);
+    assert!(
+        cranelift.status.success(),
+        "Cranelift phase3 failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        cranelift.status.code(),
+        String::from_utf8_lossy(&cranelift.stdout),
+        String::from_utf8_lossy(&cranelift.stderr)
+    );
+    if let Some(llvm) = build_and_run_llvm("wave16-phase3", source) {
+        assert!(
+            llvm.status.success(),
+            "LLVM phase3 failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            llvm.status.code(),
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
 }

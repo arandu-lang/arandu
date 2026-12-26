@@ -205,6 +205,8 @@ pub(crate) fn synth_method_call(
         ArType::Primitive(Primitive::Float) | ArType::FloatLiteral => {
             checker.symbols.builtins.float_type
         }
+        ArType::Primitive(Primitive::F32) => checker.symbols.builtins.f32_type,
+        ArType::Primitive(Primitive::F64) => checker.symbols.builtins.f64_type,
         ArType::Slice(_) | ArType::MutSlice(_) => checker.symbols.builtins.slice_type,
         ArType::Ptr(_) => checker.symbols.builtins.ptr_type,
         _ => None,
@@ -696,7 +698,7 @@ pub(crate) fn synth_method_call(
             );
         }
         if let Some(&eff) = checker.type_info.function_effects.get(&sym) {
-            checker.current_observed_effects = checker.current_observed_effects.union(eff);
+            checker.record_observed_effect(eff, call_span);
         }
     }
     let func_ty = ArType::func(&params, ret, &checker.type_info.type_interner);

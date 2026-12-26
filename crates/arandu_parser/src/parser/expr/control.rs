@@ -251,10 +251,22 @@ impl<'a> Parser<'a> {
                     let part_start = self.mark();
                     self.advance();
                     let expr = self.parse_expr(0)?;
+                    let fmt_spec = if self.eat_name("COLON") {
+                        if self.current().kind == TokenKind::StringText {
+                            let text = SmolStr::new(self.current_text());
+                            self.advance();
+                            Some(text)
+                        } else {
+                            Some(SmolStr::new_static(""))
+                        }
+                    } else {
+                        None
+                    };
                     self.expect_name("INTERP_END")?;
                     parts.push(StringPart::Expr {
                         span: self.span_from_mark(part_start),
                         expr,
+                        fmt_spec,
                     });
                 }
                 _ => {

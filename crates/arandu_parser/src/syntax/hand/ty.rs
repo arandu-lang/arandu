@@ -115,7 +115,20 @@ fn parse_type_inner(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option<TypeE
     if cur.eat(TokenKind::KwFunc) {
         return parse_bare_func_type(ctx, cur, start);
     }
-    if cur.eat(TokenKind::KwPtr) {
+    if cur.eat(TokenKind::KwPtr)
+        || (cur
+            .peek()
+            .is_some_and(|t| t.kind == TokenKind::IdentValue && ctx.text(t) == Some("ptr"))
+            && cur
+                .peek_at(1)
+                .is_some_and(|t| t.kind == TokenKind::LBracket))
+    {
+        if cur
+            .peek()
+            .is_some_and(|t| t.kind == TokenKind::IdentValue && ctx.text(t) == Some("ptr"))
+        {
+            cur.bump();
+        }
         return parse_ptr_type(ctx, cur, start);
     }
     if cur.eat(TokenKind::Bang) {

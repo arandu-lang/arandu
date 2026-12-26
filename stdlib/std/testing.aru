@@ -170,3 +170,41 @@ public func tempDir(nonce: int): str {
         return ar_test_temp_dir(nonce)
     }
 }
+
+/// Asserts that `actual == expected` for integers, recording a structured failure on mismatch.
+public func assertEq(actual: int, expected: int): void {
+    expectEqualInt(expected, actual, "assertEq")
+}
+
+/// Asserts that `actual == expected` for `u64` values.
+public func assertEqU64(actual: u64, expected: u64): void {
+    if actual != expected {
+        expect(false, "assertEqU64: expected ${expected}, got ${actual}")
+    } else {
+        expect(true, "assertEqU64")
+    }
+}
+
+/// Asserts that `actual == expected` for `usize` values.
+public func assertEqUsize(actual: usize, expected: usize): void {
+    if actual != expected {
+        expect(false, "assertEqUsize: expected ${expected}, got ${actual}")
+    } else {
+        expect(true, "assertEqUsize")
+    }
+}
+
+/// Asserts that `actual == expected` for floating-point values.
+public func assertEqFloat(actual: float, expected: float): void {
+    expectEqualFloat(expected, actual, "assertEqFloat")
+}
+
+/// Asserts that `actual == expected` for booleans.
+public func assertEqBool(actual: bool, expected: bool): void {
+    expectEqualBool(expected, actual, "assertEqBool")
+}
+
+/// Asserts that `actual == expected` for string views.
+public func assertEqStr(actual: str, expected: str): void {
+    expectEqualStr(expected, actual, "assertEqStr")
+}

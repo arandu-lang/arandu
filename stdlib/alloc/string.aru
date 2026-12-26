@@ -676,6 +676,145 @@ public func String.clone(self: ref String): String {
     return from(asStr(self))
 }
 
+/// Formats a 64-bit floating-point value with fixed decimal precision (`${x:.2}`).
+public func String.fmtFloat(v: f64, precision: usize): String {
+    if v != v {
+        return from("NaN")
+    }
+    let mut out = withCapacity(32)
+    let mut x = v
+    if x < 0.0 {
+        unsafe { pushByteUnchecked(mut ref out, 45 as u8) }
+        x = 0.0 - x
+    }
+    if x == (1.0 / 0.0) {
+        let _ = out.pushStr("inf")
+        return out
+    }
+    let prec = if precision > 15 { 15 as usize } else { precision }
+    let mut scale: f64 = 1.0
+    let mut i: usize = 0
+    while i < prec {
+        scale = scale * 10.0
+        i = i + 1
+    }
+    let scaled = (x * scale) + 0.5
+    let total = scaled as u64
+    let scaleInt = scale as u64
+    let intPart = if prec == 0 { total } else { total / scaleInt }
+    let fracPart = if prec == 0 { 0 as u64 } else { total % scaleInt }
+
+    let mut intDigits: [24]u8 = [0 as u8; 24]
+    let mut intCount: usize = 0
+    let mut cur = intPart
+    if cur == 0 {
+        intDigits[0] = 48 as u8
+        intCount = 1
+    } else {
+        while cur > 0 && intCount < 24 {
+            intDigits[intCount] = (48 + ((cur % 10) as i32)) as u8
+            intCount = intCount + 1
+            cur = cur / 10
+        }
+    }
+    while intCount > 0 {
+        intCount = intCount - 1
+        unsafe { pushByteUnchecked(mut ref out, intDigits[intCount]) }
+    }
+    if prec > 0 {
+        unsafe { pushByteUnchecked(mut ref out, 46 as u8) }
+        let mut fracDigits: [16]u8 = [48 as u8; 16]
+        let mut rem = fracPart
+        let mut fi: usize = 0
+        while fi < prec {
+            fracDigits[fi] = (48 + ((rem % 10) as i32)) as u8
+            rem = rem / 10
+            fi = fi + 1
+        }
+        let mut j: usize = prec
+        while j > 0 {
+            j = j - 1
+            unsafe { pushByteUnchecked(mut ref out, fracDigits[j]) }
+        }
+    }
+    return out
+}
+
+/// Formats an integer value with radix (`10`, `16`, `2`), optional minimum width,
+/// uppercase hex, and zero padding (`${h:016x}`, `${n:04d}`, `${n:X}`).
+public func String.fmtInt(
+    v: u64,
+    isSigned: bool,
+    radix: usize,
+    width: usize,
+    uppercase: bool,
+    zeroPad: bool,
+): String {
+    let mut out = withCapacity(32)
+    let mut negative = false
+    let mut mag: u64 = v
+    if isSigned && radix == 10 {
+        let sv = v as i64
+        if sv < 0 {
+            negative = true
+            mag = (0 as u64) - v
+        }
+    }
+    let base: u64 = if radix == 16 {
+        16 as u64
+    } else if radix == 2 {
+        2 as u64
+    } else {
+        10 as u64
+    }
+    let mut digits: [64]u8 = [0 as u8; 64]
+    let mut count: usize = 0
+    if mag == 0 {
+        digits[0] = 48 as u8
+        count = 1
+    } else {
+        while mag > 0 && count < 64 {
+            let d = (mag % base) as u8
+            let ch = if d < 10 {
+                (48 as u8) + d
+            } else if uppercase {
+                (65 as u8) + (d - 10)
+            } else {
+                (97 as u8) + (d - 10)
+            }
+            digits[count] = ch
+            count = count + 1
+            mag = mag / base
+        }
+    }
+    let totalLen = count + (if negative { 1 as usize } else { 0 as usize })
+    let padCount = if width > totalLen { width - totalLen } else { 0 as usize }
+    if zeroPad {
+        if negative {
+            unsafe { pushByteUnchecked(mut ref out, 45 as u8) }
+        }
+        let mut p: usize = 0
+        while p < padCount {
+            unsafe { pushByteUnchecked(mut ref out, 48 as u8) }
+            p = p + 1
+        }
+    } else {
+        let mut p: usize = 0
+        while p < padCount {
+            unsafe { pushByteUnchecked(mut ref out, 32 as u8) }
+            p = p + 1
+        }
+        if negative {
+            unsafe { pushByteUnchecked(mut ref out, 45 as u8) }
+        }
+    }
+    while count > 0 {
+        count = count - 1
+        unsafe { pushByteUnchecked(mut ref out, digits[count]) }
+    }
+    return out
+}
+
 /// Allocates an owned `String` copy of this borrowed `str` slice (`"hello".toString()`).
 public func str.toString(self: str): String {
     return from(self)

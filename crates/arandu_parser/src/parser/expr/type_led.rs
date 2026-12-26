@@ -57,7 +57,7 @@ impl<'a> Parser<'a> {
     }
 
     fn looks_like_struct_literal_brace(&self) -> bool {
-        if !self.allow_block_calls || !self.at_kind_name("LBRACE") {
+        if !self.at_kind_name("LBRACE") {
             return false;
         }
         let Some(next) = self.tokens.get(self.pos + 1) else {
@@ -82,7 +82,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_type_led_expr(&mut self) -> Result<ExprId, ParseError> {
         let start = self.mark();
         let ty = self.parse_type()?;
-        if self.eat_name("LBRACE") {
+        if self.looks_like_struct_literal_brace() && self.eat_name("LBRACE") {
             let range = self.parse_struct_literal_fields()?;
             let span = self.span_from_mark(start);
             return Ok(self

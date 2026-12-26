@@ -112,9 +112,36 @@ pub(in crate::type_checker::synth::expr) fn synth_binary_expr(
             let r_expected = if !l_ty.is_literal() && l_ty.is_integer() {
                 Some(l_id)
             } else {
-                None
+                int_expected
             };
             let r_id = synth_expr_expected(checker, right_id, r_expected);
+            if let Some(vl) = checker.literal_table.var_for_expr(left_id) {
+                checker.literal_table.bind_expr(expr, vl);
+                if let Some(exp_id) = int_expected {
+                    checker.constrain_literal_var(
+                        vl,
+                        exp_id,
+                        ConstraintOrigin::BinaryOp {
+                            op_span: span,
+                            left_span: checker.pool.expr_span(left_id),
+                            right_span: checker.pool.expr_span(right_id),
+                        },
+                    );
+                }
+            }
+            if let Some(vr) = checker.literal_table.var_for_expr(right_id)
+                && let Some(target_id) = r_expected
+            {
+                checker.constrain_literal_var(
+                    vr,
+                    target_id,
+                    ConstraintOrigin::BinaryOp {
+                        op_span: span,
+                        left_span: checker.pool.expr_span(left_id),
+                        right_span: checker.pool.expr_span(right_id),
+                    },
+                );
+            }
             (l_id, r_id)
         }
         BinaryOp::Equal

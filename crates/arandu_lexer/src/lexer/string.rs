@@ -185,6 +185,8 @@ impl<'a> Lexer<'a> {
 
     fn lex_interpolation(&mut self) -> Result<(), LexError> {
         let mut brace_depth = 0usize;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
         while !self.is_at_end() {
             if self.peek() == Some('}') {
                 if brace_depth == 0 {
@@ -193,6 +195,24 @@ impl<'a> Lexer<'a> {
                 brace_depth -= 1;
                 self.lex_operator_or_punctuation()?;
                 continue;
+            }
+            if brace_depth == 0
+                && paren_depth == 0
+                && bracket_depth == 0
+                && self.peek() == Some(':')
+                && !self.starts_with("::")
+            {
+                let colon_start = self.mark();
+                self.bump_ascii(1);
+                self.push_token(TokenKind::Colon, self.span_from(colon_start), false);
+                let spec_start = self.mark();
+                while !self.is_at_end() && self.peek() != Some('}') {
+                    self.bump();
+                }
+                if self.pos > spec_start.pos {
+                    self.push_token(TokenKind::StringText, self.span_from(spec_start), false);
+                }
+                break;
             }
             let prev_pos = self.pos;
             self.skip_whitespace(brace_depth == 0);
@@ -206,8 +226,13 @@ impl<'a> Lexer<'a> {
             } else if self.peek() == Some('"') && !self.starts_with("\"\"\"") {
                 self.lex_string(true)?;
             } else {
-                if self.peek() == Some('{') {
-                    brace_depth += 1;
+                match self.peek() {
+                    Some('{') => brace_depth += 1,
+                    Some('(') => paren_depth += 1,
+                    Some(')') => paren_depth = paren_depth.saturating_sub(1),
+                    Some('[') => bracket_depth += 1,
+                    Some(']') => bracket_depth = bracket_depth.saturating_sub(1),
+                    _ => {}
                 }
                 self.lex_next_token()?;
             }

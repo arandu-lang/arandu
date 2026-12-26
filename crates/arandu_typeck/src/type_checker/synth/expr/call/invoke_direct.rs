@@ -130,7 +130,7 @@ pub(super) fn synth_direct_symbol_call(
                 );
             }
             if let Some(&eff) = checker.type_info.function_effects.get(&sym_id) {
-                checker.current_observed_effects = checker.current_observed_effects.union(eff);
+                checker.record_observed_effect(eff, span);
             }
         }
 
@@ -249,9 +249,7 @@ pub(super) fn synth_direct_symbol_call(
 
         // A call through a function value may reach any function of its type.
         if !is_direct {
-            checker.current_observed_effects = checker
-                .current_observed_effects
-                .union(arandu_middle::EffectFlags::ANY_CALL);
+            checker.record_observed_effect(arandu_middle::EffectFlags::ANY_CALL, span);
         }
 
         let is_variadic =

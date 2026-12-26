@@ -451,8 +451,20 @@ fn dump_interpolated_string(pool: &AstPool, span: Span, parts: &[StringPart]) ->
         .iter()
         .map(|part| match part {
             StringPart::Text { span, text } => format!("Text {}(\"{text}\")", dump_span(*span)),
-            StringPart::Expr { span, expr } => {
-                format!("Expr {}({})", dump_span(*span), dump_expr(pool, *expr))
+            StringPart::Expr {
+                span,
+                expr,
+                fmt_spec,
+            } => {
+                if let Some(spec) = fmt_spec {
+                    format!(
+                        "Expr {}({}:{spec})",
+                        dump_span(*span),
+                        dump_expr(pool, *expr)
+                    )
+                } else {
+                    format!("Expr {}({})", dump_span(*span), dump_expr(pool, *expr))
+                }
             }
         })
         .collect::<Vec<_>>()

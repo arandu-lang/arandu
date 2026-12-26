@@ -1,0 +1,123 @@
+//! Binary serialization and endianness helpers for byte buffers.
+//!
+//! ## Overview
+//!
+//! `std.bytes` provides little-endian and big-endian writers/readers for
+//! `Vec<u8>` and `[]u8` slices so binary formats, wire protocols, and save
+//! files do not have to duplicate bit-shifting boilerplate.
+//!
+//! ## Platform
+//! `native` · `wasm32` · `bare-metal`
+
+module std.bytes
+
+import std.alloc.vec as vec
+import std.core.num as num
+
+/// Appends a `u16` in little-endian byte order to `buf`.
+public func pushU16Le(buf: mut ref vec.Vec<u8>, v: u16): void {
+    buf.push((v & (0xFF as u16)) as u8)
+    buf.push(((v >> (8 as u16)) & (0xFF as u16)) as u8)
+}
+
+/// Appends a `u32` in little-endian byte order to `buf`.
+public func pushU32Le(buf: mut ref vec.Vec<u8>, v: u32): void {
+    buf.push((v & (0xFF as u32)) as u8)
+    buf.push(((v >> (8 as u32)) & (0xFF as u32)) as u8)
+    buf.push(((v >> (16 as u32)) & (0xFF as u32)) as u8)
+    buf.push(((v >> (24 as u32)) & (0xFF as u32)) as u8)
+}
+
+/// Appends an `i32` in little-endian byte order to `buf`.
+public func pushI32Le(buf: mut ref vec.Vec<u8>, v: i32): void {
+    pushU32Le(buf, v as u32)
+}
+
+/// Appends a `u64` in little-endian byte order to `buf`.
+public func pushU64Le(buf: mut ref vec.Vec<u8>, v: u64): void {
+    pushU32Le(buf, (v & (0xFFFFFFFF as u64)) as u32)
+    pushU32Le(buf, ((v >> (32 as u64)) & (0xFFFFFFFF as u64)) as u32)
+}
+
+/// Appends an `i64` in little-endian byte order to `buf`.
+public func pushI64Le(buf: mut ref vec.Vec<u8>, v: i64): void {
+    pushU64Le(buf, v as u64)
+}
+
+/// Appends an IEEE-754 `f32` in little-endian byte order to `buf`.
+public func pushF32Le(buf: mut ref vec.Vec<u8>, v: f32): void {
+    pushU32Le(buf, num.f32ToBits(v))
+}
+
+/// Appends an IEEE-754 `f64` in little-endian byte order to `buf`.
+public func pushF64Le(buf: mut ref vec.Vec<u8>, v: f64): void {
+    pushU64Le(buf, num.f64ToBits(v))
+}
+
+/// Appends a `u16` in big-endian byte order to `buf`.
+public func pushU16Be(buf: mut ref vec.Vec<u8>, v: u16): void {
+    buf.push(((v >> (8 as u16)) & (0xFF as u16)) as u8)
+    buf.push((v & (0xFF as u16)) as u8)
+}
+
+/// Appends a `u32` in big-endian byte order to `buf`.
+public func pushU32Be(buf: mut ref vec.Vec<u8>, v: u32): void {
+    buf.push(((v >> (24 as u32)) & (0xFF as u32)) as u8)
+    buf.push(((v >> (16 as u32)) & (0xFF as u32)) as u8)
+    buf.push(((v >> (8 as u32)) & (0xFF as u32)) as u8)
+    buf.push((v & (0xFF as u32)) as u8)
+}
+
+/// Appends a `u64` in big-endian byte order to `buf`.
+public func pushU64Be(buf: mut ref vec.Vec<u8>, v: u64): void {
+    pushU32Be(buf, ((v >> (32 as u64)) & (0xFFFFFFFF as u64)) as u32)
+    pushU32Be(buf, (v & (0xFFFFFFFF as u64)) as u32)
+}
+
+/// Reads a little-endian `u16` from `data` starting at `offset`, or `None` if out of bounds.
+public func readU16Le(data: []u8, offset: usize): Option<u16> {
+    if offset + 2 > data.len {
+        return Option.None
+    }
+    let b0 = data[offset] as u16
+    let b1 = data[offset + 1] as u16
+    return Option.Some(b0 | (b1 << (8 as u16)))
+}
+
+/// Reads a little-endian `u32` from `data` starting at `offset`, or `None` if out of bounds.
+public func readU32Le(data: []u8, offset: usize): Option<u32> {
+    if offset + 4 > data.len {
+        return Option.None
+    }
+    let b0 = data[offset] as u32
+    let b1 = data[offset + 1] as u32
+    let b2 = data[offset + 2] as u32
+    let b3 = data[offset + 3] as u32
+    return Option.Some(b0 | (b1 << (8 as u32)) | (b2 << (16 as u32)) | (b3 << (24 as u32)))
+}
+
+/// Reads a little-endian `u64` from `data` starting at `offset`, or `None` if out of bounds.
+public func readU64Le(data: []u8, offset: usize): Option<u64> {
+    if offset + 8 > data.len {
+        return Option.None
+    }
+    let lo = readU32Le(data, offset).unwrapOr(0 as u32) as u64
+    let hi = readU32Le(data, offset + 4).unwrapOr(0 as u32) as u64
+    return Option.Some(lo | (hi << (32 as u64)))
+}
+
+/// Reads a little-endian IEEE-754 `f32` from `data` starting at `offset`, or `None` if out of bounds.
+public func readF32Le(data: []u8, offset: usize): Option<f32> {
+    if let Some(bits) = readU32Le(data, offset) {
+        return Option.Some(num.f32FromBits(bits))
+    }
+    return Option.None
+}
+
+/// Reads a little-endian IEEE-754 `f64` from `data` starting at `offset`, or `None` if out of bounds.
+public func readF64Le(data: []u8, offset: usize): Option<f64> {
+    if let Some(bits) = readU64Le(data, offset) {
+        return Option.Some(num.f64FromBits(bits))
+    }
+    return Option.None
+}

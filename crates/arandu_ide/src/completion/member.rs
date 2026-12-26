@@ -271,6 +271,8 @@ fn named_symbol_of(tc: &TypeCheckResult, ty: &ArType) -> Option<SymbolId> {
         ArType::Primitive(Primitive::Float) | ArType::FloatLiteral => {
             tc.symbols.builtins.float_type
         }
+        ArType::Primitive(Primitive::F32) => tc.symbols.builtins.f32_type,
+        ArType::Primitive(Primitive::F64) => tc.symbols.builtins.f64_type,
         ArType::Slice(_) => tc.symbols.builtins.slice_type,
         _ => None,
     }

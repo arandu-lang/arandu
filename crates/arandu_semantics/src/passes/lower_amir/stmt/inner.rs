@@ -491,27 +491,202 @@ impl LowerCtx<'_> {
                     } else {
                         // Only a unit compiled without `std.core.range` has
                         // a built-in range type; its values have no fields.
-                        if matches!(
-                            self.resolve_ty(self.hir.pool.expr(*iterable).ty),
-                            ArType::Range(_)
-                        ) {
+                        let iter_expr_ty_id = self.hir.pool.expr(*iterable).ty;
+                        let iter_expr_ty = self.resolve_ty(iter_expr_ty_id);
+                        if matches!(iter_expr_ty, ArType::Range(_)) {
                             return Err(crate::passes::lower_amir::amir_unsupported(
                                 span,
                                 "looping over a range value without `std.core.range`",
                                 "write the range in the loop: `for i in start..end`",
                             ));
                         }
-                        let iter_op = self.lower_expr(*iterable, None, symbols)?;
-                        let zero = self.intern_literal_int("0");
-                        (
-                            Some(iter_op),
-                            AmirOperand::Constant(zero),
-                            None,
-                            arandu_middle::types::TypeInterner::preinterned_primitive(
-                                Primitive::Int,
-                            ),
-                            false,
-                        )
+                        let (peeled_ty, is_ref_iter) = match iter_expr_ty {
+                            ArType::Ref(inner) | ArType::RefMut(inner) => {
+                                (self.resolve_ty(inner), true)
+                            }
+                            other => (other, false),
+                        };
+                        let vec_elem_ty = match peeled_ty {
+                            ArType::Named(sym, args) if symbols.builtins.vec == Some(sym) => self
+                                .tc
+                                .type_info
+                                .type_interner
+                                .type_args(args)
+                                .first()
+                                .copied(),
+                            _ => None,
+                        };
+                        if let Some(elem_ty_id) = vec_elem_ty {
+                            let vec_ref_ty_id = if is_ref_iter {
+                                iter_expr_ty_id
+                            } else {
+                                self.intern_ty(ArType::Ref(iter_expr_ty_id))
+                            };
+                            let vec_ref_op = if is_ref_iter {
+                                self.lower_expr(*iterable, None, symbols)?
+                            } else if let Ok(place) = self.lower_expr_to_place(*iterable, symbols) {
+                                let ref_tmp = self.new_temp_id(vec_ref_ty_id);
+                                self.emit_assign_temp(ref_tmp, AmirRvalue::Borrow(place));
+                                AmirOperand::Copy(ref_tmp)
+                            } else {
+                                let val = self.lower_expr(*iterable, None, symbols)?;
+                                let tmp_local = self.new_compiler_local_id(iter_expr_ty_id, span);
+                                self.emit_store_place(
+                                    AmirPlace {
+                                        local: tmp_local,
+                                        projections: smallvec::SmallVec::new(),
+                                    },
+                                    val,
+                                )?;
+                                let ref_tmp = self.new_temp_id(vec_ref_ty_id);
+                                self.emit_assign_temp(
+                                    ref_tmp,
+                                    AmirRvalue::Borrow(AmirPlace {
+                                        local: tmp_local,
+                                        projections: smallvec::SmallVec::new(),
+                                    }),
+                                );
+                                AmirOperand::Copy(ref_tmp)
+                            };
+                            let (Some(data_field), Some(len_field)) = (
+                                self.resolve_field_symbol(&peeled_ty, "data"),
+                                self.resolve_field_symbol(&peeled_ty, "len"),
+                            ) else {
+                                return Err(Diagnostic::ice(
+                                    crate::diagnostics::DiagCode::ICEL001,
+                                    "Vec missing `data` or `len` field for `for` loop",
+                                    span,
+                                ));
+                            };
+                            let vec_ref_local = self.new_compiler_local_id(vec_ref_ty_id, span);
+                            self.emit_store_place(
+                                AmirPlace {
+                                    local: vec_ref_local,
+                                    projections: smallvec::SmallVec::new(),
+                                },
+                                vec_ref_op,
+                            )?;
+                            let data_ty_id = self.intern_ty(ArType::Ptr(elem_ty_id));
+                            let usize_ty_id =
+                                arandu_middle::types::TypeInterner::preinterned_primitive(
+                                    Primitive::USize,
+                                );
+                            let data_op = self.load_place(
+                                &AmirPlace {
+                                    local: vec_ref_local,
+                                    projections: smallvec::smallvec![
+                                        crate::amir::AmirProjection::Deref,
+                                        crate::amir::AmirProjection::Field(data_field),
+                                    ],
+                                },
+                                data_ty_id,
+                            )?;
+                            let len_op = self.load_place(
+                                &AmirPlace {
+                                    local: vec_ref_local,
+                                    projections: smallvec::smallvec![
+                                        crate::amir::AmirProjection::Deref,
+                                        crate::amir::AmirProjection::Field(len_field),
+                                    ],
+                                },
+                                usize_ty_id,
+                            )?;
+                            let slice_ty_id = self.intern_ty(ArType::Slice(elem_ty_id));
+                            let slice_tmp = self.new_temp_id(slice_ty_id);
+                            self.emit_assign_temp(
+                                slice_tmp,
+                                AmirRvalue::SliceView {
+                                    owner: vec_ref_op,
+                                    data: data_op,
+                                    len: len_op,
+                                },
+                            );
+                            let zero = self.intern_literal_int("0");
+                            (
+                                Some(AmirOperand::Copy(slice_tmp)),
+                                AmirOperand::Constant(zero),
+                                Some(len_op),
+                                usize_ty_id,
+                                false,
+                            )
+                        } else {
+                            let iter_op = if is_ref_iter
+                                && matches!(peeled_ty, ArType::Slice(_) | ArType::MutSlice(_))
+                            {
+                                let ref_op = self.lower_expr(*iterable, None, symbols)?;
+                                let ref_local = self.new_compiler_local_id(iter_expr_ty_id, span);
+                                self.emit_store_place(
+                                    AmirPlace {
+                                        local: ref_local,
+                                        projections: smallvec::SmallVec::new(),
+                                    },
+                                    ref_op,
+                                )?;
+                                let inner_ty_id = match self.resolve_ty(iter_expr_ty_id) {
+                                    ArType::Ref(i) | ArType::RefMut(i) => i,
+                                    _ => iter_expr_ty_id,
+                                };
+                                self.load_place(
+                                    &AmirPlace {
+                                        local: ref_local,
+                                        projections: smallvec::smallvec![
+                                            crate::amir::AmirProjection::Deref
+                                        ],
+                                    },
+                                    inner_ty_id,
+                                )?
+                            } else if !is_ref_iter
+                                && matches!(peeled_ty, ArType::Array(_, _))
+                                && !self.tc.type_info.is_copy(iter_expr_ty_id)
+                            {
+                                // Borrow non-Copy arrays in place rather than moving them.
+                                let ref_ty_id = self.intern_ty(ArType::Ref(iter_expr_ty_id));
+                                if let Ok(place) = self.lower_expr_to_place(*iterable, symbols) {
+                                    let ref_tmp = self.new_temp_id(ref_ty_id);
+                                    self.emit_assign_temp(ref_tmp, AmirRvalue::Borrow(place));
+                                    AmirOperand::Copy(ref_tmp)
+                                } else {
+                                    let val = self.lower_expr(*iterable, None, symbols)?;
+                                    let tmp_local =
+                                        self.new_compiler_local_id(iter_expr_ty_id, span);
+                                    self.emit_store_place(
+                                        AmirPlace {
+                                            local: tmp_local,
+                                            projections: smallvec::SmallVec::new(),
+                                        },
+                                        val,
+                                    )?;
+                                    let ref_tmp = self.new_temp_id(ref_ty_id);
+                                    self.emit_assign_temp(
+                                        ref_tmp,
+                                        AmirRvalue::Borrow(AmirPlace {
+                                            local: tmp_local,
+                                            projections: smallvec::SmallVec::new(),
+                                        }),
+                                    );
+                                    AmirOperand::Copy(ref_tmp)
+                                }
+                            } else {
+                                self.lower_expr(*iterable, None, symbols)?
+                            };
+                            let zero = self.intern_literal_int("0");
+                            let fixed_bound = match peeled_ty {
+                                ArType::Array(n, _) => {
+                                    let n_lit = self.intern_literal_int(n.to_string());
+                                    Some(AmirOperand::Constant(n_lit))
+                                }
+                                _ => None,
+                            };
+                            (
+                                Some(iter_op),
+                                AmirOperand::Constant(zero),
+                                fixed_bound,
+                                arandu_middle::types::TypeInterner::preinterned_primitive(
+                                    Primitive::Int,
+                                ),
+                                false,
+                            )
+                        }
                     };
                 let idx_local = self.new_compiler_local_id(index_ty, span);
                 self.emit_store_place(
@@ -522,7 +697,37 @@ impl LowerCtx<'_> {
                     start,
                 )?;
 
+                let bindings_slice_pre = self.hir.pool.for_bindings_list(*bindings);
+                let elem_binding_pre = if bindings_slice_pre.len() >= 2 {
+                    bindings_slice_pre.get(1)
+                } else {
+                    bindings_slice_pre.first()
+                };
+                let is_borrowed_elem_pre = iter_op.is_some()
+                    && elem_binding_pre
+                        .is_some_and(|b| matches!(self.resolve_ty(b.ty), ArType::Ref(_)));
                 let len_local = self.new_compiler_local_id(index_ty, span);
+                let iter_storage = if let Some(base) = iter_op {
+                    let base_ty = self.operand_type(&base);
+                    let base_is_ref = matches!(base_ty, ArType::Ref(_) | ArType::RefMut(_));
+                    if is_borrowed_elem_pre || base_is_ref {
+                        let base_ty_id = self.intern_ty(base_ty);
+                        let local = self.new_compiler_local_id(base_ty_id, span);
+                        self.locals[local.as_usize()].is_memory = true;
+                        self.emit_store_place(
+                            AmirPlace {
+                                local,
+                                projections: smallvec::SmallVec::new(),
+                            },
+                            base,
+                        )?;
+                        Some((local, base_is_ref))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let bound = if let Some(bound) = bound {
                     bound
                 } else if let Some(iter_op) = iter_op {
@@ -615,7 +820,12 @@ impl LowerCtx<'_> {
                     bindings_slice.first()
                 };
                 if let Some(binding) = element {
-                    if iter_op.is_some() && !self.tc.type_info.is_copy(binding.ty) {
+                    let is_borrowed_elem =
+                        iter_op.is_some() && matches!(self.resolve_ty(binding.ty), ArType::Ref(_));
+                    if iter_op.is_some()
+                        && !is_borrowed_elem
+                        && !self.tc.type_info.is_copy(binding.ty)
+                    {
                         return Err(Diagnostic::error(
                             crate::DiagCode::O015MoveOutOfIndex,
                             "cannot move a non-Copy element out of an indexed container in `for` loop",
@@ -632,18 +842,60 @@ impl LowerCtx<'_> {
                         });
                     let idx_op2 = self.read_variable_source(idx_local)?;
                     let elem_temp = self.new_temp_id(binding.ty);
-                    self.emit_assign_temp(
-                        elem_temp,
-                        if let Some(base) = iter_op {
+                    if let Some((iter_local, base_is_ref)) = iter_storage {
+                        if is_borrowed_elem {
+                            let mut projections = smallvec::SmallVec::new();
+                            if base_is_ref {
+                                projections.push(crate::amir::AmirProjection::Deref);
+                            }
+                            projections.push(crate::amir::AmirProjection::Index {
+                                index: idx_op2,
+                                in_bounds: true,
+                            });
+                            self.emit_assign_temp(
+                                elem_temp,
+                                AmirRvalue::Borrow(AmirPlace {
+                                    local: iter_local,
+                                    projections,
+                                }),
+                            );
+                        } else if base_is_ref {
+                            let loaded = self.load_place(
+                                &AmirPlace {
+                                    local: iter_local,
+                                    projections: smallvec::smallvec![
+                                        crate::amir::AmirProjection::Deref,
+                                        crate::amir::AmirProjection::Index {
+                                            index: idx_op2,
+                                            in_bounds: true,
+                                        },
+                                    ],
+                                },
+                                binding.ty,
+                            )?;
+                            self.emit_assign_temp(elem_temp, AmirRvalue::Use(loaded));
+                        } else if let Some(base) = iter_op {
+                            self.emit_assign_temp(
+                                elem_temp,
+                                AmirRvalue::IndexAccess {
+                                    base,
+                                    index: idx_op2,
+                                    in_bounds: false,
+                                },
+                            );
+                        }
+                    } else if let Some(base) = iter_op {
+                        self.emit_assign_temp(
+                            elem_temp,
                             AmirRvalue::IndexAccess {
                                 base,
                                 index: idx_op2,
                                 in_bounds: false,
-                            }
-                        } else {
-                            AmirRvalue::Use(idx_op2)
-                        },
-                    );
+                            },
+                        );
+                    } else {
+                        self.emit_assign_temp(elem_temp, AmirRvalue::Use(idx_op2));
+                    }
                     let consumed = self.consume_operand(AmirOperand::Copy(elem_temp))?;
                     self.write_variable_source(local_id, consumed)?;
                 }

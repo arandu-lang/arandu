@@ -177,12 +177,24 @@ pub(super) fn lower_interpolated_string(
                         hir_parts.push(HirStringPart::Text(text.clone()));
                     }
                     arandu_parser::StringPart::Expr {
-                        expr: inner_expr, ..
+                        expr: inner_expr,
+                        fmt_spec,
+                        ..
                     } => {
                         has_expr = true;
                         let lowered = super::lower_expr(type_check, pool, hir_pool, *inner_expr)?;
-                        let wrapped = super::text::wrap_user_to_str(type_check, hir_pool, lowered);
-                        let wrapped = super::text::wrap_user_display(type_check, hir_pool, wrapped);
+                        let wrapped = if let Some(spec) = fmt_spec {
+                            super::text::wrap_fmt_spec(
+                                type_check,
+                                hir_pool,
+                                lowered,
+                                spec.as_str(),
+                                pool.expr_span(*inner_expr),
+                            )
+                        } else {
+                            let w = super::text::wrap_user_to_str(type_check, hir_pool, lowered);
+                            super::text::wrap_user_display(type_check, hir_pool, w)
+                        };
                         hir_parts.push(HirStringPart::Expr(wrapped));
                     }
                 }
@@ -196,7 +208,22 @@ pub(super) fn lower_interpolated_string(
                     || Diagnostic::ice(crate::DiagCode::ICEL001, "`String.from` is missing", span),
                 )?
             } else if has_expr {
-                HirExprKind::StringInterp { parts: hir_parts }
+                let span = pool.expr_span(expr);
+                let mut viewed = Vec::with_capacity(hir_parts.len());
+                for part in hir_parts {
+                    viewed.push(match part {
+                        HirStringPart::Expr(value)
+                            if super::text::is_string(type_check, hir_pool.expr(value).ty) =>
+                        {
+                            HirStringPart::Expr(
+                                super::text::string_view(type_check, hir_pool, value, span)
+                                    .unwrap_or(value),
+                            )
+                        }
+                        other => other,
+                    });
+                }
+                HirExprKind::StringInterp { parts: viewed }
             } else {
                 // Pure text — collapse segments into a single Str literal.
                 let combined = match hir_parts.as_slice() {

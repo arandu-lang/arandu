@@ -50,25 +50,48 @@ pub(super) fn check_for_stmt(
             let iterable_ty_id = super::super::super::synth::synth_expr(checker, *iterable);
             let iterable_ty = checker.resolve(iterable_ty_id);
             let range = crate::type_checker::synth::expr_range::range_parts(checker, &iterable_ty);
-            let elem_ty = match &iterable_ty {
+            let peeled_iterable = match &iterable_ty {
+                ArType::Ref(inner) | ArType::RefMut(inner) => checker.resolve(*inner),
+                _ => iterable_ty.clone(),
+            };
+            let is_container = range.is_none();
+            let raw_elem_ty = match &peeled_iterable {
                 _ if range.is_some() => checker.resolve(range.map_or(iterable_ty_id, |r| r.0)),
                 ArType::Array(_, inner)
                 | ArType::ConstArray(_, inner)
                 | ArType::Slice(inner)
                 | ArType::MutSlice(inner)
                 | ArType::Range(inner) => checker.type_info.type_interner.resolve(*inner),
+                ArType::Named(sym, args) if checker.symbols.builtins.vec == Some(*sym) => checker
+                    .type_info
+                    .type_interner
+                    .type_args(*args)
+                    .first()
+                    .map(|id| checker.resolve(*id))
+                    .unwrap_or(ArType::Error),
                 ArType::Error => ArType::Error,
                 _ => {
                     checker.diagnostics.push(crate::Diagnostic::error(
                         crate::DiagCode::T005OperatorNotApplicable,
                         format!(
-                            "expected array, slice, or range, found '{}'",
+                            "expected array, slice, Vec, or range, found '{}'",
                             iterable_ty.display(&checker.symbols, &checker.type_info.type_interner)
                         ),
                         checker.pool.expr_span(*iterable),
                     ));
                     ArType::Error
                 }
+            };
+            let raw_elem_ty_id = checker.intern(raw_elem_ty);
+            // Non-Copy elements in a container cannot be moved out on each iteration
+            // without double-freeing the container; borrow each element as `ref T`.
+            let elem_ty_id = if is_container
+                && !checker.resolve(raw_elem_ty_id).is_error()
+                && !checker.type_info.is_copy(raw_elem_ty_id)
+            {
+                checker.intern(ArType::Ref(raw_elem_ty_id))
+            } else {
+                raw_elem_ty_id
             };
             // `for x in xs` binds each element; `for i, x in xs` also binds
             // its position, a `usize` counted from zero (Go's `range`).
@@ -85,7 +108,6 @@ pub(super) fn check_for_stmt(
                     .with_hint("write `for x in xs` or `for i, x in xs`"),
                 );
             }
-            let elem_ty_id = checker.intern(elem_ty);
             let position_ty_id = checker.intern(ArType::Primitive(Primitive::USize));
             let types: &[arandu_middle::types::type_interner::TypeId] = if bindings.len() >= 2 {
                 &[position_ty_id, elem_ty_id]

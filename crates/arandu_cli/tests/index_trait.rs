@@ -917,3 +917,313 @@ func main(): int {
         );
     }
 }
+
+#[test]
+fn pirarucu_ref_enum_payload_mut_ref_loop_fs_effects_and_stdin_readline() {
+    let source = r#"
+import std.fs as fs
+import std.io as io
+import std.alloc.vec as vec
+
+enum SqlVal {
+    Null,
+    Int(i64),
+    Text(String),
+}
+
+func readStrLe(data: []u8, pos: mut ref usize): String {
+    let start = *pos
+    *pos = start + (3 as usize)
+    return String.from("abc")
+}
+
+// Gap 4: fs.readToBytes / fs.writeBytes do NOT require `Foreign` effect.
+@Effects(FileRead)
+func checkReadOnlyEffect(path: str): bool {
+    let _ = fs.readToBytes(path)
+    return true
+}
+
+@Effects(FileWrite)
+func checkWriteOnlyEffect(path: str, data: []u8): bool {
+    let _ = fs.writeBytes(path, data)
+    return true
+}
+
+func main(): int {
+    // Bug 1: `if let Enum.Variant(x) = ref val` on enum with non-Copy String payload
+    let val = SqlVal.Int(30 as i64)
+    let mut got: i64 = -1
+    if let SqlVal.Int(x) = ref val {
+        got = x
+    }
+    if got != 30 {
+        return 1
+    }
+
+    // Bug 2: reading scalar `pos` BEFORE `mut ref pos` inside a loop must reload from memory
+    let arr: [16]u8 = [0 as u8; 16]
+    let data = arr[0..16]
+    let mut pos: usize = 0
+    let mut i: usize = 0
+    let mut before_sum: usize = 0
+    let mut after_sum: usize = 0
+    while i < 3 {
+        let before = pos
+        let s = readStrLe(data, mut ref pos)
+        let after = pos
+        let _ = s.len()
+        before_sum += before
+        after_sum += after
+        i += 1
+    }
+    // before: 0 + 3 + 6 = 9; after: 3 + 6 + 9 = 18
+    if before_sum != 9 || after_sum != 18 || pos != 9 {
+        return 2
+    }
+
+    // Gap 3: Stdin.readLine() reads lines and returns Ok(None) on EOF
+    let stdin_h = io.stdin()
+    let line1 = match stdin_h.readLine() {
+        Ok(opt) => opt,
+        Err(_) => { return 3 }
+    }
+    let line2 = match stdin_h.readLine() {
+        Ok(opt) => opt,
+        Err(_) => { return 4 }
+    }
+    let line3 = match stdin_h.readLine() {
+        Ok(opt) => opt,
+        Err(_) => { return 5 }
+    }
+    let s1 = match line1 {
+        Some(s) => s,
+        None => { return 6 }
+    }
+    let s2 = match line2 {
+        Some(s) => s,
+        None => { return 7 }
+    }
+    if s1.asStr() != "SELECT 1;" || s2.asStr() != "SELECT 2;" {
+        return 8
+    }
+    if let Option.Some(_) = line3 {
+        return 9
+    }
+
+    return 0
+}
+"#;
+    let dir = common::temp_dir("pirarucu-e2e").expect("temp dir");
+    let src = dir.join("main.aru");
+    fs::write(&src, source).expect("write source");
+    let mut child = common::cli_command()
+        .args(["run", src.to_str().unwrap(), "--no-daemon"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn arandu run");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().expect("stdin");
+        stdin
+            .write_all(b"SELECT 1;\r\nSELECT 2;\n")
+            .expect("write stdin");
+    }
+    let out = child.wait_with_output().expect("wait output");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "Pirarucu E2E failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn tamandua_and_pirarucu_nested_getmut_vec_index_tcp_connect_addr_and_net_effects() {
+    let source = r#"
+import std.alloc.vec as vec
+import std.net as net
+
+struct Pool {
+    backends: vec.Vec<usize>
+}
+
+// Verify `std.net` does NOT leak `Foreign` effect — only `Net` is required.
+@Effects(Net)
+func checkNetOnlyEffect(): bool {
+    let bad_addr = net.SocketAddr.new("127.0.0.1", 1)
+    let _ = net.TcpStream.connectAddr(bad_addr)
+    return true
+}
+
+func main(): int {
+    // 1. Pirarucu: Vec<Vec<usize>> + getMut + push
+    let mut groups = vec.Vec<vec.Vec<usize>>.new()
+    groups.push(vec.Vec<usize>.new())
+    if let Option.Some(mem) = groups.getMut(0 as usize) {
+        mem.push(42 as usize)
+        mem.push(77 as usize)
+    }
+    if groups[0].len() != (2 as usize) || groups[0][0] != (42 as usize) || groups[0][1] != (77 as usize) {
+        return 1
+    }
+
+    // 2. Tamandua: Vec<Pool> + getMut + pool.backends.set + nested Vec index
+    let mut pools = vec.Vec<Pool>.new()
+    let mut b = vec.Vec<usize>.new()
+    b.push(10 as usize)
+    b.push(20 as usize)
+    pools.push(Pool { backends: b })
+    if let Option.Some(pool) = pools.getMut(0 as usize) {
+        pool.backends.set(0 as usize, 99 as usize)
+        if let Option.Some(slot) = pool.backends.getMut(1 as usize) {
+            *slot = 123 as usize
+        }
+    }
+    if pools[0].backends[0] != (99 as usize) || pools[0].backends[1] != (123 as usize) {
+        return 2
+    }
+
+    // 3. `unwrap()` on `getMut` also propagates mutations cleanly
+    let m = groups.getMut(0 as usize).unwrap()
+    m.push(88 as usize)
+    if groups[0].len() != (3 as usize) || groups[0][2] != (88 as usize) {
+        return 3
+    }
+
+    return 0
+}
+"#;
+    let cranelift = run_source("tamandua-pirarucu-getmut", source);
+    assert!(
+        cranelift.status.success(),
+        "Cranelift tamandua/pirarucu getMut failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        cranelift.status.code(),
+        String::from_utf8_lossy(&cranelift.stdout),
+        String::from_utf8_lossy(&cranelift.stderr)
+    );
+    if let Some(llvm) = build_and_run_llvm("tamandua-pirarucu-getmut", source) {
+        assert!(
+            llvm.status.success(),
+            "LLVM tamandua/pirarucu getMut failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            llvm.status.code(),
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
+}
+
+#[test]
+fn aratu_mutum_sarapo_append_utf8_and_interp_ref_str() {
+    let dir = common::temp_dir("aratu-mutum-sarapo").expect("temp dir");
+    let source = r#"
+import std.fs as fs
+import std.alloc.vec as vec
+
+func takeRefStr(s: ref str): usize {
+    return (*s).len()
+}
+
+@Effects(FileWrite, FileRead)
+func checkAppend(dirPath: str): int {
+    let .Ok(mut d) = fs.Dir.open(dirPath) else {
+        return 10
+    }
+    let _ = match d.writeFile("log.txt", "line1\n") {
+        Ok(n) => n,
+        Err(_) => { return 11 }
+    }
+    let _ = match d.appendFile("log.txt", "line2\n") {
+        Ok(n) => n,
+        Err(_) => { return 12 }
+    }
+    let _ = match d.appendFile("log.txt", "line3\n") {
+        Ok(n) => n,
+        Err(_) => { return 13 }
+    }
+    let _, _ = d.close()
+    return 0
+}
+
+func main(): int {
+    // 1. mutum: String.fromUtf8 preserves multibyte UTF-8 ("café ação ç") and rejects invalid bytes
+    let mut utf8_bytes = vec.Vec<u8>.new()
+    // "café" = 63 61 66 C3 A9
+    utf8_bytes.push(0x63 as u8)
+    utf8_bytes.push(0x61 as u8)
+    utf8_bytes.push(0x66 as u8)
+    utf8_bytes.push(0xC3 as u8)
+    utf8_bytes.push(0xA9 as u8)
+    let ok_s = match String.fromUtf8(utf8_bytes.asSlice()) {
+        Ok(s) => s,
+        Err(_) => { return 1 }
+    }
+    if ok_s.asStr() != "café" || ok_s.len() != (5 as usize) {
+        return 2
+    }
+
+    let mut bad_bytes = vec.Vec<u8>.new()
+    bad_bytes.push(0x61 as u8)
+    bad_bytes.push(0xFF as u8)
+    bad_bytes.push(0x62 as u8)
+    match String.fromUtf8(bad_bytes.asSlice()) {
+        Ok(_) => { return 3 }
+        Err(e) => {
+            if e.validUpTo() != (1 as usize) {
+                return 4
+            }
+        }
+    }
+    let lossy = String.fromUtf8Lossy(bad_bytes.asSlice())
+    if lossy.len() != (5 as usize) {
+        return 5
+    }
+
+    // 2. sarapo: temporary interpolated string passed directly to `ref str` in a loop (no double-free)
+    let mut total: usize = 0
+    let mut i = 0
+    while i < 5 {
+        total += takeRefStr(ref "row=${i}")
+        total += takeRefStr("row=${i}")
+        i += 1
+    }
+    if total != (50 as usize) {
+        return 6
+    }
+
+    // 3. aratu: O(1) append via OpenOptions.appendOnly() / Dir.appendFile()
+    let rc = checkAppend(".")
+    if rc != 0 {
+        return rc
+    }
+    let content = match fs.readToString("log.txt") {
+        Ok(s) => s,
+        Err(_) => { return 14 }
+    }
+    if content.asStr() != "line1\nline2\nline3\n" {
+        return 15
+    }
+
+    return 0
+}
+"#;
+    let src = dir.join("main.aru");
+    fs::write(&src, source).expect("write source");
+    let out = common::cli_command()
+        .current_dir(&dir)
+        .args(["run", src.to_str().unwrap(), "--no-daemon"])
+        .output()
+        .expect("run aratu-mutum-sarapo");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "aratu/mutum/sarapo E2E failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

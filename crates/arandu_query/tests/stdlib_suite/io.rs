@@ -5,11 +5,9 @@ use arandu_query::db::DatabaseImpl;
 use arandu_query::file_ide_diagnostics;
 use arandu_query::passes::{exported_symbols, parse};
 
+use crate::common;
+
 const IO_ARU: &str = include_str!("../../../../stdlib/std/io.aru");
-const SLICE_ARU: &str = include_str!("../../../../stdlib/core/slice.aru");
-const INTRINSICS_ARU: &str = include_str!("../../../../stdlib/core/intrinsics.aru");
-const OPTION_ARU: &str = include_str!("../../../../stdlib/core/option.aru");
-const RESULT_ARU: &str = include_str!("../../../../stdlib/core/result.aru");
 
 #[test]
 fn stdlib_io_parses_and_exports_expected_symbols() {
@@ -47,22 +45,14 @@ fn stdlib_io_parses_and_exports_expected_symbols() {
 #[test]
 fn stdlib_io_bufreader_and_bufwriter_usage() {
     let mut db = DatabaseImpl::default();
-    db.new_stdlib_file(
-        "stdlib/core/marker.aru".into(),
-        include_str!("../../../../stdlib/core/marker.aru").into(),
-    );
-    db.new_stdlib_file(
-        "stdlib/core/mem.aru".into(),
-        include_str!("../../../../stdlib/core/mem.aru").into(),
-    );
-    let _ = db.new_stdlib_file(
-        "stdlib/core/intrinsics.aru".to_string(),
-        INTRINSICS_ARU.to_string(),
-    );
-    let _ = db.new_stdlib_file("stdlib/core/option.aru".to_string(), OPTION_ARU.to_string());
-    let _ = db.new_stdlib_file("stdlib/core/result.aru".to_string(), RESULT_ARU.to_string());
-    let _ = db.new_stdlib_file("stdlib/core/slice.aru".to_string(), SLICE_ARU.to_string());
-    let io_file = db.new_stdlib_file("stdlib/std/io.aru".to_string(), IO_ARU.to_string());
+    let mut io_file = None;
+    for (path, source) in common::STDLIB_MODULES {
+        let file = db.new_stdlib_file((*path).to_string(), (*source).to_string());
+        if *path == "stdlib/std/io.aru" {
+            io_file = Some(file);
+        }
+    }
+    let io_file = io_file.expect("io module is in the canonical stdlib graph");
 
     let main_src = r#"
 import std.io as io

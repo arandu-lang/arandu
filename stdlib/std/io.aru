@@ -35,6 +35,7 @@ module std.io
 
 import std.core.slice as slice
 import std.core.intrinsics as intrinsics
+import std.alloc.string as strings
 
 /// Standard I/O error categories, avoiding stringly-typed error messages.
 public enum IoErrorKind {
@@ -318,6 +319,8 @@ public func BufWriter.write<W: Write>(self: mut ref BufWriter<W>, data: []u8): R
 extern "C" {
     /// Write UTF-8 bytes to stderr (no trailing newline).
     func eprint(buf: str): void
+    /// Read one line from host stdin into a runtime-allocated UTF-8 buffer.
+    func ar_rt_stdin_read_line(outBuf: mut ref ptr[u8], outLen: mut ref usize, outCap: mut ref usize): isize
 }
 
 /// Standard output stream handle.
@@ -342,4 +345,24 @@ public func stderr(): Stderr {
 /// Returns a handle to stdin.
 public func stdin(): Stdin {
     return Stdin {}
+}
+
+/// Reads one line from standard input, stripping any trailing `\n` or `\r\n`.
+///
+/// Returns `Ok(Some(line))` when a line was read, `Ok(None)` on EOF, or
+/// `Err(IoError)` if reading failed.
+public func Stdin.readLine(self: ref Stdin): Result<Option<strings.String>, IoError> {
+    let mut buf: ptr[u8] = nil
+    let mut len: usize = 0
+    let mut cap: usize = 0
+    let status = unsafe {
+        ar_rt_stdin_read_line(mut ref buf, mut ref len, mut ref cap)
+    }
+    if status < 0 {
+        return Result.Err(IoError.new(IoErrorKind.Other, 8))
+    }
+    if status == 0 {
+        return Result.Ok(Option.None)
+    }
+    return Result.Ok(Option.Some(unsafe { strings.adoptOwned(buf, cap, len) }))
 }

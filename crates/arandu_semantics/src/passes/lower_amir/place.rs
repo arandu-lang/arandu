@@ -166,9 +166,14 @@ impl LowerCtx<'_> {
                 let index_ty = self.hir.pool.expr(*index).ty;
                 let index = self.lower_expr(*index, None, symbols)?;
                 self.check_vec_index(&place, &container_ty, index, index_ty, symbols)?;
+                if is_vec
+                    && let Some(data_field) = self.resolve_field_symbol(&container_ty, "data")
+                {
+                    place.projections.push(AmirProjection::Field(data_field));
+                }
                 place.projections.push(AmirProjection::Index {
                     index,
-                    in_bounds: false,
+                    in_bounds: is_vec,
                 });
                 self.mark_local_materialized(place.local);
                 Ok(place)

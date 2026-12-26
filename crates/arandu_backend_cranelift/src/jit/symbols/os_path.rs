@@ -237,6 +237,20 @@ pub(super) fn declare_fs_imports(
             .map_err(|err| codegen_ice(format!("failed to declare ar_fs_openat: {err:?}")))?;
         insert_sym(func_ids, "ar_fs_openat", id);
 
+        let mut openat_append_sig = Signature::new(default_call_conv);
+        openat_append_sig.params.push(AbiParam::new(I32));
+        openat_append_sig.params.push(AbiParam::new(ptr_type));
+        openat_append_sig.params.push(AbiParam::new(ptr_type));
+        openat_append_sig.params.push(AbiParam::new(I8));
+        openat_append_sig.params.push(AbiParam::new(I8));
+        openat_append_sig.returns.push(AbiParam::new(I32));
+        let id = module
+            .declare_function("ar_fs_openat_append", Linkage::Import, &openat_append_sig)
+            .map_err(|err| {
+                codegen_ice(format!("failed to declare ar_fs_openat_append: {err:?}"))
+            })?;
+        insert_sym(func_ids, "ar_fs_openat_append", id);
+
         let mut dir_openat_sig = Signature::new(default_call_conv);
         dir_openat_sig.params.extend([
             AbiParam::new(I32),

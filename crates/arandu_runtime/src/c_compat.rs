@@ -88,6 +88,80 @@ pub unsafe extern "C" fn ar_rt_c_stderr() -> *mut u8 {
     unsafe { host_std_stream(2).cast::<u8>() }
 }
 
+/// Reads one line from host standard input into a runtime-allocated UTF-8 buffer
+/// compatible with `strings.adoptOwned(buf, cap, len)`.
+///
+/// Strips a trailing `\n` (and `\r\n` on CRLF inputs).
+/// Returns `1` when a line was read, `0` on clean EOF, or `-1` on I/O error.
+///
+/// # Safety
+/// `out_buf`, `out_len`, and `out_cap` must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ar_rt_stdin_read_line(
+    out_buf: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+) -> isize {
+    if out_buf.is_null() || out_len.is_null() || out_cap.is_null() {
+        return -1;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(0) => Ok(None),
+            Ok(_) => {
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                let bytes = line.as_bytes();
+                let len = bytes.len();
+                if len == 0 {
+                    Ok(Some((std::ptr::null_mut(), 0usize, 0usize)))
+                } else {
+                    let ptr = unsafe { crate::vec_runtime::ar_vec_malloc(len) };
+                    if ptr.is_null() {
+                        return Err(());
+                    }
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+                    }
+                    Ok(Some((ptr, len, len)))
+                }
+            }
+            Err(_) => Err(()),
+        }
+    }));
+    match result {
+        Ok(Ok(Some((ptr, len, cap)))) => {
+            unsafe {
+                *out_buf = ptr;
+                *out_len = len;
+                *out_cap = cap;
+            }
+            1
+        }
+        Ok(Ok(None)) => {
+            unsafe {
+                *out_buf = std::ptr::null_mut();
+                *out_len = 0;
+                *out_cap = 0;
+            }
+            0
+        }
+        _ => {
+            unsafe {
+                *out_buf = std::ptr::null_mut();
+                *out_len = 0;
+                *out_cap = 0;
+            }
+            -1
+        }
+    }
+}
+
 /// Returns the address of thread-local `errno` (or `__errno_location` on Linux).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn errnoLocation() -> *mut libc::c_int {

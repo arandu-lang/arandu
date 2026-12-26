@@ -118,6 +118,30 @@ public func OpenOptions.writeOnly(): OpenOptions {
     return writeOnly()
 }
 
+/// Creates `OpenOptions` with `write`, `create`, and `append` enabled.
+///
+/// Opens the file in atomic O(1) append mode without truncating existing bytes.
+public func OpenOptions.appendOnly(): OpenOptions {
+    return OpenOptions {
+        read: false,
+        write: true,
+        create: true,
+        truncate: false,
+        append: true,
+    }
+}
+
+/// Returns a copy of `self` with `append` set to `yes` (and `write = true` when `yes`).
+public func OpenOptions.append(self: OpenOptions, yes: bool): OpenOptions {
+    return OpenOptions {
+        read: self.read,
+        write: if yes { true } else { self.write },
+        create: self.create,
+        truncate: if yes { false } else { self.truncate },
+        append: yes,
+    }
+}
+
 /// Wraps an OS file descriptor.
 public struct File {
     /// Host descriptor; `close` sets it to `-1`.
@@ -238,7 +262,7 @@ public func fileExists(path: str): bool {
 /// ## Safety
 /// Before treating the result as text, the caller must ensure its bytes are
 /// valid UTF-8. The `String` owns the buffer and releases it on destruction.
-@Effects(FileRead, Foreign)
+@Effects(FileRead)
 public func readToString(path: str): Result<strings.String, io.IoError> {
     let mut buf: ptr[u8] = nil
     let mut len: usize = 0
@@ -258,7 +282,7 @@ public func readToString(path: str): Result<strings.String, io.IoError> {
 /// The vector adopts the host buffer without an intermediate String or a
 /// second byte allocation. Empty files return an empty vector; read failures
 /// return the same portable error categories as `readToString`.
-@Effects(FileRead, Foreign)
+@Effects(FileRead)
 public func readToBytes(path: str): Result<vec.Vec<u8>, io.IoError> {
     let mut buf: ptr[u8] = nil
     let mut len: usize = 0
@@ -314,7 +338,7 @@ struct DirNameDescriptor {
 /// ## Allocations
 /// The returned listing owns one blob containing entry metadata and names.
 /// `name` and `nameStr` return views into that blob without copying names.
-@Effects(FileRead, Foreign)
+@Effects(FileRead)
 public func readDir(path: str): Result<DirListing, io.IoError> {
     let mut buf: ptr[u8] = nil
     let mut count: usize = 0
@@ -476,6 +500,7 @@ extern "C" {
     func ar_fs_dir_open(pathData: ptr[u8], pathLen: usize): int
     func ar_fs_dir_openat(dirFd: int, pathData: ptr[u8], pathLen: usize): int
     func ar_fs_openat(dirFd: int, pathData: ptr[u8], pathLen: usize, read: bool, write: bool, create: bool, truncate: bool): int
+    func ar_fs_openat_append(dirFd: int, pathData: ptr[u8], pathLen: usize, read: bool, create: bool): int
     func ar_fs_mkdirat(dirFd: int, pathData: ptr[u8], pathLen: usize): int
     func ar_fs_unlinkat(dirFd: int, pathData: ptr[u8], pathLen: usize, isDir: bool): int
 }
@@ -519,18 +544,27 @@ public func Dir.open(path: str): Result<Dir, io.IoError> {
 
 /// Opens a file relative to this directory descriptor.
 public func Dir.openFile(self: ref Dir, subpath: str, options: OpenOptions): Result<File, io.IoError> {
-    if options.append { return Result.Err(io.IoError.new(io.IoErrorKind.InvalidInput, 5)) }
     let bytes = intrinsics.strBytes(subpath)
     unsafe {
-        let fd = ar_fs_openat(
-        self.fd,
-        slice.asPtr<u8>(bytes),
-        slice.len<u8>(bytes),
-        options.read,
-        options.write,
-        options.create,
-        options.truncate
-        )
+        let fd = if options.append {
+            ar_fs_openat_append(
+                self.fd,
+                slice.asPtr<u8>(bytes),
+                slice.len<u8>(bytes),
+                options.read,
+                options.create
+            )
+        } else {
+            ar_fs_openat(
+                self.fd,
+                slice.asPtr<u8>(bytes),
+                slice.len<u8>(bytes),
+                options.read,
+                options.write,
+                options.create,
+                options.truncate
+            )
+        }
         if fd < 0 {
             return Result.Err(io.IoError.new(io.IoErrorKind.NotFound, fd))
         }
@@ -633,7 +667,7 @@ public func Dir.writeFile(self: ref Dir, subpath: str, content: str): Result<usi
 /// are rejected by the directory capability. On macOS, BSD, and Windows, use
 /// one path component per call; open each child directory explicitly for
 /// nested paths. Use `Dir.open` to write beneath another directory.
-@Effects(FileWrite, Foreign)
+@Effects(FileWrite)
 public func writeBytes(path: str, bytes: []u8): Result<usize, io.IoError> {
     let .Ok(mut dir) = Dir.open(".") else {
         return Result.Err(io.IoError.new(io.IoErrorKind.PermissionDenied, -1))
@@ -645,9 +679,42 @@ public func writeBytes(path: str, bytes: []u8): Result<usize, io.IoError> {
 
 /// Writes `content` to a normal relative path under the current directory,
 /// creating or truncating the file. See `writeBytes` for path restrictions.
-@Effects(FileWrite, Foreign)
+@Effects(FileWrite)
 public func write(path: str, content: str): Result<usize, io.IoError> {
     return writeBytes(path, intrinsics.strBytes(content))
+}
+
+/// Appends all bytes of `bytes` to `subpath` relative to this directory descriptor,
+/// creating the file if it does not exist, without rewriting prior bytes.
+public func Dir.appendBytes(self: ref Dir, subpath: str, bytes: []u8): Result<usize, io.IoError> {
+    let .Ok(mut file) = self.openFile(subpath, OpenOptions.appendOnly()) else {
+        return Result.Err(io.IoError.new(io.IoErrorKind.PermissionDenied, -1))
+    }
+    let result = file.writeAll(bytes)
+    let _, _ = file.close()
+    return result
+}
+
+/// Appends `content` to `subpath` relative to this directory descriptor in O(1) append mode.
+public func Dir.appendFile(self: ref Dir, subpath: str, content: str): Result<usize, io.IoError> {
+    return self.appendBytes(subpath, intrinsics.strBytes(content))
+}
+
+/// Appends `bytes` to a normal relative path under the current directory in O(1) append mode.
+@Effects(FileWrite)
+public func appendBytes(path: str, bytes: []u8): Result<usize, io.IoError> {
+    let .Ok(mut dir) = Dir.open(".") else {
+        return Result.Err(io.IoError.new(io.IoErrorKind.PermissionDenied, -1))
+    }
+    let res = dir.appendBytes(path, bytes)
+    let _, _ = dir.close()
+    return res
+}
+
+/// Appends `content` to a normal relative path under the current directory in O(1) append mode.
+@Effects(FileWrite)
+public func append(path: str, content: str): Result<usize, io.IoError> {
+    return appendBytes(path, intrinsics.strBytes(content))
 }
 
 /// Closes this directory capability handle.

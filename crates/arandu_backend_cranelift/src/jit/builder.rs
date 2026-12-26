@@ -270,6 +270,10 @@ pub(crate) fn create_jit_builder_with_io_and_process_args(
     }
     builder.symbol("ar_rt_c_stdin", crate::c_compat::ar_rt_c_stdin as *const u8);
     builder.symbol(
+        "ar_rt_stdin_read_line",
+        crate::c_compat::ar_rt_stdin_read_line as *const u8,
+    );
+    builder.symbol(
         "ar_rt_c_stdout",
         crate::c_compat::ar_rt_c_stdout as *const u8,
     );
@@ -349,6 +353,10 @@ pub(crate) fn create_jit_builder_with_io_and_process_args(
         crate::fs_runtime::ar_fs_dir_open as *const u8,
     );
     builder.symbol("ar_fs_openat", crate::fs_runtime::ar_fs_openat as *const u8);
+    builder.symbol(
+        "ar_fs_openat_append",
+        crate::fs_runtime::ar_fs_openat_append as *const u8,
+    );
     builder.symbol(
         "ar_fs_dir_openat",
         crate::fs_runtime::ar_fs_dir_openat as *const u8,
@@ -547,6 +555,14 @@ pub(crate) fn create_jit_builder_with_io_and_process_args(
     builder.symbol(
         "ar_rt_tcp_connect",
         crate::socket_runtime::ar_rt_tcp_connect as *const u8,
+    );
+    builder.symbol(
+        "ar_rt_tcp_connect_addr",
+        crate::socket_runtime::ar_rt_tcp_connect_addr as *const u8,
+    );
+    builder.symbol(
+        "ar_rt_tcp_listen_addr",
+        crate::socket_runtime::ar_rt_tcp_listen_addr as *const u8,
     );
     builder.symbol(
         "ar_rt_tcp_read",

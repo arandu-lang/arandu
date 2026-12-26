@@ -165,6 +165,16 @@ fn declare_c_compat_imports(
         insert_sym(func_ids, name, id);
     }
 
+    let mut read_line_sig = Signature::new(default_call_conv);
+    read_line_sig.params.push(AbiParam::new(ptr_type));
+    read_line_sig.params.push(AbiParam::new(ptr_type));
+    read_line_sig.params.push(AbiParam::new(ptr_type));
+    read_line_sig.returns.push(AbiParam::new(ptr_type));
+    let id = module
+        .declare_function("ar_rt_stdin_read_line", Linkage::Import, &read_line_sig)
+        .map_err(|err| codegen_ice(format!("failed to declare ar_rt_stdin_read_line: {err:?}")))?;
+    insert_sym(func_ids, "ar_rt_stdin_read_line", id);
+
     let snprintf_specs: &[(&str, Option<Type>)] = &[
         ("ar_rt_snprintf_0", None),
         ("ar_rt_snprintf_i32", Some(I32)),

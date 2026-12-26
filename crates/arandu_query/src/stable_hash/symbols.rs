@@ -383,6 +383,7 @@ fn lang_item_discriminant(item: arandu_middle::symbol_table::LangItem) -> u8 {
         LangItem::IndexMut => 81,
         LangItem::F32 => 82,
         LangItem::F64 => 83,
+        LangItem::StdRuntimeExtern => 84,
     }
 }
 

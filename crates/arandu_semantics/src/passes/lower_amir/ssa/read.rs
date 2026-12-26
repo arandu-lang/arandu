@@ -65,17 +65,9 @@ impl LowerCtx<'_> {
         // `set`: its SSA definition is a reload of the binding, since the
         // read temp's provenance still names the moved source, and later
         // uses of the binding would look like repeated moves from it.
-        let moved_from_place = match value {
-            AmirOperand::Copy(temp) | AmirOperand::Move(temp) => {
-                self.temp_place_origins
-                    .get(temp.as_usize())
-                    .is_some_and(|origin| origin.as_ref().is_some_and(|place| place.local != local))
-                    && !self.tc.type_info.is_copy(self.locals[local.as_usize()].ty)
-            }
-            AmirOperand::Constant(_) | AmirOperand::FunctionRef(_) | AmirOperand::GlobalRef(_) => {
-                false
-            }
-        };
+        let moved_from_place = self.locals[local.as_usize()].is_memory
+            && !self.tc.type_info.is_copy(self.locals[local.as_usize()].ty)
+            && matches!(value, AmirOperand::Copy(_) | AmirOperand::Move(_));
         let place = AmirPlace {
             local,
             projections: smallvec::smallvec![],

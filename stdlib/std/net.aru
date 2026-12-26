@@ -46,6 +46,10 @@ extern "C" {
     func ar_rt_tcp_accept(listener: i64): i64
     /// Host TCP connection operation.
     func ar_rt_tcp_connect(port: i64): i64
+    /// Host TCP connection operation to a specific IPv4/IPv6/hostname and port.
+    func ar_rt_tcp_connect_addr(host: ptr[u8], host_len: i64, port: i64): i64
+    /// Host TCP listener creation for a specific IPv4/IPv6/hostname and port.
+    func ar_rt_tcp_listen_addr(host: ptr[u8], host_len: i64, port: i64): i64
     /// Host TCP read into a caller-provided buffer.
     func ar_rt_tcp_read(sock: i64, buf: ptr[u8], len: i64): i64
     /// Host TCP write from a caller-provided buffer.
@@ -335,6 +339,18 @@ public func TcpListener.bind(port: int): Result<TcpListener, io.IoError> {
     return Result.Ok(TcpListener { raw: l })
 }
 
+/// Binds a listener on `addr` (IPv4, IPv6, or hostname + port).
+public func TcpListener.bindAddr(addr: SocketAddr): Result<TcpListener, io.IoError> {
+    let bytes = intrinsics.strBytes(addr.ip)
+    let len = slice.len<u8>(bytes)
+    let data = slice.asPtr<u8>(bytes)
+    let id = unsafe { ar_rt_tcp_listen_addr(data, len as i64, addr.port as i64) }
+    if id < 0 {
+        return Result.Err(io.IoError.new(io.IoErrorKind.AlreadyExists, -1))
+    }
+    return Result.Ok(TcpListener { raw: RawTcpListener { id: id } })
+}
+
 /// Waits for and returns an incoming stream from this listener.
 ///
 /// Returns `Err(Other)` with code `-1` for a host accept failure. Close each
@@ -369,13 +385,26 @@ func TcpListener.destroy(self: own TcpListener): void {
 /// Connects to `127.0.0.1:port` and returns a typed stream.
 ///
 /// Returns `Err(Other)` with code `-1` on any host connection failure.
-/// The current API does not accept a remote address or hostname.
 public func TcpStream.connect(port: int): Result<TcpStream, io.IoError> {
     let s = tcpConnect(port)
     if s.id < 0 {
         return Result.Err(io.IoError.new(io.IoErrorKind.Other, -1))
     }
     return Result.Ok(TcpStream { raw: s })
+}
+
+/// Connects to `addr` (IPv4, IPv6, or hostname + port) and returns a typed stream.
+///
+/// Returns `Err(Other)` with code `-1` on any host connection failure.
+public func TcpStream.connectAddr(addr: SocketAddr): Result<TcpStream, io.IoError> {
+    let bytes = intrinsics.strBytes(addr.ip)
+    let len = slice.len<u8>(bytes)
+    let data = slice.asPtr<u8>(bytes)
+    let id = unsafe { ar_rt_tcp_connect_addr(data, len as i64, addr.port as i64) }
+    if id < 0 {
+        return Result.Err(io.IoError.new(io.IoErrorKind.Other, -1))
+    }
+    return Result.Ok(TcpStream { raw: RawTcpStream { id: id } })
 }
 
 /// Reads up to the buffer length and returns the byte count.

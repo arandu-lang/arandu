@@ -559,6 +559,7 @@ impl LowerCtx<'_> {
                                 ));
                             };
                             let vec_ref_local = self.new_compiler_local_id(vec_ref_ty_id, span);
+                            self.locals[vec_ref_local.as_usize()].is_memory = true;
                             self.emit_store_place(
                                 AmirPlace {
                                     local: vec_ref_local,
@@ -615,6 +616,7 @@ impl LowerCtx<'_> {
                             {
                                 let ref_op = self.lower_expr(*iterable, None, symbols)?;
                                 let ref_local = self.new_compiler_local_id(iter_expr_ty_id, span);
+                                self.locals[ref_local.as_usize()].is_memory = true;
                                 self.emit_store_place(
                                     AmirPlace {
                                         local: ref_local,

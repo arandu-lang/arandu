@@ -1721,3 +1721,114 @@ fn cyclic_const_in_amir_lowering_returns_t044_without_overflow() {
         Ok(_) => panic!("expected T044 error when lowering cyclic const to AMIR"),
     }
 }
+
+#[test]
+fn validate_amir_rejects_ossa_mem_eq_and_linear_violations() {
+    use arandu_middle::types::{Primitive, TypeInterner};
+
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+    let ref_int_ty = interner.intern(ArType::Ref(int_ty));
+    let tuple_ty = interner.intern(ArType::tuple(&[int_ty, int_ty], &interner));
+
+    let mut stmts = AmirStmtTable::new();
+    // 1. OSSA-MEM: deref borrow on local s0 that has is_memory=false and no initializing Store.
+    stmts.push(AmirStmt::Assign {
+        lhs: temp(0),
+        rhs: AmirRvalue::Borrow(AmirPlace {
+            local: local(0),
+            projections: smallvec::smallvec![arandu_middle::amir::AmirProjection::Deref],
+        }),
+    });
+    // 2. OSSA-EQ: raw Equal on aggregate tuple temp _1.
+    stmts.push(AmirStmt::Assign {
+        lhs: temp(2),
+        rhs: AmirRvalue::Binary {
+            op: arandu_middle::ops::BinaryOp::Equal,
+            left: AmirOperand::Copy(temp(1)),
+            right: AmirOperand::Copy(temp(1)),
+        },
+    });
+    // 3. OSSA-LINEAR: non-Copy owning temp _3 moved twice in bb0.
+    stmts.push(AmirStmt::Assign {
+        lhs: temp(4),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(3))),
+    });
+    stmts.push(AmirStmt::Assign {
+        lhs: temp(5),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(3))),
+    });
+
+    let blocks = vec![AmirBasicBlock {
+        id: BlockId::from_usize(0),
+        statements: DenseRange::new(0, 4),
+        params: DenseRange::empty(),
+        terminator: AmirTerminator::Return,
+    }];
+    let mut bad_local = test_local(0, 1);
+    bad_local.ty = ref_int_ty;
+    bad_local.is_memory = false;
+
+    let func = test_func(
+        vec![bad_local],
+        vec![
+            AmirTemp {
+                ty: ref_int_ty,
+                ..test_temp(0)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                ..test_temp(1)
+            },
+            AmirTemp {
+                ty: bool_ty,
+                ..test_temp(2)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(3)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(4)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(5)
+            },
+        ],
+        blocks,
+        stmts,
+    );
+
+    let issues =
+        arandu_middle::amir_validate::validate_amir_func(&func, &validation_symbols(), &interner);
+    assert!(
+        issues.iter().any(|d| d.code == DiagCode::ICEGEN002
+            && d.message.contains("OSSA-MEM")
+            && d.message.contains("is_memory=true")),
+        "expected OSSA-MEM is_memory diagnostic, got: {issues:?}"
+    );
+    assert!(
+        issues.iter().any(|d| d.code == DiagCode::ICEGEN002
+            && d.message.contains("OSSA-MEM")
+            && d.message.contains("without any initializing Store")),
+        "expected OSSA-MEM uninitialized deref diagnostic, got: {issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|d| d.code == DiagCode::ICEGEN002 && d.message.contains("OSSA-EQ")),
+        "expected OSSA-EQ diagnostic, got: {issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|d| d.code == DiagCode::ICEGEN002 && d.message.contains("OSSA-LINEAR")),
+        "expected OSSA-LINEAR diagnostic, got: {issues:?}"
+    );
+}

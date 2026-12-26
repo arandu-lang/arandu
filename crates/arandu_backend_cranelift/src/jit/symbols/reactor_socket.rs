@@ -106,6 +106,18 @@ pub(super) fn declare_reactor_imports(
             insert_sym(func_ids, name, id);
         }
 
+        let mut addr_sig = Signature::new(default_call_conv);
+        addr_sig.params.push(AbiParam::new(ptr_type));
+        addr_sig.params.push(AbiParam::new(I64));
+        addr_sig.params.push(AbiParam::new(I64));
+        addr_sig.returns.push(AbiParam::new(I64));
+        for name in ["ar_rt_tcp_connect_addr", "ar_rt_tcp_listen_addr"] {
+            let id = module
+                .declare_function(name, Linkage::Import, &addr_sig)
+                .map_err(|err| codegen_ice(format!("failed to declare {name}: {err:?}")))?;
+            insert_sym(func_ids, name, id);
+        }
+
         let mut rw_sig = Signature::new(default_call_conv);
         rw_sig.params.push(AbiParam::new(I64));
         rw_sig.params.push(AbiParam::new(ptr_type));

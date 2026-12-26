@@ -657,6 +657,20 @@ static {int_c_ty} ar_fs_openat({int_c_ty} dir_fd, const uint8_t *path_ptr, {uint
     return -1;
 #endif
 }}
+static {int_c_ty} ar_fs_openat_append({int_c_ty} dir_fd, const uint8_t *path_ptr, {uint_c_ty} path_len, bool read, bool create) {{
+#if defined(AR_CAP_SUPPORTED)
+    if (!ar_cap_path_valid(path_ptr, path_len, false)) return -1;
+    char path[4096]; memcpy(path, path_ptr, (size_t)path_len); path[path_len] = 0;
+    int flags = (read ? O_RDWR : O_WRONLY) | O_APPEND;
+    if (create) flags |= O_CREAT;
+    return ({int_c_ty})ar_cap_open_beneath((int)dir_fd, path, flags, create ? 0666 : 0);
+#elif defined(_WIN32)
+    return ({int_c_ty})ar_cap_win_openat_append((int64_t)dir_fd, path_ptr, (size_t)path_len, read, create);
+#else
+    (void)dir_fd; (void)path_ptr; (void)path_len; (void)read; (void)create;
+    return -1;
+#endif
+}}
 static {int_c_ty} ar_fs_mkdirat({int_c_ty} dir_fd, const uint8_t *path_ptr, {uint_c_ty} path_len) {{
 #if defined(AR_CAP_SUPPORTED)
     if (!ar_cap_path_valid(path_ptr, path_len, false)) return -1;

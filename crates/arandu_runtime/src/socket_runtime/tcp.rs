@@ -223,6 +223,65 @@ pub unsafe extern "C" fn ar_rt_tcp_connect(port: i64) -> i64 {
     }
 }
 
+/// Connect to `host:port` (IPv4, IPv6, or hostname). Returns stream handle >= 0 or -1.
+///
+/// # Safety
+/// `host_ptr` must be valid for `host_len` UTF-8 bytes when `host_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ar_rt_tcp_connect_addr(
+    host_ptr: *const u8,
+    host_len: i64,
+    port: i64,
+) -> i64 {
+    if host_ptr.is_null() || host_len <= 0 || !(0..=65535).contains(&port) {
+        return -1;
+    }
+    let Ok(len) = usize::try_from(host_len) else {
+        return -1;
+    };
+    let bytes = unsafe { std::slice::from_raw_parts(host_ptr, len) };
+    let Ok(host) = std::str::from_utf8(bytes) else {
+        return -1;
+    };
+    match TcpStream::connect((host, port as u16)) {
+        Ok(s) => {
+            let _ = s.set_read_timeout(Some(TCP_CONNECT_TIMEOUT));
+            let _ = s.set_write_timeout(Some(TCP_CONNECT_TIMEOUT));
+            insert(SockKind::Stream(s))
+        }
+        Err(_) => -1,
+    }
+}
+
+/// Listen on `host:port` (IPv4, IPv6, or hostname). Returns listener handle >= 0 or -1.
+///
+/// # Safety
+/// `host_ptr` must be valid for `host_len` UTF-8 bytes when `host_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ar_rt_tcp_listen_addr(
+    host_ptr: *const u8,
+    host_len: i64,
+    port: i64,
+) -> i64 {
+    if host_ptr.is_null() || host_len <= 0 || !(0..=65535).contains(&port) {
+        return -1;
+    }
+    let Ok(len) = usize::try_from(host_len) else {
+        return -1;
+    };
+    let bytes = unsafe { std::slice::from_raw_parts(host_ptr, len) };
+    let Ok(host) = std::str::from_utf8(bytes) else {
+        return -1;
+    };
+    match TcpListener::bind((host, port as u16)) {
+        Ok(l) => {
+            let _ = l.set_nonblocking(false);
+            insert(SockKind::Listener(l))
+        }
+        Err(_) => -1,
+    }
+}
+
 /// Read up to `len` bytes into `buf`. Returns bytes read, 0 EOF, -1 error.
 ///
 /// # Safety

@@ -303,6 +303,65 @@ pub unsafe extern "C" fn ar_fs_openat(
     .unwrap_or(-1)
 }
 
+/// Opens a file relative to `dir_fd` in atomic append mode (`O_APPEND` / `FILE_APPEND_DATA`).
+///
+/// # Safety
+/// The pointer/length pair must be readable; the caller owns `dir_fd`'s lifetime.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ar_fs_openat_append(
+    dir_fd: i32,
+    path_ptr: *const u8,
+    path_len: usize,
+    read: bool,
+    create: bool,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let path = path_from_fat(path_ptr, isize::try_from(path_len).ok()?)?;
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            use std::os::fd::IntoRawFd;
+            let mut flags = if read { libc::O_RDWR } else { libc::O_WRONLY } | libc::O_APPEND;
+            if create {
+                flags |= libc::O_CREAT;
+            }
+            capability_open(dir_fd, &path, flags, if create { 0o666 } else { 0 }, false)
+                .map(|fd| fd.into_raw_fd())
+        }
+        #[cfg(windows)]
+        {
+            super::capability_windows::openat_append(
+                dir_fd,
+                path.to_str()?.as_bytes(),
+                read,
+                create,
+            )
+        }
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        )))]
+        {
+            let _ = (dir_fd, path, read, create);
+            None
+        }
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
 /// Opens a child directory with the same capability restrictions.
 ///
 /// # Safety

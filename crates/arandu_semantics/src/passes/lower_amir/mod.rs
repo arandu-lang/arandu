@@ -524,6 +524,11 @@ pub(crate) struct LowerCtx<'a> {
     /// Locals whose address a `ref`/`mut ref` took. Their scope end is marked
     /// even without a destructor, so a borrow cannot outlive them.
     borrowed_locals: rustc_hash::FxHashSet<LocalId>,
+    /// Pre-scanned symbols whose address is taken anywhere in the current
+    /// function body (explicit `ref`/`mut ref` or auto-ref call argument).
+    /// Marked `is_memory = true` up-front so earlier reads in loops do not
+    /// capture stale SSA phis before the borrow site is lowered.
+    address_taken_symbols: rustc_hash::FxHashSet<SymbolId>,
     literal_pool: &'a mut AmirLiteralPool,
     defer_frames: Vec<DeferFrame>,
     temp_states: Vec<MoveState>,

@@ -78,12 +78,14 @@ impl LowerCtx<'_> {
         {
             return self.lower_str_order(op, l_op, r_op, left_ty_id, right_ty_id, expr_ty, dest);
         }
-        let is_enum_eq = match self.resolve_ty(left_ty_id) {
-            ArType::Option(_) | ArType::Result(_, _) => true,
-            ArType::Named(sym, _) => !self.tc.type_info.struct_fields.contains_key(&sym),
+        let is_value_eq = match self.resolve_ty(left_ty_id) {
+            ArType::Option(_) | ArType::Result(_, _) | ArType::Tuple(_) | ArType::Array(_, _) => {
+                true
+            }
+            ArType::Named(sym, _) => symbols.builtins.string != Some(sym),
             _ => false,
         };
-        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && is_enum_eq {
+        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && is_value_eq {
             let equal = self.lower_value_equality(l_op, r_op, left_ty_id)?;
             let value = if op == BinaryOp::NotEqual {
                 AmirRvalue::Unary {

@@ -995,7 +995,11 @@ impl Shift {
         for part in string_parts {
             match part {
                 StringPart::Text { span, text: _ } => self.span(span),
-                StringPart::Expr { span, expr } => {
+                StringPart::Expr {
+                    span,
+                    expr,
+                    fmt_spec: _,
+                } => {
                     self.span(span);
                     self.expr_id(expr);
                 }

@@ -79,8 +79,15 @@ pub enum CatchHandler {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StringPart {
-    Text { span: Span, text: SmolStr },
-    Expr { span: Span, expr: ExprId },
+    Text {
+        span: Span,
+        text: SmolStr,
+    },
+    Expr {
+        span: Span,
+        expr: ExprId,
+        fmt_spec: Option<SmolStr>,
+    },
 }
 
 /// Whether `text` is a tuple element index as written after a dot (`t.0`):

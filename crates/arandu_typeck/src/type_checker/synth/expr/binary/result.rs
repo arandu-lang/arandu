@@ -55,18 +55,21 @@ fn is_equality_comparable_inner(
             is_equality_comparable_inner(checker, &elem_ty, visited)
         }
         ArType::Named(sym, args) => {
-            if let Some(eq_sym) = checker
-                .symbols
-                .lang_item_symbol(arandu_middle::symbol_table::LangItem::Eq)
-                && crate::type_checker::types::interfaces::type_satisfies_interface(
-                    checker,
-                    ty,
-                    eq_sym,
-                    &[],
-                    Span::new(0, 0, 0),
-                )
-            {
-                return true;
+            for lang_item in [
+                arandu_middle::symbol_table::LangItem::PartialEq,
+                arandu_middle::symbol_table::LangItem::Eq,
+            ] {
+                if let Some(eq_sym) = checker.symbols.lang_item_symbol(lang_item)
+                    && crate::type_checker::types::interfaces::type_satisfies_interface(
+                        checker,
+                        ty,
+                        eq_sym,
+                        &[],
+                        Span::new(0, 0, 0),
+                    )
+                {
+                    return true;
+                }
             }
             if !visited.insert(*sym) {
                 return false;

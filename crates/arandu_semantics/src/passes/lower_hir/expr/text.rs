@@ -599,9 +599,23 @@ pub(super) fn concatenation_parts(
                     arandu_parser::StringPart::Text { text, .. } => {
                         parts.push(HirStringPart::Text(text.clone()));
                     }
-                    arandu_parser::StringPart::Expr { expr: inner, .. } => {
+                    arandu_parser::StringPart::Expr {
+                        expr: inner,
+                        fmt_spec,
+                        ..
+                    } => {
                         let lowered = super::lower_expr(type_check, pool, hir_pool, *inner)?;
-                        let wrapped = wrap_user_to_str(type_check, hir_pool, lowered);
+                        let wrapped = if let Some(spec) = fmt_spec {
+                            wrap_fmt_spec(
+                                type_check,
+                                hir_pool,
+                                lowered,
+                                spec.as_str(),
+                                pool.expr_span(*inner),
+                            )
+                        } else {
+                            wrap_user_to_str(type_check, hir_pool, lowered)
+                        };
                         parts.push(HirStringPart::Expr(wrapped));
                     }
                 }
@@ -614,6 +628,158 @@ pub(super) fn concatenation_parts(
             Ok(())
         }
     }
+}
+
+/// Formats an interpolated expression using a compile-time format specifier
+/// such as `:.2`, `:016x`, `:08X`, `:04d`, or `:b` via `String.fmtFloat` / `String.fmtInt`.
+pub(super) fn wrap_fmt_spec(
+    type_check: &mut TypeCheckResult,
+    hir_pool: &mut crate::hir::HirPool,
+    lowered: HirExprId,
+    spec: &str,
+    span: Span,
+) -> HirExprId {
+    let bytes = spec.as_bytes();
+    let mut i = 0;
+    let mut zero_pad = false;
+    if i < bytes.len() && bytes[i] == b'0' {
+        zero_pad = true;
+        i += 1;
+    }
+    let width_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let width: usize = spec[width_start..i].parse().unwrap_or(0);
+    let mut precision: Option<usize> = None;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let prec_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        precision = Some(spec[prec_start..i].parse().unwrap_or(2));
+    }
+    let kind = bytes.get(i).copied();
+
+    let lowered_ty_id = hir_pool.expr(lowered).ty;
+    let lowered_ty = type_check.type_info.type_interner.resolve(lowered_ty_id);
+    if lowered_ty.is_float() {
+        let Some((string_ty, fmt_float)) = string_member(type_check, "fmtFloat") else {
+            return lowered;
+        };
+        let interner = &type_check.type_info.type_interner;
+        let f64_ty = interner.intern(ArType::Primitive(Primitive::F64));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let func_ty = interner.intern(ArType::func(&[f64_ty, usize_ty], string_ty, interner));
+        let val_arg = if matches!(lowered_ty, ArType::Primitive(Primitive::F64)) {
+            lowered
+        } else {
+            hir_pool.alloc_expr(HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: lowered,
+                    target_ty: f64_ty,
+                },
+                ty: f64_ty,
+                span,
+            })
+        };
+        let prec_val = precision.unwrap_or(6);
+        let prec_arg = hir_pool.alloc_expr(HirExpr {
+            kind: HirExprKind::Int(crate::SmolStr::new(prec_val.to_string())),
+            ty: usize_ty,
+            span,
+        });
+        return call(
+            hir_pool,
+            fmt_float,
+            func_ty,
+            &[val_arg, prec_arg],
+            string_ty,
+            span,
+        );
+    }
+
+    if lowered_ty.is_integer() {
+        let Some((string_ty, fmt_int)) = string_member(type_check, "fmtInt") else {
+            return lowered;
+        };
+        let interner = &type_check.type_info.type_interner;
+        let u64_ty = interner.intern(ArType::Primitive(Primitive::U64));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let func_ty = interner.intern(ArType::func(
+            &[u64_ty, bool_ty, usize_ty, usize_ty, bool_ty, bool_ty],
+            string_ty,
+            interner,
+        ));
+        let is_signed = matches!(
+            lowered_ty,
+            ArType::Primitive(
+                Primitive::Int
+                    | Primitive::I8
+                    | Primitive::I16
+                    | Primitive::I32
+                    | Primitive::I64
+                    | Primitive::ISize
+            ) | ArType::IntLiteral
+        );
+        let (radix, uppercase): (usize, bool) = match kind {
+            Some(b'x') => (16, false),
+            Some(b'X') => (16, true),
+            Some(b'b') => (2, false),
+            _ => (10, false),
+        };
+        let val_arg = if matches!(lowered_ty, ArType::Primitive(Primitive::U64)) {
+            lowered
+        } else {
+            hir_pool.alloc_expr(HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: lowered,
+                    target_ty: u64_ty,
+                },
+                ty: u64_ty,
+                span,
+            })
+        };
+        let signed_arg = hir_pool.alloc_expr(HirExpr {
+            kind: HirExprKind::Bool(is_signed),
+            ty: bool_ty,
+            span,
+        });
+        let radix_arg = hir_pool.alloc_expr(HirExpr {
+            kind: HirExprKind::Int(crate::SmolStr::new(radix.to_string())),
+            ty: usize_ty,
+            span,
+        });
+        let width_arg = hir_pool.alloc_expr(HirExpr {
+            kind: HirExprKind::Int(crate::SmolStr::new(width.to_string())),
+            ty: usize_ty,
+            span,
+        });
+        let upper_arg = hir_pool.alloc_expr(HirExpr {
+            kind: HirExprKind::Bool(uppercase),
+            ty: bool_ty,
+            span,
+        });
+        let zero_arg = hir_pool.alloc_expr(HirExpr {
+            kind: HirExprKind::Bool(zero_pad),
+            ty: bool_ty,
+            span,
+        });
+        return call(
+            hir_pool,
+            fmt_int,
+            func_ty,
+            &[
+                val_arg, signed_arg, radix_arg, width_arg, upper_arg, zero_arg,
+            ],
+            string_ty,
+            span,
+        );
+    }
+
+    lowered
 }
 
 /// The place `binding` or `binding.field...` read as an expression; `None`

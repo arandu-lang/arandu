@@ -200,6 +200,17 @@ impl<'a> Parser<'a> {
             self.expect_name("LBRACKET")?;
             return self.parse_reference_type(start, false, true);
         }
+        if self.current().kind == TokenKind::IdentValue
+            && self.current_text() == "ptr"
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == TokenKind::LBracket)
+        {
+            self.advance();
+            self.expect_name("LBRACKET")?;
+            return self.parse_reference_type(start, false, true);
+        }
         if self.eat_name("BANG") {
             let span = self.span_from_mark(start);
             return Ok(self.pool.alloc_type_expr(TypeExpr::Never { span }));

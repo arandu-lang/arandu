@@ -419,6 +419,7 @@ mod tests {
             StringPart::Expr {
                 span: Span::new(0, 3, 4),
                 expr: ExprId::new(7),
+                fmt_spec: None,
             },
             StringPart::Text {
                 span: Span::new(0, 4, 5),

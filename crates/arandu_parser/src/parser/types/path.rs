@@ -119,7 +119,7 @@ impl<'a> Parser<'a> {
         let start = self.mark();
         let mut path = Vec::new();
         while matches!(self.current().kind, TokenKind::IdentValue)
-            && !(self.current_text() == "slice"
+            && !(matches!(self.current_text(), "slice" | "ptr")
                 && !self
                     .tokens
                     .get(self.pos + 2)
@@ -138,7 +138,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 name
             }
-            TokenKind::IdentValue if matches!(self.current_text(), "void" | "slice") => {
+            TokenKind::IdentValue if matches!(self.current_text(), "void" | "slice" | "ptr") => {
                 let name = SmolStr::new(self.current_text());
                 self.advance();
                 name
@@ -165,7 +165,13 @@ impl<'a> Parser<'a> {
                 | TokenKind::KwFunc
                 | TokenKind::LParen
                 | TokenKind::Bang
-        ) || is_type_token(&self.current().kind)
+        ) || (self.current().kind == TokenKind::IdentValue
+            && self.current_text() == "ptr"
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == TokenKind::LBracket))
+            || is_type_token(&self.current().kind)
     }
 
     pub(in crate::parser) fn looks_like_generic_call_or_block_suffix(&self) -> bool {

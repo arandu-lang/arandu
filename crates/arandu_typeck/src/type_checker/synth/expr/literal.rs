@@ -305,12 +305,36 @@ pub(super) fn synth_literal_expr(
             let mut built = false;
             for part_id in part_ids {
                 if let arandu_parser::StringPart::Expr {
-                    expr: inner_expr, ..
-                } = checker.pool.string_part(part_id)
+                    span: part_span,
+                    expr: inner_expr,
+                    fmt_spec,
+                } = checker.pool.string_part(part_id).clone()
                 {
                     built = true;
-                    let part_ty_id = synth_expr(checker, *inner_expr);
+                    let part_ty_id = synth_expr(checker, inner_expr);
                     let part_ty = checker.resolve(part_ty_id);
+                    if let Some(spec) = fmt_spec {
+                        let valid_spec = validate_fmt_spec(spec.as_str(), &part_ty);
+                        if !part_ty.is_error() && !valid_spec {
+                            checker.diagnostics.push(
+                                crate::Diagnostic::error(
+                                    crate::DiagCode::T034CannotFormat,
+                                    format!(
+                                        "invalid format specifier ':{spec}' for type '{}'",
+                                        part_ty.display(
+                                            &checker.symbols,
+                                            &checker.type_info.type_interner
+                                        )
+                                    ),
+                                    part_span,
+                                )
+                                .with_hint(
+                                    "use `:.2` for floats or `:x` / `:016x` / `:04d` / `:b` for integers",
+                                ),
+                            );
+                        }
+                        continue;
+                    }
                     let is_ref_str = match &part_ty {
                         ArType::Ref(inner) | ArType::RefMut(inner) => {
                             matches!(checker.resolve(*inner), ArType::Primitive(Primitive::Str))
@@ -370,7 +394,7 @@ pub(super) fn synth_literal_expr(
                         crate::Diagnostic::error(
                             crate::DiagCode::T034CannotFormat,
                             format!("cannot format value of type `{found}` as `str`"),
-                            checker.pool.expr_span(*inner_expr),
+                            checker.pool.expr_span(inner_expr),
                         )
                         .with_note(
                             "only bool, integers, floats, char, str, String, and types implementing `Display` or `toStr` are supported"
@@ -967,5 +991,50 @@ pub(super) fn synth_literal_expr(
             Some(checker.intern(ArType::Array(items_range.len as u64, elem_ty_id)))
         }
         _ => None,
+    }
+}
+
+/// Validates a string interpolation format specifier (`[0][width][.precision][x|X|d|b|f]`)
+/// against the formatted expression's type.
+fn validate_fmt_spec(spec: &str, ty: &ArType) -> bool {
+    if spec.is_empty() {
+        return false;
+    }
+    let bytes = spec.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && bytes[i] == b'0' {
+        i += 1;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut has_precision = false;
+    if i < bytes.len() && bytes[i] == b'.' {
+        has_precision = true;
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return false;
+        }
+    }
+    let kind = if i < bytes.len() {
+        let ch = bytes[i];
+        i += 1;
+        Some(ch)
+    } else {
+        None
+    };
+    if i != bytes.len() {
+        return false;
+    }
+    if ty.is_float() {
+        matches!(kind, None | Some(b'f')) && (has_precision || kind == Some(b'f'))
+    } else if ty.is_integer() {
+        !has_precision && matches!(kind, None | Some(b'x' | b'X' | b'd' | b'b'))
+    } else {
+        false
     }
 }

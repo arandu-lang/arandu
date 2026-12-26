@@ -383,9 +383,24 @@ pub(super) fn parse_string(
             TokenKind::InterpStart => {
                 let interp_start = cur.bump()?;
                 let expr = try_hand_lower_expr(ctx, cur, 0)?;
+                let fmt_spec = if cur.eat(TokenKind::Colon) {
+                    if let Some(spec_tok) = cur.peek().filter(|t| t.kind == TokenKind::StringText) {
+                        let text = SmolStr::new(ctx.text(spec_tok)?);
+                        cur.bump();
+                        Some(text)
+                    } else {
+                        Some(SmolStr::new_static(""))
+                    }
+                } else {
+                    None
+                };
                 let close = cur.expect(TokenKind::InterpEnd)?;
                 let span = ctx.span(interp_start.start, close.start + close.len);
-                parts.push(ctx.pool.alloc_string_part(StringPart::Expr { span, expr }));
+                parts.push(ctx.pool.alloc_string_part(StringPart::Expr {
+                    span,
+                    expr,
+                    fmt_spec,
+                }));
             }
             _ => {
                 let text = SmolStr::new(ctx.text(t).unwrap_or(""));

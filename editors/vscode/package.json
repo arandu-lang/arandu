@@ -2,7 +2,7 @@
     "name": "arandu-lang",
     "displayName": "Arandu Language Support",
     "description": "VS Code support for the Arandu Programming Language",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "publisher": "arandu",
     "license": "MIT",
     "preview": true,

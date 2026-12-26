@@ -1204,8 +1204,7 @@ impl WarmTestSession {
 
         for input in &self.ctx.build_inputs {
             build_paths.insert(input.path.clone());
-            let stamp = artifact::FileStat::of(&input.path);
-            if stamp.is_none() {
+            if !input.path.exists() {
                 *self = Self::open(&self.start, self.flags.clone(), self.data_layout)?;
                 return Ok(());
             }
@@ -1213,6 +1212,7 @@ impl WarmTestSession {
             let Some(file) = self.db.source_file_by_path(&key) else {
                 continue;
             };
+            let stamp = artifact::FileStat::of(&input.path);
             if !super::build::needs_read(self.stamps.get(&input.path), stamp, self.last_scan) {
                 continue;
             }

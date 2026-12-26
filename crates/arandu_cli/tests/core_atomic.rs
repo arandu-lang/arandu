@@ -112,8 +112,8 @@ fn atomic_invalid_orders_trap_before_memory_access() {
         "value.load(atomic.MemoryOrder.AcqRel)",
         "value.store(1, atomic.MemoryOrder.Acquire)",
         "value.store(1, atomic.MemoryOrder.AcqRel)",
-        "value.compareExchange(1, 2, atomic.MemoryOrder.SeqCst, atomic.MemoryOrder.Release)",
-        "value.compareExchange(1, 2, atomic.MemoryOrder.Relaxed, atomic.MemoryOrder.Acquire)",
+        "let _ = value.compareExchange(1, 2, atomic.MemoryOrder.SeqCst, atomic.MemoryOrder.Release)",
+        "let _ = value.compareExchange(1, 2, atomic.MemoryOrder.Relaxed, atomic.MemoryOrder.Acquire)",
         "atomic.fence(atomic.MemoryOrder.Relaxed)",
         "atomic.compilerFence(atomic.MemoryOrder.Relaxed)",
     ] {

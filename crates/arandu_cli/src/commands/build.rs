@@ -240,8 +240,7 @@ impl BuildSession {
         }
         let scan = std::time::SystemTime::now();
         for input in &self.ctx.build_inputs {
-            let stamp = artifact::FileStat::of(&input.path);
-            if stamp.is_none() {
+            if !input.path.exists() {
                 // Any vanished build input (including files in path dependencies
                 // that are not registered in Salsa) invalidates the cached closure.
                 *self = Self::open(&self.start, self.request.clone())?;
@@ -251,6 +250,7 @@ impl BuildSession {
             let Some(file) = self.db.source_file_by_path(&key) else {
                 continue;
             };
+            let stamp = artifact::FileStat::of(&input.path);
             if !needs_read(self.stamps.get(&input.path), stamp, self.last_scan) {
                 continue;
             }

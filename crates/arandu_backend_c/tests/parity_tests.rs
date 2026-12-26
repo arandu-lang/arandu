@@ -1609,7 +1609,7 @@ fn c_backend_rejects_unsupported_len_without_partial_success() {
 
 #[test]
 fn c_backend_rejects_out_of_range_field_access_with_ice() {
-    let src = "struct Pair { left: int; right: int }\nfunc main(): int { let pair = Pair { left: 20, right: 22 }; return pair.left }";
+    let src = "struct Pair { left: int; right: int }\nfunc make(): Pair { return Pair { left: 20, right: 22 } }\nfunc main(): int { return make().left }";
     let (mut amir, tc) = compile_src(src);
     let field = amir
         .funcs

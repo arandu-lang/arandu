@@ -393,12 +393,23 @@ impl LowerCtx<'_> {
                 let is_union_base = self
                     .struct_id_of_base(&base_ty)
                     .is_some_and(|sid| self.tc.type_info.struct_unions.contains(&sid));
-                // A field of an indexed element or a union is read in place:
-                // copying the whole element out first would move an owning
-                // element, and unions require offset-0 memory reinterpretation.
+                // Read fields in place for non-Copy fields, references/pointers,
+                // unions, indexed elements, and non-view fields of plain structs
+                // so reading a scalar field like `p.visibility` from a large
+                // `Copy` struct never copies the entire struct (`W010`).
+                let field_ty_resolved = self.resolve_ty(expr_ty);
+                let is_plain_non_view_field = !matches!(
+                    field_ty_resolved,
+                    ArType::Ref(_)
+                        | ArType::RefMut(_)
+                        | ArType::Slice(_)
+                        | ArType::MutSlice(_)
+                        | ArType::Primitive(crate::types::Primitive::Str)
+                );
                 if !self.tc.type_info.is_copy(expr_ty)
                     || matches!(base_ty, ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_))
                     || is_union_base
+                    || is_plain_non_view_field
                     || place
                         .projections
                         .iter()

@@ -446,3 +446,180 @@ func main(): int {
         );
     }
 }
+
+#[test]
+fn ref_of_ref_auto_deref_and_large_struct_field_read_work_in_cranelift_and_llvm() {
+    let source = r#"
+import std.alloc.vec as vec
+
+struct BigProps {
+    pad: [16]u64
+    disabled: bool
+    tag: int
+}
+
+func checkNode(n: ref BigProps): int {
+    if n.disabled {
+        return 100
+    }
+    return n.tag
+}
+
+func main(): int {
+    let mut nodes = vec.Vec<BigProps>.new()
+    let p = BigProps {
+        pad: [0 as u64; 16],
+        disabled: false,
+        tag: 42,
+    }
+    // Reading scalar fields from a large Copy struct must not emit W010.
+    let d = p.disabled
+    let t = p.tag
+    if d || t != 42 {
+        return 1
+    }
+    nodes.push(p)
+
+    // `nodes.index(0)` returns `ref BigProps`; passing `ref node` exercises
+    // `Ref(Ref(BigProps)) -> Ref(BigProps)` auto-deref in `lower_call_arg`.
+    let node = nodes.index(0 as usize)
+    let got = checkNode(ref node)
+    if got != 42 {
+        return 2
+    }
+    return 0
+}
+"#;
+    let cranelift = run_source("ref-of-ref-and-w010", source);
+    let cranelift_stderr = String::from_utf8_lossy(&cranelift.stderr);
+    assert!(
+        cranelift.status.success(),
+        "Cranelift run failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&cranelift.stdout),
+        cranelift_stderr
+    );
+    assert!(
+        !cranelift_stderr.contains("W010"),
+        "scalar field read from large Copy struct must not emit W010:\n{cranelift_stderr}"
+    );
+    if let Some(llvm) = build_and_run_llvm("ref-of-ref-and-w010", source) {
+        assert!(
+            llvm.status.success(),
+            "LLVM run failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            llvm.status.code(),
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
+}
+
+#[test]
+fn rfc0045_safe_field_moves_non_copy_without_double_free_and_safe_index_rejects_non_copy() {
+    let safe_field_src = r#"
+struct Holder {
+    s: String
+    other: String
+}
+
+func makeHolder(some: bool): Holder? {
+    if some {
+        return Option.Some(Holder {
+            s: String.from("hello-rfc0045"),
+            other: String.from("sibling-dropped"),
+        })
+    }
+    return Option.None
+}
+
+func takeLocal(some: bool): String? {
+    let h = makeHolder(some)
+    return h?.s
+}
+
+func main(): int {
+    let a = takeLocal(true)
+    if let Some(v) = a {
+        if v.len() != 13 {
+            return 1
+        }
+    } else {
+        return 2
+    }
+
+    let b = takeLocal(false)
+    if let Some(_) = b {
+        return 3
+    }
+
+    // Temporary rvalue `makeHolder(true)?.s` must also move cleanly without double-free.
+    let c = makeHolder(true)?.s
+    if let Some(v) = c {
+        if v.len() != 13 {
+            return 4
+        }
+    } else {
+        return 5
+    }
+    return 0
+}
+"#;
+    let cranelift = run_source("rfc0045-safe-field-non-copy", safe_field_src);
+    assert!(
+        cranelift.status.success(),
+        "Cranelift safe-field failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        cranelift.status.code(),
+        String::from_utf8_lossy(&cranelift.stdout),
+        String::from_utf8_lossy(&cranelift.stderr)
+    );
+    if let Some(llvm) = build_and_run_llvm("rfc0045-safe-field-non-copy", safe_field_src) {
+        assert!(
+            llvm.status.success(),
+            "LLVM safe-field failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            llvm.status.code(),
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
+
+    let safe_index_non_copy_src = r#"
+import std.alloc.vec as vec
+
+func main(): int {
+    let mut v = vec.Vec<String>.new()
+    v.push(String.from("owned"))
+    let opt: vec.Vec<String>? = Option.Some(v)
+    let _ = opt?[0 as usize]
+    return 0
+}
+"#;
+    let rejected = run_source("rfc0045-safe-index-non-copy-o015", safe_index_non_copy_src);
+    assert!(
+        !rejected.status.success(),
+        "safe index on Option<Vec<String>> must be rejected with O015"
+    );
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("O015"),
+        "expected O015 diagnostic for `?[]` on non-Copy element, got:\n{stderr}"
+    );
+
+    let for_non_copy_src = r#"
+func main(): int {
+    let arr = [String.from("a"), String.from("b")]
+    for s in arr {
+        let _ = s.len()
+    }
+    return 0
+}
+"#;
+    let for_rejected = run_source("rfc0045-for-non-copy-o015", for_non_copy_src);
+    assert!(
+        !for_rejected.status.success(),
+        "for-in over non-Copy array elements must be rejected with O015"
+    );
+    let for_stderr = String::from_utf8_lossy(&for_rejected.stderr);
+    assert!(
+        for_stderr.contains("O015"),
+        "expected O015 diagnostic for `for` over non-Copy array, got:\n{for_stderr}"
+    );
+}

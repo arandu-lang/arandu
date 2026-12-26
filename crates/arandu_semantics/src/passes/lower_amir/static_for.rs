@@ -144,6 +144,14 @@ impl LowerCtx<'_> {
                 });
                 // Each occurrence gets fresh locals/temps while retaining its
                 // source symbol for diagnostics. SSA never reuses a definition.
+                if array_operand.is_some() && !self.tc.type_info.is_copy(binding.ty) {
+                    return Err(Diagnostic::error(
+                        crate::DiagCode::O015MoveOutOfIndex,
+                        "cannot move a non-Copy element out of an indexed container in `static for` loop",
+                        binding.span,
+                    )
+                    .with_hint("iterate by index or clone each element explicitly"));
+                }
                 let local = self.new_local_id(binding.ty, binding.symbol, binding.span);
                 let value = lower
                     .value()

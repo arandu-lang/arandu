@@ -2,10 +2,8 @@ Func mutation_test() -> int
   locals:
     _0: int // return
     _1: Point
-    _2: Point
+    _2: int
     _3: int
-    _4: Point
-    _5: int
     s0: Point // p
 
   bb0:
@@ -13,9 +11,7 @@ Func mutation_test() -> int
     s0 = _1
     s0.x = 30
     s0.y = 40
-    _2 = s0
-    _3 = _2.0
-    _4 = s0
-    _5 = _4.1
-    _0 = add _3, _5
+    _2 = s0.x
+    _3 = s0.y
+    _0 = add _2, _3
     return

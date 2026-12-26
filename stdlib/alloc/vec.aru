@@ -444,6 +444,79 @@ public func Vec.tryRemove<T>(self: mut ref Vec<T>, index: usize): Option<T> {
     return Option.Some(self.remove(index))
 }
 
+/// Removes and returns the element at `index` in O(1) by moving the last
+/// element into its slot. Does not preserve element order; aborts if `index >= self.len`.
+public func Vec.swapRemove<T>(self: mut ref Vec<T>, index: usize): T {
+    if index >= self.len {
+        unsafe {
+            intrinsics.abortWithMessage("Vec.swapRemove index out of bounds")
+        }
+    }
+    let lastIdx = self.len - 1
+    unsafe {
+        let targetPtr = mem.ptrOffset<T>(self.data, index as isize)
+        let removed = mem.ptrRead<T>(targetPtr)
+        if index != lastIdx {
+            let lastPtr = mem.ptrOffset<T>(self.data, lastIdx as isize)
+            mem.ptrWrite<T>(targetPtr, mem.ptrRead<T>(lastPtr))
+        }
+        self.len = lastIdx
+        return removed
+    }
+}
+
+/// Reverses the elements of the vector in place in O(n).
+public func Vec.reverse<T>(self: mut ref Vec<T>): void {
+    if self.len < 2 {
+        return
+    }
+    let mut left: usize = 0
+    let mut right: usize = self.len - 1
+    unsafe {
+        while left < right {
+            let pLeft = mem.ptrOffset<T>(self.data, left as isize)
+            let pRight = mem.ptrOffset<T>(self.data, right as isize)
+            let tmp = mem.ptrRead<T>(pLeft)
+            mem.ptrWrite<T>(pLeft, mem.ptrRead<T>(pRight))
+            mem.ptrWrite<T>(pRight, tmp)
+            left = left + 1
+            right = right - 1
+        }
+    }
+}
+
+/// Returns a shared reference to the first element, or `None` if empty.
+public func Vec.first<T>(self: ref Vec<T>): Option<ref T> {
+    if self.len == 0 {
+        return Option.None
+    }
+    return self.get(0)
+}
+
+/// Returns a mutable reference to the first element, or `None` if empty.
+public func Vec.firstMut<T>(self: mut ref Vec<T>): Option<mut ref T> {
+    if self.len == 0 {
+        return Option.None
+    }
+    return self.getMut(0)
+}
+
+/// Returns a shared reference to the last element, or `None` if empty.
+public func Vec.last<T>(self: ref Vec<T>): Option<ref T> {
+    if self.len == 0 {
+        return Option.None
+    }
+    return self.get(self.len - 1)
+}
+
+/// Returns a mutable reference to the last element, or `None` if empty.
+public func Vec.lastMut<T>(self: mut ref Vec<T>): Option<mut ref T> {
+    if self.len == 0 {
+        return Option.None
+    }
+    return self.getMut(self.len - 1)
+}
+
 /// Inserts `value` at position `index`, shifting elements at `index..len` right.
 ///
 /// Aborts if `index > self.len`. Preserves relative order in O(n).

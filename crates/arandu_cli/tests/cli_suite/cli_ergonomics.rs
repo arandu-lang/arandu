@@ -609,3 +609,150 @@ fn unknown_options_name_the_flag_and_suggest_a_fix() {
     );
     assert!(stderr.contains("Did you mean '--fail-fast'?"), "{stderr}");
 }
+
+#[test]
+fn statement_if_match_infallible_push_str_and_consumed_result_w006() {
+    let root = common::temp_dir("arandu-cli-ergo-v043").expect("create temp root");
+    let source = root.join("main.aru");
+    fs::write(
+        &source,
+        r#"import std.alloc.string as strings
+from std.core.result import { Result }
+
+struct Scanner {
+    pos: usize,
+    limit: usize,
+}
+
+func Scanner.advance(self: mut ref Scanner): u8 {
+    self.pos = self.pos + 1
+    return self.pos as u8
+}
+
+func risky(ok: bool): Result<int, int> {
+    if ok {
+        return Result.Ok(42)
+    }
+    return Result.Err(7)
+}
+
+func escapeByte(out: mut ref strings.String, c: u8): void {
+    if c == 38 { out.pushStr("&amp;") }
+    else if c == 60 { out.pushStr("&lt;") }
+    else { out.pushScalar(c as char) }
+}
+
+func main(): int {
+    // 1. Statement-position if/else inside while with heterogeneous branch types (u8 / void / break).
+    let mut sc = Scanner { pos: 0, limit: 3 }
+    while sc.pos < sc.limit {
+        if sc.pos == 0 {
+            sc.advance()
+        } else if sc.pos == 1 {
+            while sc.pos < 2 {
+                sc.advance()
+            }
+        } else {
+            break
+        }
+    }
+    if sc.pos != 2 { return 1 }
+
+    // 2. Infallible String.pushStr + fallible tryPushStr / tryPushScalar.
+    let mut out = strings.String.new()
+    escapeByte(mut ref out, 38 as u8)
+    escapeByte(mut ref out, 60 as u8)
+    escapeByte(mut ref out, 65 as u8)
+    if !out.tryPushStr("!").isOk() { return 2 }
+    if !out.tryPushScalar('B').isOk() { return 3 }
+    if out.asStr() != "&amp;&lt;A!B" { return 4 }
+
+    // 3. Consumed `let res = ...` followed by `match res` must NOT trigger W006.
+    let res = risky(true)
+    let matched = match res {
+        Ok(v) => v,
+        Err(_) => 0,
+    }
+    if matched != 42 { return 5 }
+
+    // 4. Result/Option helpers directly on call results without W006.
+    if !risky(true).isOk() { return 6 }
+    if !risky(false).isErr() { return 7 }
+    let opt = risky(true).ok()
+    if !opt.isSome() { return 8 }
+    if opt.unwrapOr(0) != 42 { return 9 }
+
+    // 5. String.trim/trimStart/trimEnd/sliceBytes and Vec.first/last/swapRemove/reverse.
+    let padded = strings.String.from("  hello  ")
+    if padded.trim() != "hello" { return 10 }
+    if padded.trimStart() != "hello  " { return 11 }
+    if padded.trimEnd() != "  hello" { return 12 }
+    if padded.sliceBytes(2, 7).unwrapOr("") != "hello" { return 13 }
+
+    let mut nums = Vec<int>.new()
+    nums.push(10)
+    nums.push(20)
+    nums.push(30)
+    nums.reverse()
+    if *nums.first().unwrap() != 30 { return 14 }
+    if *nums.last().unwrap() != 10 { return 15 }
+    if nums.swapRemove(0) != 30 { return 16 }
+    if nums.len() != 2 || *nums.first().unwrap() != 10 { return 17 }
+    return 0
+}
+"#,
+    )
+    .expect("write ergonomics source");
+    let path = source.to_string_lossy().into_owned();
+
+    // Must pass `check -Werror` with zero warnings (no W006 false positive).
+    let checked = common::cli_command()
+        .args(["check", &path, "-Werror"])
+        .output()
+        .expect("check ergonomics source");
+    assert!(
+        checked.status.success(),
+        "check -Werror failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    // Must execute cleanly and return 0.
+    let run = common::cli_command()
+        .args(["run", &path])
+        .output()
+        .expect("run ergonomics source");
+    assert!(
+        run.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // 6. Bare unhandled Result statement in the middle of a block MUST emit W006.
+    let bare = root.join("bare_result.aru");
+    fs::write(
+        &bare,
+        r#"from std.core.result import { Result }
+func risky(): Result<int, int> { return Result.Ok(1) }
+func main(): int {
+    risky()
+    return 0
+}
+"#,
+    )
+    .expect("write bare result source");
+    let bare_path = bare.to_string_lossy().into_owned();
+    let bare_check = common::cli_command()
+        .args(["check", &bare_path, "-Werror"])
+        .output()
+        .expect("check bare result source");
+    assert_eq!(bare_check.status.code(), Some(1), "{bare_check:?}");
+    assert!(
+        String::from_utf8_lossy(&bare_check.stderr).contains("W006"),
+        "{}",
+        String::from_utf8_lossy(&bare_check.stderr)
+    );
+
+    let _ = fs::remove_dir_all(root);
+}

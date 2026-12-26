@@ -622,7 +622,7 @@ func main(): int {
     if !s.tryReserve(32).isOk() {
         return 5
     }
-    if !s.pushStr("hello").isOk() {
+    if !s.tryPushStr("hello").isOk() {
         return 6
     }
     if s.len() != 5 {

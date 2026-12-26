@@ -340,23 +340,27 @@ impl<'a> Parser<'a> {
             self.parse_lambda()
         } else {
             self.advance();
-            let expr = self.parse_expr(0)?;
-            if self.at_kind_name("COMMA") {
-                // `(a, b)`: a tuple; a trailing comma is allowed.
-                let mut items = vec![expr];
-                while self.eat_name("COMMA") {
-                    if self.at_kind_name("RPAREN") {
-                        break;
+            let (expr, tuple_items) = self.with_block_calls_allowed(|p| {
+                let expr = p.parse_expr(0)?;
+                if p.at_kind_name("COMMA") {
+                    // `(a, b)`: a tuple; a trailing comma is allowed.
+                    let mut items = vec![expr];
+                    while p.eat_name("COMMA") {
+                        if p.at_kind_name("RPAREN") {
+                            break;
+                        }
+                        items.push(p.parse_expr(0)?);
                     }
-                    items.push(self.parse_expr(0)?);
+                    return Ok((expr, Some(items)));
                 }
-                self.expect_name("RPAREN")?;
-                let span = self.span_from_mark(start);
+                Ok((expr, None))
+            })?;
+            self.expect_name("RPAREN")?;
+            let span = self.span_from_mark(start);
+            if let Some(items) = tuple_items {
                 let items = self.pool.alloc_expr_list(&items);
                 return Ok(self.pool.alloc_expr(ExprKind::Tuple { items }, span));
             }
-            self.expect_name("RPAREN")?;
-            let span = self.span_from_mark(start);
             Ok(self.pool.alloc_expr(ExprKind::Group { expr }, span))
         }
     }
@@ -374,6 +378,9 @@ impl<'a> Parser<'a> {
                 .get(self.pos + 2)
                 .is_some_and(|token| matches!(token.kind, TokenKind::IntDec | TokenKind::Float)),
             Some(TokenKind::LBrace) => {
+                if !self.allow_block_calls {
+                    return false;
+                }
                 match self.tokens.get(self.pos + 2).map(|token| token.kind) {
                     Some(TokenKind::RBrace) => true,
                     Some(TokenKind::IdentValue | TokenKind::IdentType) => {
@@ -396,7 +403,9 @@ impl<'a> Parser<'a> {
                             depth = depth.saturating_sub(1);
                             if depth == 0 {
                                 return self.tokens.get(index + 1).is_some_and(|next| {
-                                    matches!(next.kind, TokenKind::LBrace | TokenKind::Dot)
+                                    matches!(next.kind, TokenKind::Dot)
+                                        || (self.allow_block_calls
+                                            && matches!(next.kind, TokenKind::LBrace))
                                 });
                             }
                         }
@@ -404,7 +413,9 @@ impl<'a> Parser<'a> {
                             depth = depth.saturating_sub(2);
                             if depth == 0 {
                                 return self.tokens.get(index + 1).is_some_and(|next| {
-                                    matches!(next.kind, TokenKind::LBrace | TokenKind::Dot)
+                                    matches!(next.kind, TokenKind::Dot)
+                                        || (self.allow_block_calls
+                                            && matches!(next.kind, TokenKind::LBrace))
                                 });
                             }
                         }

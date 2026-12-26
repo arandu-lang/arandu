@@ -182,6 +182,11 @@ pub struct TypeChecker<'a> {
     /// Type annotation span for a direct literal initializer, used to attach a
     /// structured quick fix to T038 without changing `synth_expr` signatures.
     pub(crate) expected_type_span: Option<arandu_base::Span>,
+    /// Unannotated `let res = ...` bindings of `Result` type in the current
+    /// function; emitted as `W006` at function exit only if never consumed.
+    pub(crate) pending_result_bindings: Vec<(arandu_middle::SymbolId, arandu_base::Span)>,
+    /// Local symbols read as expressions in the current function (clears W006).
+    pub(crate) consumed_result_bindings: rustc_hash::FxHashSet<arandu_middle::SymbolId>,
 }
 
 /// Identity of the item that encloses a closure.
@@ -309,6 +314,8 @@ impl<'a> TypeChecker<'a> {
             infer: infer::InferState::default(),
             text_view_sites: rustc_hash::FxHashSet::default(),
             expected_type_span: None,
+            pending_result_bindings: Vec::new(),
+            consumed_result_bindings: rustc_hash::FxHashSet::default(),
         }
     }
 

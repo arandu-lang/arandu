@@ -102,6 +102,15 @@ pub fn check_block(checker: &mut TypeChecker<'_>, pool: &AstPool, block: &Block)
     check_block_tail(checker, pool, block, None)
 }
 
+/// Typechecks a statement-only block (`if` statement, `while`, `for`, `defer`,
+/// `unsafe`) whose trailing value is discarded, so trailing `if`/`match`
+/// statements do not demand matching branch return types (`T007`/`T008`).
+#[tracing::instrument(level = "trace", target = "arandu_typeck", skip(checker, pool, block))]
+pub fn check_void_block(checker: &mut TypeChecker<'_>, pool: &AstPool, block: &Block) -> ArType {
+    let void_id = checker.intern(ArType::Void);
+    check_block_tail(checker, pool, block, Some(void_id))
+}
+
 /// Like [`check_block`], but when `tail_expected` is set and the last statement is an
 /// expression, typecheck it as an **implicit return** (SYN.1) against that type.
 #[tracing::instrument(level = "trace", target = "arandu_typeck", skip(checker, pool, block))]

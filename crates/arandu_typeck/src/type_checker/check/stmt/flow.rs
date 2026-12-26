@@ -4,7 +4,7 @@ use arandu_parser::ast_pool::AstPool;
 use super::super::super::TypeChecker;
 use super::super::super::constraints::ConstraintOrigin;
 use super::super::super::types::{ArType, Primitive};
-use super::super::block::check_block;
+use super::super::block::check_void_block;
 use super::super::condition::check_condition;
 
 pub(super) fn check_if_stmt(
@@ -15,9 +15,9 @@ pub(super) fn check_if_stmt(
     else_block: Option<&arandu_parser::Block>,
 ) {
     check_condition(checker, condition);
-    check_block(checker, pool, then_block);
+    check_void_block(checker, pool, then_block);
     if let Some(eb) = else_block {
-        check_block(checker, pool, eb);
+        check_void_block(checker, pool, eb);
     }
 }
 
@@ -30,7 +30,7 @@ pub(super) fn check_while_stmt(
 ) {
     check_condition(checker, condition);
     checker.ctx.enter_loop_with_label(label);
-    check_block(checker, pool, body);
+    check_void_block(checker, pool, body);
     checker.ctx.exit_loop();
 }
 
@@ -158,7 +158,7 @@ pub(super) fn check_for_stmt(
         }
     }
     checker.ctx.enter_loop_with_label(label);
-    check_block(checker, pool, body);
+    check_void_block(checker, pool, body);
     checker.ctx.exit_loop();
 }
 
@@ -258,7 +258,7 @@ pub(super) fn check_defer_stmt(
 ) {
     match body {
         arandu_parser::DeferBody::Block { block, .. } => {
-            check_block(checker, pool, block);
+            check_void_block(checker, pool, block);
         }
         arandu_parser::DeferBody::Expr { expr, .. } => {
             super::super::super::synth::synth_expr(checker, *expr);

@@ -340,10 +340,25 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     checker.ctx.push_return(ret_id, return_decl_span);
     let old_effects = checker.current_observed_effects;
     let old_effect_sites = std::mem::take(&mut checker.current_effect_sites);
+    let old_pending_results = std::mem::take(&mut checker.pending_result_bindings);
+    let old_consumed_results = std::mem::take(&mut checker.consumed_result_bindings);
     checker.current_observed_effects = arandu_middle::EffectFlags::NONE;
 
     // SYN.1: last expression in the function body is an implicit return.
     super::block::check_block_tail(checker, checker.pool, &decl.body, Some(ret_id));
+    let pending_results =
+        std::mem::replace(&mut checker.pending_result_bindings, old_pending_results);
+    let consumed_results =
+        std::mem::replace(&mut checker.consumed_result_bindings, old_consumed_results);
+    for (sym, span) in pending_results {
+        if !consumed_results.contains(&sym) {
+            checker.diagnostics.push(crate::Diagnostic::warning(
+                crate::DiagCode::W006UnhandledResult,
+                "Result value must be handled with `?` or `value, err = f()`",
+                span,
+            ));
+        }
+    }
     checker.ctx.pop_return();
     checker.type_scope_id = None;
     checker.finalize_literal_vars();

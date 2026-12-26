@@ -123,7 +123,7 @@ impl<'a> Parser<'a> {
                 TokenKind::LBracket => {
                     let span_start = self.pool.expr_span(left);
                     self.advance();
-                    let index = self.parse_expr(0)?;
+                    let index = self.with_block_calls_allowed(|p| p.parse_expr(0))?;
                     self.expect_kind(TokenKind::RBracket)?;
                     let span = span_between(span_start, self.previous().span(self.file_id));
                     left = self
@@ -134,7 +134,7 @@ impl<'a> Parser<'a> {
                 TokenKind::SafeIndexStart => {
                     self.advance();
                     let span_start = self.pool.expr_span(left);
-                    let index = self.parse_expr(0)?;
+                    let index = self.with_block_calls_allowed(|p| p.parse_expr(0))?;
                     self.expect_kind(TokenKind::RBracket)?;
                     let span = span_between(span_start, self.previous().span(self.file_id));
                     left = self

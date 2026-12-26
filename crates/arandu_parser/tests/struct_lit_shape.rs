@@ -81,3 +81,28 @@ fn variant_sugar_shape() {
     }
     assert!(found, "return .None not found");
 }
+
+#[test]
+fn enum_variant_in_if_while_condition_does_not_steal_body_brace() {
+    let sources = [
+        // Empty block and single-ident block after Enum.Variant in `if ... else`
+        "func f(a: Mode): int {\n    if a == Mode.Fast {} else {}\n    return 0\n}",
+        "func f(a: Mode, x: int, y: int): int {\n    let v = if a == Mode.Fast { x } else { y }\n    return v\n}",
+        "func f(a: Mode): int {\n    if a == Mode.Fast { return 1 } else { return 2 }\n}",
+        // Single-ident block after bare uppercase const in `if`
+        "func f(a: int, x: int, y: int): int {\n    let v = if a == LIMIT { x } else { y }\n    return v\n}",
+        // `while` condition ending in Enum.Variant
+        "func f(a: Mode): void {\n    while a == Mode.Fast {}\n}",
+        // Delimited struct literals inside conditions / iterables must keep working
+        "func f(): int {\n    let mut total = 0\n    comptime for entry in [Entry { value: 20 }] {\n        total = total + entry.value\n    }\n    return total\n}",
+        "func f(a: Entry): int {\n    if a == (Entry { value: 20 }) { return 1 } else { return 0 }\n}",
+        "func f(): int {\n    if check(Entry { value: 20 }) { return 1 } else { return 0 }\n}",
+    ];
+    for src in sources {
+        let tree = parse_syntax_arc(Arc::from(src));
+        lower_syntax_to_program(&tree, 0)
+            .unwrap_or_else(|e| panic!("CST-first parse failed for:\n{src}\nerror: {e}"));
+        arandu_parser::parse(src)
+            .unwrap_or_else(|e| panic!("RD parse failed for:\n{src}\nerror: {e}"));
+    }
+}

@@ -389,4 +389,15 @@ impl<'a> Parser<'a> {
         self.allow_block_calls = previous;
         result
     }
+
+    /// Runs `f` with `allow_block_calls = true` and restores the previous flag.
+    /// Delimited sub-expressions (`(...)`, `[...]`, `{...}`) cannot conflict
+    /// with an enclosing `if`/`while`/`for`/`match` body brace.
+    pub(super) fn with_block_calls_allowed<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = self.allow_block_calls;
+        self.allow_block_calls = true;
+        let result = f(self);
+        self.allow_block_calls = previous;
+        result
+    }
 }

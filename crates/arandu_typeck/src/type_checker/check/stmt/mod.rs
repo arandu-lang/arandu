@@ -7,7 +7,7 @@ use arandu_parser::Stmt;
 use arandu_parser::ast_pool::AstPool;
 
 use super::super::TypeChecker;
-use super::block::check_block;
+use super::block::check_void_block;
 
 use flow::{
     check_defer_stmt, check_for_stmt, check_free_stmt, check_if_stmt, check_loop_control_stmt,
@@ -48,7 +48,15 @@ pub fn check_stmt(checker: &mut TypeChecker<'_>, pool: &AstPool, stmt: &Stmt) {
                 let void_id = checker.intern(crate::type_checker::types::ArType::Void);
                 super::super::synth::synth_expr_expected(checker, *expr, Some(void_id));
             } else {
-                super::super::synth::synth_expr(checker, *expr);
+                let ty_id = super::super::synth::synth_expr(checker, *expr);
+                let ty = checker.resolve(ty_id);
+                if checker.result_ok_err(&ty).is_some() {
+                    checker.diagnostics.push(crate::Diagnostic::warning(
+                        crate::DiagCode::W006UnhandledResult,
+                        "Result value must be handled with `?` or `value, err = f()`",
+                        pool.expr_span(*expr),
+                    ));
+                }
             }
         }
         Stmt::If {
@@ -61,9 +69,9 @@ pub fn check_stmt(checker: &mut TypeChecker<'_>, pool: &AstPool, stmt: &Stmt) {
             if *is_comptime {
                 if let Some(&selected) = checker.resolved.comptime_branches.get(&(*span).into()) {
                     if selected {
-                        check_block(checker, pool, then_block);
+                        check_void_block(checker, pool, then_block);
                     } else if let Some(block) = else_block {
-                        check_block(checker, pool, block);
+                        check_void_block(checker, pool, block);
                     }
                 }
             } else {
@@ -122,7 +130,7 @@ pub fn check_stmt(checker: &mut TypeChecker<'_>, pool: &AstPool, stmt: &Stmt) {
         }
         Stmt::Unsafe { span: _, block } => {
             checker.ctx.enter_unsafe();
-            check_block(checker, pool, block);
+            check_void_block(checker, pool, block);
             checker.ctx.exit_unsafe();
         }
         Stmt::Error(_) => {}

@@ -240,11 +240,17 @@ impl BuildSession {
         }
         let scan = std::time::SystemTime::now();
         for input in &self.ctx.build_inputs {
+            let stamp = artifact::FileStat::of(&input.path);
+            if stamp.is_none() {
+                // Any vanished build input (including files in path dependencies
+                // that are not registered in Salsa) invalidates the cached closure.
+                *self = Self::open(&self.start, self.request.clone())?;
+                return Ok(());
+            }
             let key = input.path.to_string_lossy();
             let Some(file) = self.db.source_file_by_path(&key) else {
                 continue;
             };
-            let stamp = artifact::FileStat::of(&input.path);
             if !needs_read(self.stamps.get(&input.path), stamp, self.last_scan) {
                 continue;
             }
@@ -612,16 +618,37 @@ pub(crate) fn superseded_failure() -> CliFailure {
 }
 
 pub(crate) fn package_sources(ctx: &project::ProjectContext) -> Vec<String> {
-    ctx.entry_path
-        .parent()
-        .map(arandu_query::scan_aru_entries)
-        .unwrap_or_default()
+    if ctx.package_roots.is_empty() {
+        return ctx
+            .entry_path
+            .parent()
+            .map(arandu_query::scan_aru_entries)
+            .unwrap_or_default();
+    }
+    let mut entries = Vec::new();
+    for (index, root) in ctx.package_roots.iter().enumerate() {
+        for relative in arandu_query::scan_aru_entries(root) {
+            entries.push(format!("{index}:{relative}"));
+        }
+    }
+    entries
 }
 
 pub(crate) fn manifest_digest(ctx: &project::ProjectContext) -> Option<blake3::Hash> {
-    std::fs::read(&ctx.manifest_path)
-        .ok()
-        .map(|bytes| blake3::hash(&bytes))
+    let mut hasher = blake3::Hasher::new();
+    let root_bytes = std::fs::read(&ctx.manifest_path).ok()?;
+    hasher.update(&(root_bytes.len() as u64).to_le_bytes());
+    hasher.update(&root_bytes);
+    for input in &ctx.build_inputs {
+        if input.key.ends_with("/manifest") && input.path != ctx.manifest_path {
+            let bytes = std::fs::read(&input.path).ok()?;
+            hasher.update(input.key.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+    }
+    Some(hasher.finalize())
 }
 
 #[cfg(test)]
@@ -1313,6 +1340,59 @@ mod tests {
                 "verified memos ({verified}) exceeded cap ({VERIFIED_MEMO_CAP})"
             );
             assert_eq!(exit_code(&root), Some(17));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        /// Removing a `.aru` file inside a `path` dependency (even one not
+        /// imported into Salsa) must reopen the warm session instead of
+        /// failing with `fingerprint build input ...: No such file or directory`.
+        #[test]
+        fn warm_session_recovers_when_path_dependency_file_is_removed() {
+            let root = std::env::temp_dir().join(format!(
+                "arandu-session-path-dep-removed-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let dep = root.join("third_party/dep");
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::create_dir_all(dep.join("src")).unwrap();
+
+            fs::write(
+                root.join("arandu.toml"),
+                "schema = 1\n\n[package]\nname = \"app\"\nversion = \"0.0.1\"\nedition = \"2026\"\n\n[targets.bin]\nname = \"app\"\nroot = \"src/main.aru\"\n\n[dependencies]\ndep = { path = \"third_party/dep\" }\n",
+            )
+            .unwrap();
+            fs::write(
+                root.join("src/main.aru"),
+                "import dep as dlib\n\nfunc main(): int {\n    return dlib.answer()\n}\n",
+            )
+            .unwrap();
+            fs::write(
+                dep.join("arandu.toml"),
+                "schema = 1\n\n[package]\nname = \"dep\"\nversion = \"0.0.1\"\nedition = \"2026\"\n\n[targets.lib]\nname = \"dep\"\nroot = \"src/lib.aru\"\n\n[targets.lib.exports]\n\".\" = \"src/lib.aru\"\n",
+            )
+            .unwrap();
+            fs::write(
+                dep.join("src/lib.aru"),
+                "public func answer(): int {\n    return 42\n}\n",
+            )
+            .unwrap();
+            let extra = dep.join("src/driver.aru");
+            fs::write(&extra, "public func unused(): int {\n    return 1\n}\n").unwrap();
+
+            let mut session = BuildSession::open(&root, request()).unwrap();
+            session.build().unwrap();
+            assert_eq!(exit_code(&root), Some(42));
+
+            // Remove the unimported path-dependency file and wipe target/.
+            fs::remove_file(&extra).unwrap();
+            let _ = fs::remove_dir_all(root.join("target"));
+
+            session.build().unwrap();
+            assert_eq!(exit_code(&root), Some(42));
             let _ = fs::remove_dir_all(root);
         }
 

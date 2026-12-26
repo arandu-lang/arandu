@@ -6,7 +6,7 @@ import std.core.str as core_str
 
 func main(): int {
     let mut text = strings.String.new()
-    if !text.pushStr("Arandu").isOk() {
+    if !text.tryPushStr("Arandu").isOk() {
         return -1
     }
     if text.len() != 6 as usize {

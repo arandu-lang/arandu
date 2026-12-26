@@ -456,6 +456,23 @@ public func String.pushScalar(self: mut ref String, c: char): void {
     pushScalar(self, c)
 }
 
+/// Fallible counterpart of `String.pushScalar`: encodes `c` as UTF-8 and appends it,
+/// returning `Err(AllocError)` instead of aborting on allocation failure.
+public func String.tryPushScalar(self: mut ref String, c: char): Result<void, alloc.AllocError> {
+    let clen = chars.lenUtf8(c) as usize
+    if clen > maxBufferCapacity() - self.len {
+        return Result.Err(alloc.AllocError.InvalidLayout)
+    }
+    if clen > self.capacity - self.len {
+        let res = self.tryReserve(clen)
+        if !res.isOk() {
+            return res
+        }
+    }
+    pushScalar(self, c)
+    return nil
+}
+
 /// Appends a single raw byte without UTF-8 validation.
 ///
 /// # Safety
@@ -580,9 +597,20 @@ public func String.hash<H: hash.Hasher>(self: ref String, state: mut ref H): voi
 
 /// Appends all bytes of `value`.
 ///
-/// Returns `nil` on success and `OutOfMemory` on allocation failure. Successful
-/// growth may reallocate and invalidate borrowed views.
-public func String.pushStr(self: mut ref String, value: str): Result<void, alloc.AllocError> {
+/// Growth may reallocate and invalidate borrowed views; allocation failure aborts.
+/// Use `tryPushStr` in embedded/kernel code that must handle OOM explicitly.
+public func String.pushStr(self: mut ref String, value: str): void {
+    let res = self.tryPushStr(value)
+    if !res.isOk() {
+        unsafe {
+            intrinsics.abort()
+        }
+    }
+}
+
+/// Fallible counterpart of `String.pushStr`: appends all bytes of `value`,
+/// returning `nil` on success and `AllocError` on allocation failure.
+public func String.tryPushStr(self: mut ref String, value: str): Result<void, alloc.AllocError> {
     let bytes = core_str.asBytes(ref value)
     let valLen = bytes.len
     if valLen == (0 as usize) {
@@ -668,6 +696,27 @@ public func String.find(self: ref String, needle: str): Option<usize> {
     return core_str.find(asStr(self), needle)
 }
 
+/// Returns a borrowed slice with leading and trailing ASCII whitespace removed.
+public func String.trim(self: ref String): str {
+    return core_str.trim(asStr(self))
+}
+
+/// Returns a borrowed slice with leading ASCII whitespace removed.
+public func String.trimStart(self: ref String): str {
+    return core_str.trimStart(asStr(self))
+}
+
+/// Returns a borrowed slice with trailing ASCII whitespace removed.
+public func String.trimEnd(self: ref String): str {
+    return core_str.trimEnd(asStr(self))
+}
+
+/// Returns a borrowed UTF-8 subslice over byte range `[start..end)`, or `None`
+/// if out of bounds or not on UTF-8 scalar boundaries.
+public func String.sliceBytes(self: ref String, start: usize, end: usize): Option<str> {
+    return core_str.sliceBytes(asStr(self), start, end)
+}
+
 /// Copies this String into a separate owned buffer.
 ///
 /// The clone can be changed or dropped independently. Allocation failure
@@ -688,7 +737,7 @@ public func String.fmtFloat(v: f64, precision: usize): String {
         x = 0.0 - x
     }
     if x == (1.0 / 0.0) {
-        let _ = out.pushStr("inf")
+        out.pushStr("inf")
         return out
     }
     let prec = if precision > 15 { 15 as usize } else { precision }

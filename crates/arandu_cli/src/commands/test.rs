@@ -1204,6 +1204,10 @@ impl WarmTestSession {
 
         for input in &self.ctx.build_inputs {
             build_paths.insert(input.path.clone());
+            if !input.path.exists() {
+                *self = Self::open(&self.start, self.flags.clone(), self.data_layout)?;
+                return Ok(());
+            }
             let key = input.path.to_string_lossy();
             let Some(file) = self.db.source_file_by_path(&key) else {
                 continue;

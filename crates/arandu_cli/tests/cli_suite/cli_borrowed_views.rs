@@ -812,7 +812,7 @@ import std.core.result as core_result
 
 func main(): int {
     let mut value = strings.String.new()
-    if !value.pushStr("olá").isOk() {
+    if !value.tryPushStr("olá").isOk() {
         return 1
     }
     let view = value.asStr()

@@ -213,7 +213,13 @@ fn parse_postfix_tail(
                 );
             }
             Some(TokenKind::Lt) if looks_like_generic_args(cur) => {
-                let (args, end) = parse_generic_type_args(ctx, cur)?;
+                let saved = *cur;
+                let Some((args, end)) = parse_generic_type_args(ctx, cur) else {
+                    // Not valid generic type arguments (e.g. `d < (1 as usize) || d > (9 as usize)`):
+                    // restore cursor and let `<` parse as a binary comparison.
+                    *cur = saved;
+                    break;
+                };
                 let left_span = ctx.pool.expr_span(left);
                 left = ctx.pool.alloc_expr(
                     ExprKind::Generic { callee: left, args },

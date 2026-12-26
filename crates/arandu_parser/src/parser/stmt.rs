@@ -24,7 +24,7 @@ impl<'a> Parser<'a> {
         }
         self.block_depth += 1;
         self.start_node(SyntaxKind::BLOCK);
-        let result = self.parse_block_inner();
+        let result = self.with_block_calls_allowed(Self::parse_block_inner);
         self.finish_node();
         self.block_depth -= 1;
         result

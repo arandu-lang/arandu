@@ -10,7 +10,7 @@ impl<'a> Parser<'a> {
     pub(super) fn finish_call(&mut self, callee: ExprId) -> Result<ExprId, ParseError> {
         let span_start = self.pool.expr_span(callee);
         self.expect_name("LPAREN")?;
-        let mut args = self.parse_arguments()?;
+        let mut args = self.with_block_calls_allowed(Self::parse_arguments)?;
         self.expect_name("RPAREN")?;
         let mut end = self.previous().span(self.file_id);
         // Trailing-block call `f(args) { ... }` only when allowed.

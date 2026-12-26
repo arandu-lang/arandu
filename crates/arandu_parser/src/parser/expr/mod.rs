@@ -64,52 +64,62 @@ impl<'a> Parser<'a> {
             match next_kind {
                 TokenKind::Lt => {
                     if self.looks_like_generic_call_or_block_suffix() {
-                        let generic_start = self.pool.expr_span(left);
-                        let type_range = self.parse_generic_args()?;
-                        let span = span_between(generic_start, self.previous().span(self.file_id));
-                        left = self.pool.alloc_expr(
-                            ExprKind::Generic {
-                                callee: left,
-                                args: type_range,
-                            },
-                            span,
-                        );
+                        let checkpoint = self.checkpoint();
+                        if let Ok(type_range) = self.parse_generic_args() {
+                            let generic_start = self.pool.expr_span(left);
+                            let span =
+                                span_between(generic_start, self.previous().span(self.file_id));
+                            left = self.pool.alloc_expr(
+                                ExprKind::Generic {
+                                    callee: left,
+                                    args: type_range,
+                                },
+                                span,
+                            );
 
-                        if matches!(self.current().kind, TokenKind::LParen) {
-                            left = self.finish_call(left)?;
-                        } else if self.allow_block_calls
-                            && matches!(self.current().kind, TokenKind::LBrace)
-                        {
-                            left = self.finish_trailing_block_call(left)?;
-                        } else if matches!(self.current().kind, TokenKind::KwAs) {
-                            // Allowed: `func<T> as ptr[u8]` — loop will handle `as` binary op
-                        } else {
-                            return Err(ParseError::new(
-                                ParseErrorCode::ExpectedToken,
-                                "generic block calls are not valid in this context",
-                                self.current(),
-                                self.file_id,
-                                self.source,
-                            ));
+                            if matches!(self.current().kind, TokenKind::LParen) {
+                                left = self.finish_call(left)?;
+                            } else if self.allow_block_calls
+                                && matches!(self.current().kind, TokenKind::LBrace)
+                            {
+                                left = self.finish_trailing_block_call(left)?;
+                            } else if matches!(self.current().kind, TokenKind::KwAs) {
+                                // Allowed: `func<T> as ptr[u8]` — loop will handle `as` binary op
+                            } else {
+                                return Err(ParseError::new(
+                                    ParseErrorCode::ExpectedToken,
+                                    "generic block calls are not valid in this context",
+                                    self.current(),
+                                    self.file_id,
+                                    self.source,
+                                ));
+                            }
+                            continue;
                         }
-                        continue;
+                        // Not valid generic type arguments (e.g. `d < (1 as usize) || d > (9 as usize)`):
+                        // backtrack cleanly and fall through so `<` parses as a binary comparison.
+                        checkpoint.rollback(self);
                     }
                     // A generic function value: `make<int>` ending the expression
                     // (RFC 0032, L2). A comparison never closes at a boundary.
                     if self.looks_like_bare_generic_args()
                         && self.looks_like_generic_args_boundary()
                     {
-                        let generic_start = self.pool.expr_span(left);
-                        let type_range = self.parse_generic_args()?;
-                        let span = span_between(generic_start, self.previous().span(self.file_id));
-                        left = self.pool.alloc_expr(
-                            ExprKind::Generic {
-                                callee: left,
-                                args: type_range,
-                            },
-                            span,
-                        );
-                        continue;
+                        let checkpoint = self.checkpoint();
+                        if let Ok(type_range) = self.parse_generic_args() {
+                            let generic_start = self.pool.expr_span(left);
+                            let span =
+                                span_between(generic_start, self.previous().span(self.file_id));
+                            left = self.pool.alloc_expr(
+                                ExprKind::Generic {
+                                    callee: left,
+                                    args: type_range,
+                                },
+                                span,
+                            );
+                            continue;
+                        }
+                        checkpoint.rollback(self);
                     }
                 }
                 TokenKind::LParen => {
@@ -123,7 +133,7 @@ impl<'a> Parser<'a> {
                 TokenKind::LBracket => {
                     let span_start = self.pool.expr_span(left);
                     self.advance();
-                    let index = self.parse_expr(0)?;
+                    let index = self.with_block_calls_allowed(|p| p.parse_expr(0))?;
                     self.expect_kind(TokenKind::RBracket)?;
                     let span = span_between(span_start, self.previous().span(self.file_id));
                     left = self
@@ -134,7 +144,7 @@ impl<'a> Parser<'a> {
                 TokenKind::SafeIndexStart => {
                     self.advance();
                     let span_start = self.pool.expr_span(left);
-                    let index = self.parse_expr(0)?;
+                    let index = self.with_block_calls_allowed(|p| p.parse_expr(0))?;
                     self.expect_kind(TokenKind::RBracket)?;
                     let span = span_between(span_start, self.previous().span(self.file_id));
                     left = self

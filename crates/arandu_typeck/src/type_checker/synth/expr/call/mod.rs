@@ -233,6 +233,9 @@ pub(super) fn synth_call_expr(
     match kind {
         ExprKind::Path { path: _ } => {
             if let Some(symbol_id) = checker.resolved.expr_symbol(expr) {
+                if !checker.pending_result_bindings.is_empty() {
+                    checker.consumed_result_bindings.insert(symbol_id);
+                }
                 match checker.symbols.try_get(symbol_id).and_then(|s| s.lang_item) {
                     Some(arandu_middle::symbol_table::LangItem::OptionNone) => {
                         return Some(synth_option_ctor_value_type(checker, "None", expected));

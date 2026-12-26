@@ -45,34 +45,40 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_array(&mut self) -> Result<ExprId, ParseError> {
         let start = self.mark();
         self.expect_name("LBRACKET")?;
-        let mut items = Vec::new();
-        if !self.at_kind_name("RBRACKET") {
-            let value = self.parse_expr(0)?;
-            if self.eat_name("SEMICOLON") {
-                let count = self.parse_generic_argument()?;
-                self.expect_name("RBRACKET")?;
-                let span = self.span_from_mark(start);
-                return Ok(self
-                    .pool
-                    .alloc_expr(ExprKind::ArrayRepeat { value, count }, span));
-            }
-            items.push(value);
-            if self.eat_name("COMMA") && !self.at_kind_name("RBRACKET") {
-                loop {
-                    items.push(self.parse_expr(0)?);
-                    if !self.eat_name("COMMA") {
-                        break;
-                    }
-                    if self.at_kind_name("RBRACKET") {
-                        break;
+        let previous = self.allow_block_calls;
+        self.allow_block_calls = true;
+        let result = (|| {
+            let mut items = Vec::new();
+            if !self.at_kind_name("RBRACKET") {
+                let value = self.parse_expr(0)?;
+                if self.eat_name("SEMICOLON") {
+                    let count = self.parse_generic_argument()?;
+                    self.expect_name("RBRACKET")?;
+                    let span = self.span_from_mark(start);
+                    return Ok(self
+                        .pool
+                        .alloc_expr(ExprKind::ArrayRepeat { value, count }, span));
+                }
+                items.push(value);
+                if self.eat_name("COMMA") && !self.at_kind_name("RBRACKET") {
+                    loop {
+                        items.push(self.parse_expr(0)?);
+                        if !self.eat_name("COMMA") {
+                            break;
+                        }
+                        if self.at_kind_name("RBRACKET") {
+                            break;
+                        }
                     }
                 }
             }
-        }
-        self.expect_name("RBRACKET")?;
-        let range = self.pool.alloc_expr_list(&items);
-        let span = self.span_from_mark(start);
-        Ok(self.pool.alloc_expr(ExprKind::Array { items: range }, span))
+            self.expect_name("RBRACKET")?;
+            let range = self.pool.alloc_expr_list(&items);
+            let span = self.span_from_mark(start);
+            Ok(self.pool.alloc_expr(ExprKind::Array { items: range }, span))
+        })();
+        self.allow_block_calls = previous;
+        result
     }
 
     pub(super) fn parse_lambda(&mut self) -> Result<ExprId, ParseError> {

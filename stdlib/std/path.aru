@@ -327,16 +327,12 @@ public func PathBuf.push(self: mut ref PathBuf, segment: str): void {
     let segRoot = pathRootLen(segBytes, segLen)
     if isAbsolute(segment) || segRoot > (0 as usize) {
         self.buf.clear()
-        if !self.buf.pushStr(segment).isOk() {
-            unsafe { intrinsics.abort() }
-        }
+        self.buf.pushStr(segment)
         return
     }
     let curLen = self.buf.len()
     if curLen == (0 as usize) {
-        if !self.buf.pushStr(segment).isOk() {
-            unsafe { intrinsics.abort() }
-        }
+        self.buf.pushStr(segment)
         return
     }
     let curBytes = self.buf.asBytes()
@@ -345,13 +341,9 @@ public func PathBuf.push(self: mut ref PathBuf, segment: str): void {
     let extra = segLen + (if needsSep { 1 as usize } else { 0 as usize })
     self.buf.reserve(extra)
     if needsSep {
-        if !self.buf.pushStr(sepStr).isOk() {
-            unsafe { intrinsics.abort() }
-        }
+        self.buf.pushStr(sepStr)
     }
-    if !self.buf.pushStr(segment).isOk() {
-        unsafe { intrinsics.abort() }
-    }
+    self.buf.pushStr(segment)
 }
 
 /// True when the path has zero length.

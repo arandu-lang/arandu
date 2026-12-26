@@ -59,6 +59,8 @@ pub struct ProjectContext {
     pub entry_rel: String,
     /// Canonical root target kind used in stable tooling identities.
     pub target_kind: TargetKind,
+    /// Root directories of every package in the local graph (root + path deps).
+    pub package_roots: Vec<PathBuf>,
     /// Deterministic filesystem closure consumed by native compilation.
     pub build_inputs: Vec<crate::incremental::IncrementalInput>,
 }
@@ -424,6 +426,11 @@ pub fn load_project(
     .map_err(|e| e.to_string())?;
     db.set_stdlib_root(stdlib.path.clone());
     crate::pipeline::register_stdlib_sources(db, &stdlib.path);
+    let package_roots = package_graph
+        .packages
+        .iter()
+        .map(|package| package.root.clone())
+        .collect();
     let build_inputs = collect_build_inputs(&package_graph, &stdlib.path);
 
     // Package source root = directory containing the entry file (usually `src/`).
@@ -476,6 +483,7 @@ pub fn load_project(
         version,
         entry_rel,
         target_kind,
+        package_roots,
         build_inputs,
     })
 }

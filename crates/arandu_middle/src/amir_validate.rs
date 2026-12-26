@@ -494,7 +494,75 @@ fn validate_linear_temp_moves(
         for stmt in func.block_stmts(BlockId::from_usize(bi)) {
             crate::amir::visit::for_each_stmt_operand(stmt, &mut check_move);
         }
-        crate::amir::visit::for_each_terminator_operand(&block.terminator, &mut check_move);
+        match &block.terminator {
+            AmirTerminator::Branch { condition, .. } => check_move(condition),
+            AmirTerminator::SwitchInt { discriminant, .. } => check_move(discriminant),
+            _ => {}
+        }
+        drop(check_move);
+        // Terminator edges (`Branch` true/false arms, `SwitchInt` targets) are
+        // mutually exclusive: moving the same temp on two different outgoing
+        // edges is linear, not a duplicate move. Only moves within the same
+        // edge (or already moved in the block body) violate linearity.
+        let check_edge_args = |args: &[AmirOperand], diags: &mut Vec<Diagnostic>| {
+            let mut moved_on_edge: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
+            for op in args {
+                let AmirOperand::Move(t) = op else {
+                    continue;
+                };
+                let idx = t.as_usize();
+                let Some(meta) = func.temps.get(idx) else {
+                    continue;
+                };
+                if meta.is_copy
+                    || matches!(
+                        interner.resolve(meta.ty),
+                        ArType::RefMut(_) | ArType::MutSlice(_)
+                    )
+                {
+                    continue;
+                }
+                if moved_in_block[idx] || moved_on_edge.contains(&idx) {
+                    let diag_span = if meta.span.start != meta.span.end {
+                        meta.span
+                    } else {
+                        fallback_span
+                    };
+                    diags.push(Diagnostic::ice(
+                        DiagCode::ICEGEN002,
+                        format!(
+                            "RFC 0045: non-Copy temp _{idx} moved more than once in bb{bi} (OSSA-LINEAR)"
+                        ),
+                        diag_span,
+                    ));
+                } else {
+                    moved_on_edge.push(idx);
+                }
+            }
+        };
+        match &block.terminator {
+            AmirTerminator::Goto { args, .. } => check_edge_args(args, diags),
+            AmirTerminator::Branch {
+                true_args,
+                false_args,
+                ..
+            } => {
+                check_edge_args(true_args, diags);
+                check_edge_args(false_args, diags);
+            }
+            AmirTerminator::SwitchInt {
+                targets, otherwise, ..
+            } => {
+                for (_, _, args) in targets {
+                    check_edge_args(args, diags);
+                }
+                check_edge_args(&otherwise.1, diags);
+            }
+            AmirTerminator::Suspend { args, .. } => {
+                check_edge_args(args, diags);
+            }
+            AmirTerminator::Return | AmirTerminator::Trap(_) | AmirTerminator::Unreachable => {}
+        }
     }
 }
 

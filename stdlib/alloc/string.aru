@@ -815,6 +815,121 @@ public func String.fmtInt(
     return out
 }
 
+/// Error returned by `String.fromUtf8` when a byte slice contains invalid UTF-8.
+public struct Utf8Error {
+    /// Byte offset of the first invalid UTF-8 sequence.
+    valid_up_to: usize
+}
+
+/// Returns the index in the input slice up to which valid UTF-8 was verified.
+public func Utf8Error.validUpTo(self: ref Utf8Error): usize {
+    return self.valid_up_to
+}
+
+func utf8SeqLen(bytes: []u8, i: usize, n: usize): usize {
+    let b0 = bytes[i]
+    if b0 < (0x80 as u8) {
+        return 1 as usize
+    }
+    if b0 >= (0xC2 as u8) && b0 <= (0xDF as u8) {
+        if i + (1 as usize) < n {
+            let b1 = bytes[i + (1 as usize)]
+            if b1 >= (0x80 as u8) && b1 <= (0xBF as u8) {
+                return 2 as usize
+            }
+        }
+        return 0 as usize
+    }
+    if b0 >= (0xE0 as u8) && b0 <= (0xEF as u8) {
+        if i + (2 as usize) < n {
+            let b1 = bytes[i + (1 as usize)]
+            let b2 = bytes[i + (2 as usize)]
+            if b2 >= (0x80 as u8) && b2 <= (0xBF as u8) {
+                if b0 == (0xE0 as u8) {
+                    if b1 >= (0xA0 as u8) && b1 <= (0xBF as u8) {
+                        return 3 as usize
+                    }
+                } else if b0 == (0xED as u8) {
+                    if b1 >= (0x80 as u8) && b1 <= (0x9F as u8) {
+                        return 3 as usize
+                    }
+                } else if b1 >= (0x80 as u8) && b1 <= (0xBF as u8) {
+                    return 3 as usize
+                }
+            }
+        }
+        return 0 as usize
+    }
+    if b0 >= (0xF0 as u8) && b0 <= (0xF4 as u8) {
+        if i + (3 as usize) < n {
+            let b1 = bytes[i + (1 as usize)]
+            let b2 = bytes[i + (2 as usize)]
+            let b3 = bytes[i + (3 as usize)]
+            if b2 >= (0x80 as u8) && b2 <= (0xBF as u8) && b3 >= (0x80 as u8) && b3 <= (0xBF as u8) {
+                if b0 == (0xF0 as u8) {
+                    if b1 >= (0x90 as u8) && b1 <= (0xBF as u8) {
+                        return 4 as usize
+                    }
+                } else if b0 == (0xF4 as u8) {
+                    if b1 >= (0x80 as u8) && b1 <= (0x8F as u8) {
+                        return 4 as usize
+                    }
+                } else if b1 >= (0x80 as u8) && b1 <= (0xBF as u8) {
+                    return 4 as usize
+                }
+            }
+        }
+        return 0 as usize
+    }
+    return 0 as usize
+}
+
+/// Validates `bytes` as UTF-8 and copies them into an owned `String` without
+/// Latin-1 / per-byte scalar corruption.
+public func String.fromUtf8(bytes: []u8): Result<String, Utf8Error> {
+    let n = intrinsics.sliceLen<u8>(bytes)
+    let mut i: usize = 0
+    while i < n {
+        let step = utf8SeqLen(bytes, i, n)
+        if step == (0 as usize) {
+            return Result.Err(Utf8Error { valid_up_to: i })
+        }
+        i = i + step
+    }
+    let mut out = withCapacity(n)
+    unsafe {
+        pushBytesUnchecked(mut ref out, bytes)
+    }
+    return Result.Ok(out)
+}
+
+/// Converts `bytes` into an owned `String`, replacing any invalid UTF-8 byte
+/// with U+FFFD (`\u{FFFD}`) while preserving valid multibyte UTF-8 verbatim.
+public func String.fromUtf8Lossy(bytes: []u8): String {
+    let n = intrinsics.sliceLen<u8>(bytes)
+    let mut out = withCapacity(n)
+    let mut i: usize = 0
+    while i < n {
+        let step = utf8SeqLen(bytes, i, n)
+        if step > (0 as usize) {
+            let mut k: usize = 0
+            while k < step {
+                unsafe { pushByteUnchecked(mut ref out, bytes[i + k]) }
+                k = k + (1 as usize)
+            }
+            i = i + step
+        } else {
+            unsafe {
+                pushByteUnchecked(mut ref out, 0xEF as u8)
+                pushByteUnchecked(mut ref out, 0xBF as u8)
+                pushByteUnchecked(mut ref out, 0xBD as u8)
+            }
+            i = i + (1 as usize)
+        }
+    }
+    return out
+}
+
 /// Allocates an owned `String` copy of this borrowed `str` slice (`"hello".toString()`).
 public func str.toString(self: str): String {
     return from(self)

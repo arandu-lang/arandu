@@ -1116,3 +1116,114 @@ func main(): int {
         );
     }
 }
+
+#[test]
+fn aratu_mutum_sarapo_append_utf8_and_interp_ref_str() {
+    let dir = common::temp_dir("aratu-mutum-sarapo").expect("temp dir");
+    let source = r#"
+import std.fs as fs
+import std.alloc.vec as vec
+
+func takeRefStr(s: ref str): usize {
+    return (*s).len()
+}
+
+@Effects(FileWrite, FileRead)
+func checkAppend(dirPath: str): int {
+    let .Ok(mut d) = fs.Dir.open(dirPath) else {
+        return 10
+    }
+    let _ = match d.writeFile("log.txt", "line1\n") {
+        Ok(n) => n,
+        Err(_) => { return 11 }
+    }
+    let _ = match d.appendFile("log.txt", "line2\n") {
+        Ok(n) => n,
+        Err(_) => { return 12 }
+    }
+    let _ = match d.appendFile("log.txt", "line3\n") {
+        Ok(n) => n,
+        Err(_) => { return 13 }
+    }
+    let _, _ = d.close()
+    return 0
+}
+
+func main(): int {
+    // 1. mutum: String.fromUtf8 preserves multibyte UTF-8 ("café ação ç") and rejects invalid bytes
+    let mut utf8_bytes = vec.Vec<u8>.new()
+    // "café" = 63 61 66 C3 A9
+    utf8_bytes.push(0x63 as u8)
+    utf8_bytes.push(0x61 as u8)
+    utf8_bytes.push(0x66 as u8)
+    utf8_bytes.push(0xC3 as u8)
+    utf8_bytes.push(0xA9 as u8)
+    let ok_s = match String.fromUtf8(utf8_bytes.asSlice()) {
+        Ok(s) => s,
+        Err(_) => { return 1 }
+    }
+    if ok_s.asStr() != "café" || ok_s.len() != (5 as usize) {
+        return 2
+    }
+
+    let mut bad_bytes = vec.Vec<u8>.new()
+    bad_bytes.push(0x61 as u8)
+    bad_bytes.push(0xFF as u8)
+    bad_bytes.push(0x62 as u8)
+    match String.fromUtf8(bad_bytes.asSlice()) {
+        Ok(_) => { return 3 }
+        Err(e) => {
+            if e.validUpTo() != (1 as usize) {
+                return 4
+            }
+        }
+    }
+    let lossy = String.fromUtf8Lossy(bad_bytes.asSlice())
+    if lossy.len() != (5 as usize) {
+        return 5
+    }
+
+    // 2. sarapo: temporary interpolated string passed directly to `ref str` in a loop (no double-free)
+    let mut total: usize = 0
+    let mut i = 0
+    while i < 5 {
+        total += takeRefStr(ref "row=${i}")
+        total += takeRefStr("row=${i}")
+        i += 1
+    }
+    if total != (50 as usize) {
+        return 6
+    }
+
+    // 3. aratu: O(1) append via OpenOptions.appendOnly() / Dir.appendFile()
+    let rc = checkAppend(".")
+    if rc != 0 {
+        return rc
+    }
+    let content = match fs.readToString("log.txt") {
+        Ok(s) => s,
+        Err(_) => { return 14 }
+    }
+    if content.asStr() != "line1\nline2\nline3\n" {
+        return 15
+    }
+
+    return 0
+}
+"#;
+    let src = dir.join("main.aru");
+    fs::write(&src, source).expect("write source");
+    let out = common::cli_command()
+        .current_dir(&dir)
+        .args(["run", src.to_str().unwrap(), "--no-daemon"])
+        .output()
+        .expect("run aratu-mutum-sarapo");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "aratu/mutum/sarapo E2E failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

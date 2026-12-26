@@ -354,6 +354,10 @@ pub(crate) fn create_jit_builder_with_io_and_process_args(
     );
     builder.symbol("ar_fs_openat", crate::fs_runtime::ar_fs_openat as *const u8);
     builder.symbol(
+        "ar_fs_openat_append",
+        crate::fs_runtime::ar_fs_openat_append as *const u8,
+    );
+    builder.symbol(
         "ar_fs_dir_openat",
         crate::fs_runtime::ar_fs_dir_openat as *const u8,
     );

@@ -307,6 +307,32 @@ mod nt {
         adopt(handle)
     }
 
+    pub(in crate::fs_runtime) fn openat_append(
+        fd: i32,
+        name: &[u8],
+        read: bool,
+        create: bool,
+    ) -> Option<i32> {
+        const FILE_APPEND_DATA: u32 = 0x0004;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let root = root_handle(fd)?;
+        let mut access = FILE_READ_ATTRIBUTES | FILE_APPEND_DATA | SYNCHRONIZE;
+        if read {
+            access |= FILE_GENERIC_READ;
+        }
+        let disposition = if create { FILE_OPEN_IF } else { FILE_OPEN };
+        let handle = nt_open(
+            root,
+            name,
+            false,
+            access,
+            disposition,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        let handle = checked(handle, Kind::File, false)?;
+        adopt(handle)
+    }
+
     pub(in crate::fs_runtime) fn mkdirat(fd: i32, name: &[u8]) -> Option<i32> {
         let root = root_handle(fd)?;
         let handle = nt_open(

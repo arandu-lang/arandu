@@ -94,7 +94,8 @@ fn next_read_capacity(capacity: usize) -> usize {
 }
 
 pub use capability::{
-    ar_fs_dir_open, ar_fs_dir_openat, ar_fs_mkdirat, ar_fs_openat, ar_fs_unlinkat,
+    ar_fs_dir_open, ar_fs_dir_openat, ar_fs_mkdirat, ar_fs_openat, ar_fs_openat_append,
+    ar_fs_unlinkat,
 };
 pub use dir::ar_fs_readdir;
 pub use fd::{ar_fs_close, ar_fs_open, ar_fs_read, ar_fs_write, exists};

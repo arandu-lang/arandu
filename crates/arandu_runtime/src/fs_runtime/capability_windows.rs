@@ -398,7 +398,7 @@ mod nt {
 }
 
 #[cfg(windows)]
-pub(super) use nt::{dir_open, dir_openat, mkdirat, openat, unlinkat};
+pub(super) use nt::{dir_open, dir_openat, mkdirat, openat, openat_append, unlinkat};
 
 #[cfg(test)]
 mod tests {

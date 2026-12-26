@@ -630,10 +630,22 @@ pub(crate) fn collect_signature_types(checker: &mut TypeChecker<'_>, program: &P
                                 ));
                             }
                         }
-                        let is_forget = arandu_parser::AbiKind::from_abi_str(&extern_decl.abi)
+                        let is_pure_safe_intrinsic = arandu_parser::AbiKind::from_abi_str(&extern_decl.abi)
                             == arandu_parser::AbiKind::AranduIntrinsic
-                            && arandu_middle::IntrinsicKind::from_name(member_name)
-                                == Some(arandu_middle::IntrinsicKind::Forget);
+                            && arandu_middle::IntrinsicKind::from_name(member_name).is_some_and(
+                                |kind| {
+                                    matches!(
+                                        kind,
+                                        arandu_middle::IntrinsicKind::Forget
+                                            | arandu_middle::IntrinsicKind::SliceLen
+                                            | arandu_middle::IntrinsicKind::SizeOf
+                                            | arandu_middle::IntrinsicKind::AlignOf
+                                            | arandu_middle::IntrinsicKind::NeedsDrop
+                                            | arandu_middle::IntrinsicKind::TypeInfo
+                                            | arandu_middle::IntrinsicKind::StrBytes
+                                    )
+                                },
+                            );
                         let is_std_runtime_extern = matches!(
                             checker.symbols.try_get(symbol_id).and_then(|s| s.lang_item),
                             Some(
@@ -647,7 +659,7 @@ pub(crate) fn collect_signature_types(checker: &mut TypeChecker<'_>, program: &P
                             || is_fma
                             || is_spin_hint
                             || is_branch_hint
-                            || is_forget
+                            || is_pure_safe_intrinsic
                             || pure_arith.is_some()
                             || is_std_runtime_extern
                         {

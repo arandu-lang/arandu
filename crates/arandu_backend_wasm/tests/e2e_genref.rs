@@ -378,7 +378,11 @@ fn genref_upsert_zero_and_existing() {
     ];
 
     let mut stmts = AmirStmtTable::new();
-    // zero_gen_t is uninitialized / zero fat pointer by default
+    // Explicit zero fat pointer (OSSA-DEF requires every used temp to be defined).
+    stmts.push(AmirStmt::Assign {
+        lhs: zero_gen_t,
+        rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Nil)),
+    });
     stmts.push(AmirStmt::Assign {
         lhs: val1_t,
         rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(lit_77))),
@@ -422,7 +426,7 @@ fn genref_upsert_zero_and_existing() {
     let blocks = vec![AmirBasicBlock {
         id: BlockId::from_usize(0),
         params: DenseRange::empty(),
-        statements: DenseRange::new(0, 5),
+        statements: DenseRange::new(0, stmts.len()),
         terminator: AmirTerminator::Return,
     }];
     let cfg = compute_cfg_edges(&blocks);
@@ -521,7 +525,11 @@ fn genref_get_zero_handle_traps() {
     let temps = vec![temp(0, i32_ty), temp(1, gen_ty)];
 
     let mut stmts = AmirStmtTable::new();
-    // zero_gen_t is 0 (null handle)
+    // Explicit null handle (OSSA-DEF requires every used temp to be defined).
+    stmts.push(AmirStmt::Assign {
+        lhs: zero_gen_t,
+        rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Nil)),
+    });
     stmts.push(AmirStmt::Assign {
         lhs: ret_t,
         rhs: AmirRvalue::GenGet {
@@ -535,7 +543,7 @@ fn genref_get_zero_handle_traps() {
     let blocks = vec![AmirBasicBlock {
         id: BlockId::from_usize(0),
         params: DenseRange::empty(),
-        statements: DenseRange::new(0, 1),
+        statements: DenseRange::new(0, stmts.len()),
         terminator: AmirTerminator::Return,
     }];
     let cfg = compute_cfg_edges(&blocks);

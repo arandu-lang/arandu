@@ -136,11 +136,9 @@ pub(super) fn synth_invoked_call(
                         | arandu_middle::symbol_table::LangItem::StdRuntimeExtern
                 )
             );
-            if !pure_bits && !pure_simd && !pure_math_or_hint && !is_std_runtime_extern {
-                checker.record_observed_effect(arandu_middle::EffectFlags::FOREIGN, span);
-            }
             // Intrinsics that only inspect already-valid fat-pointer descriptors
-            // or produce compile-time constants are safe without `unsafe {}`.
+            // or produce compile-time constants are safe without `unsafe {}`
+            // and do not perform foreign FFI effects.
             let is_safe_intrinsic = declared_intrinsic.is_some_and(|k| {
                 k.is_safe()
                     && (!k.is_pure_bit_operation() || pure_bits)
@@ -150,6 +148,14 @@ pub(super) fn synth_invoked_call(
                             | arandu_middle::intrinsics::IntrinsicKind::SaturatingArithmetic(..)
                     ) || pure_math_or_hint)
             }) || pure_simd;
+            if !pure_bits
+                && !pure_simd
+                && !pure_math_or_hint
+                && !is_std_runtime_extern
+                && !is_safe_intrinsic
+            {
+                checker.record_observed_effect(arandu_middle::EffectFlags::FOREIGN, span);
+            }
             if !is_safe_intrinsic && !checker.ctx.is_in_unsafe() {
                 checker.diagnostics.push(
                     crate::Diagnostic::error(

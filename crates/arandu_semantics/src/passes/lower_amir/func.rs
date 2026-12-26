@@ -51,6 +51,7 @@ pub(crate) fn lower_func(
         static_expansion_depth: 0,
         local_scopes: Vec::new(),
         borrowed_locals: rustc_hash::FxHashSet::default(),
+        address_taken_symbols: rustc_hash::FxHashSet::default(),
         literal_pool,
         defer_frames: Vec::new(),
         temp_states: Vec::new(),
@@ -88,6 +89,7 @@ pub(crate) fn lower_func(
 
     // Start with bb0 so we can emit parameter store instructions there.
     ctx.current_span = f.span;
+    collect_address_taken_in_pool(&hir.pool, &mut ctx.address_taken_symbols);
     let bb0 = ctx.new_block();
     ctx.sealed_blocks.insert(bb0);
     ctx.builder.current_block = Some(bb0);
@@ -609,4 +611,41 @@ impl TerminatorExt for AmirTerminator {
     fn is_unreachable(&self) -> bool {
         matches!(self, AmirTerminator::Unreachable)
     }
+}
+
+/// Pre-scans `pool.exprs` for local symbols whose address is taken via
+/// `ref` / `mut ref` (including nested projections like `mut ref s.field`), so
+/// `new_local_id` marks them `is_memory = true` before SSA construction.
+fn collect_address_taken_in_pool(
+    pool: &crate::hir::HirPool,
+    out: &mut rustc_hash::FxHashSet<crate::SymbolId>,
+) {
+    for expr in pool.exprs.iter() {
+        if let crate::hir::HirExprKind::Unary {
+            op: arandu_middle::ops::UnaryOp::Ref | arandu_middle::ops::UnaryOp::RefMut,
+            expr: inner,
+        } = &expr.kind
+            && let Some(sym) = root_symbol_of_expr(*inner, pool)
+        {
+            out.insert(sym);
+        }
+    }
+}
+
+fn root_symbol_of_expr(
+    expr_id: crate::hir::HirExprId,
+    pool: &crate::hir::HirPool,
+) -> Option<crate::SymbolId> {
+    let mut cur = expr_id;
+    for _ in 0..16 {
+        match &pool.expr(cur).kind {
+            crate::hir::HirExprKind::Path { symbol } => return Some(*symbol),
+            crate::hir::HirExprKind::Field { base, .. }
+            | crate::hir::HirExprKind::SafeField { base, .. }
+            | crate::hir::HirExprKind::Index { base, .. }
+            | crate::hir::HirExprKind::SafeIndex { base, .. } => cur = *base,
+            _ => return None,
+        }
+    }
+    None
 }

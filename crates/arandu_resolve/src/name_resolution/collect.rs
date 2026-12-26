@@ -437,6 +437,12 @@ impl<'a> Resolver<'a> {
                         && let Some(symbol) = symbol
                     {
                         self.symbols.set_lang_item(symbol, marker);
+                    } else if self.current_module.as_deref() == Some("std.fs")
+                        && member.name.starts_with("ar_fs_")
+                        && let Some(symbol) = symbol
+                    {
+                        self.symbols
+                            .set_lang_item(symbol, arandu_middle::symbol_table::LangItem::StdFs);
                     }
                 }
             }

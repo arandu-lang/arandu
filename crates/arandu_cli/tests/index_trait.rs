@@ -917,3 +917,127 @@ func main(): int {
         );
     }
 }
+
+#[test]
+fn pirarucu_ref_enum_payload_mut_ref_loop_fs_effects_and_stdin_readline() {
+    let source = r#"
+import std.fs as fs
+import std.io as io
+import std.alloc.vec as vec
+
+enum SqlVal {
+    Null,
+    Int(i64),
+    Text(String),
+}
+
+func readStrLe(data: []u8, pos: mut ref usize): String {
+    let start = *pos
+    *pos = start + (3 as usize)
+    return String.from("abc")
+}
+
+// Gap 4: fs.readToBytes / fs.writeBytes do NOT require `Foreign` effect.
+@Effects(FileRead)
+func checkReadOnlyEffect(path: str): bool {
+    let _ = fs.readToBytes(path)
+    return true
+}
+
+@Effects(FileWrite)
+func checkWriteOnlyEffect(path: str, data: []u8): bool {
+    let _ = fs.writeBytes(path, data)
+    return true
+}
+
+func main(): int {
+    // Bug 1: `if let Enum.Variant(x) = ref val` on enum with non-Copy String payload
+    let val = SqlVal.Int(30 as i64)
+    let mut got: i64 = -1
+    if let SqlVal.Int(x) = ref val {
+        got = x
+    }
+    if got != 30 {
+        return 1
+    }
+
+    // Bug 2: reading scalar `pos` BEFORE `mut ref pos` inside a loop must reload from memory
+    let arr: [16]u8 = [0 as u8; 16]
+    let data = arr[0..16]
+    let mut pos: usize = 0
+    let mut i: usize = 0
+    let mut before_sum: usize = 0
+    let mut after_sum: usize = 0
+    while i < 3 {
+        let before = pos
+        let s = readStrLe(data, mut ref pos)
+        let after = pos
+        let _ = s.len()
+        before_sum += before
+        after_sum += after
+        i += 1
+    }
+    // before: 0 + 3 + 6 = 9; after: 3 + 6 + 9 = 18
+    if before_sum != 9 || after_sum != 18 || pos != 9 {
+        return 2
+    }
+
+    // Gap 3: Stdin.readLine() reads lines and returns Ok(None) on EOF
+    let stdin_h = io.stdin()
+    let line1 = match stdin_h.readLine() {
+        Ok(opt) => opt,
+        Err(_) => { return 3 }
+    }
+    let line2 = match stdin_h.readLine() {
+        Ok(opt) => opt,
+        Err(_) => { return 4 }
+    }
+    let line3 = match stdin_h.readLine() {
+        Ok(opt) => opt,
+        Err(_) => { return 5 }
+    }
+    let s1 = match line1 {
+        Some(s) => s,
+        None => { return 6 }
+    }
+    let s2 = match line2 {
+        Some(s) => s,
+        None => { return 7 }
+    }
+    if s1.asStr() != "SELECT 1;" || s2.asStr() != "SELECT 2;" {
+        return 8
+    }
+    if let Option.Some(_) = line3 {
+        return 9
+    }
+
+    return 0
+}
+"#;
+    let dir = common::temp_dir("pirarucu-e2e").expect("temp dir");
+    let src = dir.join("main.aru");
+    fs::write(&src, source).expect("write source");
+    let mut child = common::cli_command()
+        .args(["run", src.to_str().unwrap(), "--no-daemon"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn arandu run");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().expect("stdin");
+        stdin
+            .write_all(b"SELECT 1;\r\nSELECT 2;\n")
+            .expect("write stdin");
+    }
+    let out = child.wait_with_output().expect("wait output");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "Pirarucu E2E failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -188,11 +188,12 @@ impl LowerCtx<'_> {
         symbol: SymbolId,
         span: Span,
     ) -> LocalId {
-        let is_memory = self
-            .tc
-            .type_info
-            .type_interner
-            .with_type(ty, super::is_memory_type);
+        let is_memory = self.address_taken_symbols.contains(&symbol)
+            || self
+                .tc
+                .type_info
+                .type_interner
+                .with_type(ty, super::is_memory_type);
         let id = self.next_local_id();
         self.locals.push(AmirLocal {
             id,

@@ -208,7 +208,9 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                     _ => arandu_middle::types::ArType::Error,
                 };
                 let enum_ty = match base_ty {
-                    arandu_middle::types::ArType::Ptr(inner) => {
+                    arandu_middle::types::ArType::Ptr(inner)
+                    | arandu_middle::types::ArType::Ref(inner)
+                    | arandu_middle::types::ArType::RefMut(inner) => {
                         self.type_info.resolve_type_id(inner)
                     }
                     other => other,

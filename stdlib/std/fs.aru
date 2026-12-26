@@ -238,7 +238,7 @@ public func fileExists(path: str): bool {
 /// ## Safety
 /// Before treating the result as text, the caller must ensure its bytes are
 /// valid UTF-8. The `String` owns the buffer and releases it on destruction.
-@Effects(FileRead, Foreign)
+@Effects(FileRead)
 public func readToString(path: str): Result<strings.String, io.IoError> {
     let mut buf: ptr[u8] = nil
     let mut len: usize = 0
@@ -258,7 +258,7 @@ public func readToString(path: str): Result<strings.String, io.IoError> {
 /// The vector adopts the host buffer without an intermediate String or a
 /// second byte allocation. Empty files return an empty vector; read failures
 /// return the same portable error categories as `readToString`.
-@Effects(FileRead, Foreign)
+@Effects(FileRead)
 public func readToBytes(path: str): Result<vec.Vec<u8>, io.IoError> {
     let mut buf: ptr[u8] = nil
     let mut len: usize = 0
@@ -314,7 +314,7 @@ struct DirNameDescriptor {
 /// ## Allocations
 /// The returned listing owns one blob containing entry metadata and names.
 /// `name` and `nameStr` return views into that blob without copying names.
-@Effects(FileRead, Foreign)
+@Effects(FileRead)
 public func readDir(path: str): Result<DirListing, io.IoError> {
     let mut buf: ptr[u8] = nil
     let mut count: usize = 0
@@ -633,7 +633,7 @@ public func Dir.writeFile(self: ref Dir, subpath: str, content: str): Result<usi
 /// are rejected by the directory capability. On macOS, BSD, and Windows, use
 /// one path component per call; open each child directory explicitly for
 /// nested paths. Use `Dir.open` to write beneath another directory.
-@Effects(FileWrite, Foreign)
+@Effects(FileWrite)
 public func writeBytes(path: str, bytes: []u8): Result<usize, io.IoError> {
     let .Ok(mut dir) = Dir.open(".") else {
         return Result.Err(io.IoError.new(io.IoErrorKind.PermissionDenied, -1))
@@ -645,7 +645,7 @@ public func writeBytes(path: str, bytes: []u8): Result<usize, io.IoError> {
 
 /// Writes `content` to a normal relative path under the current directory,
 /// creating or truncating the file. See `writeBytes` for path restrictions.
-@Effects(FileWrite, Foreign)
+@Effects(FileWrite)
 public func write(path: str, content: str): Result<usize, io.IoError> {
     return writeBytes(path, intrinsics.strBytes(content))
 }

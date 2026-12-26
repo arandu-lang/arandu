@@ -129,7 +129,9 @@ pub(super) fn synth_invoked_call(
                 )
             }) && checker.type_info.function_effects.get(&callee_sym)
                 == Some(&arandu_middle::EffectFlags::NONE);
-            if !pure_bits && !pure_simd && !pure_math_or_hint {
+            let is_std_fs_runtime =
+                sym.lang_item == Some(arandu_middle::symbol_table::LangItem::StdFs);
+            if !pure_bits && !pure_simd && !pure_math_or_hint && !is_std_fs_runtime {
                 checker.record_observed_effect(arandu_middle::EffectFlags::FOREIGN, span);
             }
             // Intrinsics that only inspect already-valid fat-pointer descriptors

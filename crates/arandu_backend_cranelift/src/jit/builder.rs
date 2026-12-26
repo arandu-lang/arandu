@@ -270,6 +270,10 @@ pub(crate) fn create_jit_builder_with_io_and_process_args(
     }
     builder.symbol("ar_rt_c_stdin", crate::c_compat::ar_rt_c_stdin as *const u8);
     builder.symbol(
+        "ar_rt_stdin_read_line",
+        crate::c_compat::ar_rt_stdin_read_line as *const u8,
+    );
+    builder.symbol(
         "ar_rt_c_stdout",
         crate::c_compat::ar_rt_c_stdout as *const u8,
     );

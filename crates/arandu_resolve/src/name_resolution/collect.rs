@@ -443,6 +443,16 @@ impl<'a> Resolver<'a> {
                     {
                         self.symbols
                             .set_lang_item(symbol, arandu_middle::symbol_table::LangItem::StdFs);
+                    } else if self
+                        .current_module
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with("std."))
+                        && let Some(symbol) = symbol
+                    {
+                        self.symbols.set_lang_item(
+                            symbol,
+                            arandu_middle::symbol_table::LangItem::StdRuntimeExtern,
+                        );
                     }
                 }
             }

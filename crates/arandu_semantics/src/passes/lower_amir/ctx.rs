@@ -569,8 +569,10 @@ impl LowerCtx<'_> {
             self.note_local_use(lhs.local, self.current_span);
         }
         let root_local = lhs.projections.is_empty().then_some(lhs.local);
-        let needs_owner_reload = root_local
-            .is_some_and(|local| !self.tc.type_info.is_copy(self.locals[local.as_usize()].ty));
+        let needs_owner_reload = root_local.is_some_and(|local| {
+            let meta = &self.locals[local.as_usize()];
+            meta.is_memory && !self.tc.type_info.is_copy(meta.ty)
+        });
         if let Some(local) = root_local {
             self.local_states[local.as_usize()] = MoveState::Available;
         }

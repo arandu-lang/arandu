@@ -634,11 +634,13 @@ pub(crate) fn collect_signature_types(checker: &mut TypeChecker<'_>, program: &P
                             == arandu_parser::AbiKind::AranduIntrinsic
                             && arandu_middle::IntrinsicKind::from_name(member_name)
                                 == Some(arandu_middle::IntrinsicKind::Forget);
-                        let is_std_fs_runtime = checker
-                            .symbols
-                            .try_get(symbol_id)
-                            .and_then(|s| s.lang_item)
-                            == Some(arandu_middle::symbol_table::LangItem::StdFs);
+                        let is_std_runtime_extern = matches!(
+                            checker.symbols.try_get(symbol_id).and_then(|s| s.lang_item),
+                            Some(
+                                arandu_middle::symbol_table::LangItem::StdFs
+                                    | arandu_middle::symbol_table::LangItem::StdRuntimeExtern
+                            )
+                        );
                         let mut flags = if pure_bits
                             || float_bitcast
                             || simd.is_some()
@@ -647,7 +649,7 @@ pub(crate) fn collect_signature_types(checker: &mut TypeChecker<'_>, program: &P
                             || is_branch_hint
                             || is_forget
                             || pure_arith.is_some()
-                            || is_std_fs_runtime
+                            || is_std_runtime_extern
                         {
                             arandu_middle::EffectFlags::NONE
                         } else {

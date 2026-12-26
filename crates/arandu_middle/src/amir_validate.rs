@@ -262,6 +262,7 @@ pub fn validate_amir_func(
     validate_memory_local_invariants(func, &reachable, span, &mut diags);
     validate_no_raw_aggregate_equality(func, &reachable, interner, span, &mut diags);
     validate_linear_temp_moves(func, &reachable, interner, span, &mut diags);
+    validate_defined_temps(func, &reachable, span, &mut diags);
 
     diags
 }
@@ -494,6 +495,88 @@ fn validate_linear_temp_moves(
             crate::amir::visit::for_each_stmt_operand(stmt, &mut check_move);
         }
         crate::amir::visit::for_each_terminator_operand(&block.terminator, &mut check_move);
+    }
+}
+
+/// RFC 0045 Phase 3 (`OSSA-DEF`):
+/// Every temp operand read in a reachable basic block must have a definition
+/// (parameter, block parameter, statement LHS, or call destination).
+fn validate_defined_temps(
+    func: &AmirFunc,
+    reachable: &crate::bitset::BitSet<BlockId>,
+    fallback_span: crate::Span,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let n_temps = func.temps.len();
+    let mut defined = vec![false; n_temps];
+    for &p in &func.params {
+        if let Some(slot) = defined.get_mut(p.as_usize()) {
+            *slot = true;
+        }
+    }
+    if let Some(recv) = &func.receiver
+        && let Some(slot) = defined.get_mut(recv.temp.as_usize())
+    {
+        *slot = true;
+    }
+    for (bi, block) in func.blocks.iter().enumerate() {
+        let p_start = block.params.start_usize();
+        let p_len = block.params.len_usize();
+        if p_start <= func.block_params.len() && p_len <= func.block_params.len() - p_start {
+            for bp in func.block_params(block.params) {
+                if let Some(slot) = defined.get_mut(bp.id.as_usize()) {
+                    *slot = true;
+                }
+            }
+        }
+        if block.statements.end_usize() > func.stmts.len() {
+            continue;
+        }
+        for stmt in func.block_stmts(BlockId::from_usize(bi)) {
+            let lhs = match stmt {
+                AmirStmt::Assign { lhs, .. } => Some(*lhs),
+                AmirStmt::Call { lhs, .. } => *lhs,
+                _ => None,
+            };
+            if let Some(t) = lhs
+                && let Some(slot) = defined.get_mut(t.as_usize())
+            {
+                *slot = true;
+            }
+        }
+    }
+
+    let mut reported = vec![false; n_temps];
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if !reachable.contains(BlockId::from_usize(bi))
+            || block.statements.end_usize() > func.stmts.len()
+        {
+            continue;
+        }
+        let mut check_use = |op: &AmirOperand| {
+            let (AmirOperand::Copy(t) | AmirOperand::Move(t)) = op else {
+                return;
+            };
+            let idx = t.as_usize();
+            if idx < n_temps && !defined[idx] && !reported[idx] {
+                reported[idx] = true;
+                let diag_span = func
+                    .temps
+                    .get(idx)
+                    .map(|m| m.span)
+                    .filter(|s| s.start != s.end)
+                    .unwrap_or(fallback_span);
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    format!("RFC 0045: temp _{idx} used in bb{bi} has no definition (OSSA-DEF)"),
+                    diag_span,
+                ));
+            }
+        };
+        for stmt in func.block_stmts(BlockId::from_usize(bi)) {
+            crate::amir::visit::for_each_stmt_operand(stmt, &mut check_use);
+        }
+        crate::amir::visit::for_each_terminator_operand(&block.terminator, &mut check_use);
     }
 }
 

@@ -1041,3 +1041,78 @@ func main(): int {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn tamandua_and_pirarucu_nested_getmut_vec_index_tcp_connect_addr_and_net_effects() {
+    let source = r#"
+import std.alloc.vec as vec
+import std.net as net
+
+struct Pool {
+    backends: vec.Vec<usize>
+}
+
+// Verify `std.net` does NOT leak `Foreign` effect — only `Net` is required.
+@Effects(Net)
+func checkNetOnlyEffect(): bool {
+    let bad_addr = net.SocketAddr.new("127.0.0.1", 1)
+    let _ = net.TcpStream.connectAddr(bad_addr)
+    return true
+}
+
+func main(): int {
+    // 1. Pirarucu: Vec<Vec<usize>> + getMut + push
+    let mut groups = vec.Vec<vec.Vec<usize>>.new()
+    groups.push(vec.Vec<usize>.new())
+    if let Option.Some(mem) = groups.getMut(0 as usize) {
+        mem.push(42 as usize)
+        mem.push(77 as usize)
+    }
+    if groups[0].len() != (2 as usize) || groups[0][0] != (42 as usize) || groups[0][1] != (77 as usize) {
+        return 1
+    }
+
+    // 2. Tamandua: Vec<Pool> + getMut + pool.backends.set + nested Vec index
+    let mut pools = vec.Vec<Pool>.new()
+    let mut b = vec.Vec<usize>.new()
+    b.push(10 as usize)
+    b.push(20 as usize)
+    pools.push(Pool { backends: b })
+    if let Option.Some(pool) = pools.getMut(0 as usize) {
+        pool.backends.set(0 as usize, 99 as usize)
+        if let Option.Some(slot) = pool.backends.getMut(1 as usize) {
+            *slot = 123 as usize
+        }
+    }
+    if pools[0].backends[0] != (99 as usize) || pools[0].backends[1] != (123 as usize) {
+        return 2
+    }
+
+    // 3. `unwrap()` on `getMut` also propagates mutations cleanly
+    let m = groups.getMut(0 as usize).unwrap()
+    m.push(88 as usize)
+    if groups[0].len() != (3 as usize) || groups[0][2] != (88 as usize) {
+        return 3
+    }
+
+    return 0
+}
+"#;
+    let cranelift = run_source("tamandua-pirarucu-getmut", source);
+    assert!(
+        cranelift.status.success(),
+        "Cranelift tamandua/pirarucu getMut failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+        cranelift.status.code(),
+        String::from_utf8_lossy(&cranelift.stdout),
+        String::from_utf8_lossy(&cranelift.stderr)
+    );
+    if let Some(llvm) = build_and_run_llvm("tamandua-pirarucu-getmut", source) {
+        assert!(
+            llvm.status.success(),
+            "LLVM tamandua/pirarucu getMut failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            llvm.status.code(),
+            String::from_utf8_lossy(&llvm.stdout),
+            String::from_utf8_lossy(&llvm.stderr)
+        );
+    }
+}

@@ -15,9 +15,10 @@ pub use tcp::get_socket_raw;
 #[cfg(windows)]
 pub(crate) use tcp::{SocketLease, lease_socket};
 pub use tcp::{
-    WAIT_READ, WAIT_WRITE, ar_rt_tcp_accept, ar_rt_tcp_close, ar_rt_tcp_connect, ar_rt_tcp_listen,
-    ar_rt_tcp_read, ar_rt_tcp_read_async, ar_rt_tcp_set_nonblocking, ar_rt_tcp_wait,
-    ar_rt_tcp_wait_wake, ar_rt_tcp_write, ar_rt_tcp_write_async,
+    WAIT_READ, WAIT_WRITE, ar_rt_tcp_accept, ar_rt_tcp_close, ar_rt_tcp_connect,
+    ar_rt_tcp_connect_addr, ar_rt_tcp_listen, ar_rt_tcp_listen_addr, ar_rt_tcp_read,
+    ar_rt_tcp_read_async, ar_rt_tcp_set_nonblocking, ar_rt_tcp_wait, ar_rt_tcp_wait_wake,
+    ar_rt_tcp_write, ar_rt_tcp_write_async,
 };
 pub use udp::{
     ar_net_dns_resolve, ar_net_udp_bind, ar_net_udp_close, ar_net_udp_recv_from, ar_net_udp_send_to,

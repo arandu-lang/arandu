@@ -250,6 +250,8 @@ pub enum LangItem {
     F32,
     /// Primitive 64-bit float type (`f64`).
     F64,
+    /// Internal runtime `extern "C"` bridge declared inside canonical `std.*` modules.
+    StdRuntimeExtern,
 }
 
 /// What an owning closure type allows (RFC 0032, L3).

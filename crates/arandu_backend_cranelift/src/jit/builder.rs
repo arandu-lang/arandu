@@ -553,6 +553,14 @@ pub(crate) fn create_jit_builder_with_io_and_process_args(
         crate::socket_runtime::ar_rt_tcp_connect as *const u8,
     );
     builder.symbol(
+        "ar_rt_tcp_connect_addr",
+        crate::socket_runtime::ar_rt_tcp_connect_addr as *const u8,
+    );
+    builder.symbol(
+        "ar_rt_tcp_listen_addr",
+        crate::socket_runtime::ar_rt_tcp_listen_addr as *const u8,
+    );
+    builder.symbol(
         "ar_rt_tcp_read",
         crate::socket_runtime::ar_rt_tcp_read as *const u8,
     );

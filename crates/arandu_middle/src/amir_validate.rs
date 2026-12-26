@@ -259,8 +259,242 @@ pub fn validate_amir_func(
     validate_vector_operations(func, interner, span, &mut diags);
     validate_scalar_selects(func, interner, span, &mut diags);
     validate_non_copy_projections(func, span, &mut diags);
+    validate_memory_local_invariants(func, &reachable, span, &mut diags);
+    validate_no_raw_aggregate_equality(func, &reachable, interner, span, &mut diags);
+    validate_linear_temp_moves(func, &reachable, interner, span, &mut diags);
 
     diags
+}
+
+/// RFC 0045 Phase 3 (`OSSA-MEM`):
+/// 1. Any local accessed via `Borrow`/`BorrowMut`, projected `Load`, or projected
+///    `Store` in a reachable block must have `is_memory == true`, otherwise
+///    `prune_dummy_loads_stores` may strip its initializing store.
+/// 2. Any local dereferenced (`projections[0] == Deref`) in a reachable block
+///    must have at least one initializing root `Store` or root `BorrowMut`
+///    (prevents uninitialized pointer dereferences after store pruning).
+fn validate_memory_local_invariants(
+    func: &AmirFunc,
+    reachable: &crate::bitset::BitSet<BlockId>,
+    fallback_span: crate::Span,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let mut root_written = vec![false; func.locals.len()];
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if !reachable.contains(BlockId::from_usize(bi))
+            || block.statements.end_usize() > func.stmts.len()
+        {
+            continue;
+        }
+        for stmt in func.block_stmts(BlockId::from_usize(bi)) {
+            match stmt {
+                AmirStmt::Store { lhs, .. } if lhs.projections.is_empty() => {
+                    if let Some(slot) = root_written.get_mut(lhs.local.as_usize()) {
+                        *slot = true;
+                    }
+                }
+                AmirStmt::Assign {
+                    rhs: AmirRvalue::BorrowMut(place),
+                    ..
+                } if place.projections.is_empty() => {
+                    if let Some(slot) = root_written.get_mut(place.local.as_usize()) {
+                        *slot = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut reported_non_mem = vec![false; func.locals.len()];
+    let mut reported_uninit_deref = vec![false; func.locals.len()];
+
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if !reachable.contains(BlockId::from_usize(bi))
+            || block.statements.end_usize() > func.stmts.len()
+        {
+            continue;
+        }
+        for stmt in func.block_stmts(BlockId::from_usize(bi)) {
+            let place = match stmt {
+                AmirStmt::Assign {
+                    rhs: AmirRvalue::Borrow(p) | AmirRvalue::BorrowMut(p),
+                    ..
+                } => Some(p),
+                AmirStmt::Assign {
+                    rhs: AmirRvalue::Load(p),
+                    ..
+                } if !p.projections.is_empty() => Some(p),
+                AmirStmt::Store { lhs, .. } if !lhs.projections.is_empty() => Some(lhs),
+                _ => None,
+            };
+            let Some(place) = place else {
+                continue;
+            };
+            let idx = place.local.as_usize();
+            let Some(local) = func.locals.get(idx) else {
+                continue;
+            };
+            let diag_span = if local.span.start != local.span.end {
+                local.span
+            } else {
+                fallback_span
+            };
+            if !local.is_memory && !reported_non_mem[idx] {
+                reported_non_mem[idx] = true;
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    format!(
+                        "RFC 0045: local s{idx} used in Borrow or projected Load/Store must have is_memory=true (OSSA-MEM)"
+                    ),
+                    diag_span,
+                ));
+            }
+            if matches!(
+                place.projections.first(),
+                Some(crate::amir::AmirProjection::Deref)
+            ) && !root_written[idx]
+                && !reported_uninit_deref[idx]
+            {
+                reported_uninit_deref[idx] = true;
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    format!(
+                        "RFC 0045: local s{idx} is dereferenced via projection without any initializing Store (OSSA-MEM)"
+                    ),
+                    diag_span,
+                ));
+            }
+        }
+    }
+}
+
+/// RFC 0045 Phase 3 (`OSSA-EQ`):
+/// Raw `BinaryOp::Equal` / `BinaryOp::NotEqual` must never reach backends with
+/// aggregate operands (`Named` struct/enum, `Tuple`, `Array`, `Option`, `Result`).
+/// Aggregate equality must be lowered structurally via `lower_value_equality`.
+fn validate_no_raw_aggregate_equality(
+    func: &AmirFunc,
+    reachable: &crate::bitset::BitSet<BlockId>,
+    interner: &TypeInterner,
+    fallback_span: crate::Span,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if !reachable.contains(BlockId::from_usize(bi))
+            || block.statements.end_usize() > func.stmts.len()
+        {
+            continue;
+        }
+        for stmt in func.block_stmts(BlockId::from_usize(bi)) {
+            let AmirStmt::Assign {
+                lhs,
+                rhs:
+                    AmirRvalue::Binary {
+                        op: crate::ops::BinaryOp::Equal | crate::ops::BinaryOp::NotEqual,
+                        left,
+                        ..
+                    },
+            } = stmt
+            else {
+                continue;
+            };
+            let Some(ty_id) = operand_type(func, left, interner) else {
+                continue;
+            };
+            let is_aggregate = matches!(
+                interner.resolve(ty_id),
+                ArType::Named(_, _)
+                    | ArType::Tuple(_)
+                    | ArType::Array(_, _)
+                    | ArType::ConstArray(_, _)
+                    | ArType::Option(_)
+                    | ArType::Result(_, _)
+            );
+            if is_aggregate {
+                let diag_span = func
+                    .temps
+                    .get(lhs.as_usize())
+                    .map(|m| m.span)
+                    .filter(|s| s.start != s.end)
+                    .unwrap_or(fallback_span);
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    format!(
+                        "RFC 0045: raw Equal/NotEqual on aggregate type '{}' reached AMIR for temp _{} (OSSA-EQ)",
+                        type_name(interner, ty_id),
+                        lhs.as_usize()
+                    ),
+                    diag_span,
+                ));
+            }
+        }
+    }
+}
+
+/// RFC 0045 Phase 3 (`OSSA-LINEAR`):
+/// Within a single reachable basic block, a non-Copy temp must not be consumed
+/// by `AmirOperand::Move` more than once.
+fn validate_linear_temp_moves(
+    func: &AmirFunc,
+    reachable: &crate::bitset::BitSet<BlockId>,
+    interner: &TypeInterner,
+    fallback_span: crate::Span,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let mut moved_in_block = vec![false; func.temps.len()];
+    let mut touched = Vec::new();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if !reachable.contains(BlockId::from_usize(bi))
+            || block.statements.end_usize() > func.stmts.len()
+        {
+            continue;
+        }
+        for &idx in &touched {
+            moved_in_block[idx] = false;
+        }
+        touched.clear();
+
+        let mut check_move = |op: &AmirOperand| {
+            let AmirOperand::Move(t) = op else {
+                return;
+            };
+            let idx = t.as_usize();
+            let Some(meta) = func.temps.get(idx) else {
+                return;
+            };
+            if meta.is_copy
+                || matches!(
+                    interner.resolve(meta.ty),
+                    ArType::RefMut(_) | ArType::MutSlice(_)
+                )
+            {
+                return;
+            }
+            if moved_in_block[idx] {
+                let diag_span = if meta.span.start != meta.span.end {
+                    meta.span
+                } else {
+                    fallback_span
+                };
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    format!(
+                        "RFC 0045: non-Copy temp _{idx} moved more than once in bb{bi} (OSSA-LINEAR)"
+                    ),
+                    diag_span,
+                ));
+            } else {
+                moved_in_block[idx] = true;
+                touched.push(idx);
+            }
+        };
+
+        for stmt in func.block_stmts(BlockId::from_usize(bi)) {
+            crate::amir::visit::for_each_stmt_operand(stmt, &mut check_move);
+        }
+        crate::amir::visit::for_each_terminator_operand(&block.terminator, &mut check_move);
+    }
 }
 
 /// RFC 0045 (Laws 1 & 2): prevent lowering/optimization passes from shallow-copying

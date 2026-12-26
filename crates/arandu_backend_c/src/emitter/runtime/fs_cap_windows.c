@@ -225,6 +225,18 @@ static int ar_cap_win_openat(int64_t fd, const uint8_t *name, size_t len, int re
     return ar_cap_win_adopt(handle);
 }
 
+static int ar_cap_win_openat_append(int64_t fd, const uint8_t *name, size_t len, int read,
+                                    int create) {
+    ACCESS_MASK access = FILE_READ_ATTRIBUTES | FILE_APPEND_DATA | SYNCHRONIZE
+                       | (read ? FILE_GENERIC_READ : 0);
+    HANDLE handle = ar_cap_win_nt_open(ar_cap_win_root(fd), name, len, 0, access,
+                                       create ? AR_NT_FILE_OPEN_IF : AR_NT_FILE_OPEN,
+                                       AR_NT_FILE_NON_DIRECTORY_FILE);
+    handle = ar_cap_win_checked(handle, 0, 0);
+    if (handle == INVALID_HANDLE_VALUE) return -1;
+    return ar_cap_win_adopt(handle);
+}
+
 static int ar_cap_win_mkdirat(int64_t fd, const uint8_t *name, size_t len) {
     HANDLE handle = ar_cap_win_nt_open(ar_cap_win_root(fd), name, len, 0, AR_CAP_WIN_DIR_ACCESS,
                                        AR_NT_FILE_CREATE, AR_NT_FILE_DIRECTORY_FILE);

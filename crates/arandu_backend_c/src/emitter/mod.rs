@@ -447,6 +447,7 @@ impl<'a> CEmitter<'a> {
                     | "ar_fs_dir_open"
                     | "ar_fs_dir_openat"
                     | "ar_fs_openat"
+                    | "ar_fs_openat_append"
                     | "ar_fs_mkdirat"
                     | "ar_fs_unlinkat"
                     | "ar_fs_read_all"

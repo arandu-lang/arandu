@@ -98,8 +98,7 @@ impl LowerCtx<'_> {
         }
 
         // Join
-        self.seal_block(bb_join);
-        self.builder.current_block = Some(bb_join);
+        self.finish_join(bb_join);
         Ok(AmirOperand::Copy(dest))
     }
 

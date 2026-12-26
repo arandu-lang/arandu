@@ -57,7 +57,7 @@ impl<'a> Parser<'a> {
     }
 
     fn looks_like_struct_literal_brace(&self) -> bool {
-        if !self.allow_block_calls || !self.at_kind_name("LBRACE") {
+        if !self.at_kind_name("LBRACE") {
             return false;
         }
         let Some(next) = self.tokens.get(self.pos + 1) else {

@@ -106,3 +106,20 @@ fn enum_variant_in_if_while_condition_does_not_steal_body_brace() {
             .unwrap_or_else(|e| panic!("RD parse failed for:\n{src}\nerror: {e}"));
     }
 }
+
+#[test]
+fn comparison_with_lt_and_gt_does_not_misparse_as_generic_args() {
+    let sources = [
+        "func f(d: usize): int {\n    if d < (1 as usize) || d > (9 as usize) { return 1 } else { return 0 }\n}",
+        "func f(a: int, b: int, c: int, d: int): int {\n    if a < b || c > (d) { return 1 } else { return 0 }\n}",
+        "func f(x: int, y: int, z: int): int {\n    if x < (y + 1) && z > (0) { return 1 } else { return 0 }\n}",
+        "func f(): int {\n    let v = Vec.new<u8>()\n    let g = make<int>\n    return 0\n}",
+    ];
+    for src in sources {
+        let tree = parse_syntax_arc(Arc::from(src));
+        lower_syntax_to_program(&tree, 0)
+            .unwrap_or_else(|e| panic!("CST-first parse failed for:\n{src}\nerror: {e}"));
+        arandu_parser::parse(src)
+            .unwrap_or_else(|e| panic!("RD parse failed for:\n{src}\nerror: {e}"));
+    }
+}

@@ -170,10 +170,15 @@ pub(crate) fn gvn_with_dominators_counted(func: &mut AmirFunc, doms: &Dominators
                     }
                     let result_ty = lhs_meta.ty;
 
-                    if let AmirRvalue::Use(op) = rhs
-                        && let Some(t) = canonicalize_temp_only(op, func, &temp_leader, &def_counts)
-                    {
-                        temp_leader[lhs.as_usize()] = t;
+                    if let AmirRvalue::Use(op) = rhs {
+                        // `HirExprKind::Cast` lowers to `AmirRvalue::Use`, so a
+                        // copy only preserves the leader value when both temps
+                        // share the exact same type.
+                        if let Some(t) = canonicalize_temp_only(op, func, &temp_leader, &def_counts)
+                            && func.temps[t.as_usize()].ty == result_ty
+                        {
+                            temp_leader[lhs.as_usize()] = t;
+                        }
                         continue;
                     }
 
@@ -381,5 +386,114 @@ fn to_value_expr(
             Some(ValueExpr::VectorExtractLane(c, *lane, result_ty))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Span;
+    use crate::amir::program::extend_block_range;
+    use crate::amir::{AmirBasicBlock, AmirStmtTable, AmirTemp, AmirTerminator};
+    use crate::cfg::compute_cfg_edges;
+    use crate::layout::DenseRange;
+    use crate::literal_pool::AmirLiteralPool;
+    use crate::types::{ArType, Primitive, TypeInterner};
+
+    #[test]
+    fn gvn_does_not_alias_across_cast_with_different_type() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let u8_ty = interner.intern(ArType::Primitive(Primitive::U8));
+        let mut pool = AmirLiteralPool::default();
+        let one = AmirOperand::Constant(AmirConstant::Pool(pool.intern_int("1")));
+
+        let mk_temp = |id: usize, ty: TypeId| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span: Span::new(0, 0, 0),
+        };
+
+        let mut stmts = AmirStmtTable::new();
+        let mut r = DenseRange::empty();
+        // t1 = t0 + 1 (int)
+        extend_block_range(
+            &mut r,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(1),
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: AmirOperand::Copy(TempId::from_usize(0)),
+                    right: one,
+                },
+            }),
+        );
+        // t2 = t0 as u8 (cast lowered as Use)
+        extend_block_range(
+            &mut r,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(2),
+                rhs: AmirRvalue::Use(AmirOperand::Copy(TempId::from_usize(0))),
+            }),
+        );
+        // t3 = t2 as int (cast lowered as Use)
+        extend_block_range(
+            &mut r,
+            stmts.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(3),
+                rhs: AmirRvalue::Use(AmirOperand::Copy(TempId::from_usize(2))),
+            }),
+        );
+        // t4 = t3 + 1 (int) — MUST NOT be rewritten to Copy(t1)
+        let t4_id = stmts.push(AmirStmt::Assign {
+            lhs: TempId::from_usize(4),
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Add,
+                left: AmirOperand::Copy(TempId::from_usize(3)),
+                right: one,
+            },
+        });
+        extend_block_range(&mut r, t4_id);
+
+        let blocks = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            statements: r,
+            params: DenseRange::empty(),
+            terminator: AmirTerminator::Return,
+        }];
+        let cfg = compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: SymbolId::new(0, 0),
+            return_type: int_ty,
+            receiver: None,
+            params: vec![TempId::from_usize(0)],
+            locals: Vec::new(),
+            temps: vec![
+                mk_temp(0, int_ty),
+                mk_temp(1, int_ty),
+                mk_temp(2, u8_ty),
+                mk_temp(3, int_ty),
+                mk_temp(4, int_ty),
+            ],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+
+        assert!(!gvn(&mut func));
+        assert!(matches!(
+            func.stmt(t4_id),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: AmirOperand::Copy(t),
+                    ..
+                },
+                ..
+            } if *t == TempId::from_usize(3)
+        ));
     }
 }

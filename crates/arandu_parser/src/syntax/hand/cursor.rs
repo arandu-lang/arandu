@@ -9,6 +9,8 @@ pub struct HandCtx<'a> {
     pub source: &'a str,
     pub file_id: u32,
     pub depth: u32,
+    /// True when the innermost enclosing delimiter is `(` or `[` (not `{`).
+    pub in_expr_delim: bool,
 }
 
 impl<'a> HandCtx<'a> {
@@ -19,7 +21,24 @@ impl<'a> HandCtx<'a> {
             source,
             file_id,
             depth: 0,
+            in_expr_delim: false,
         }
+    }
+
+    pub(super) fn with_expr_delim<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.in_expr_delim;
+        self.in_expr_delim = true;
+        let out = f(self);
+        self.in_expr_delim = prev;
+        out
+    }
+
+    pub(super) fn with_block_delim<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.in_expr_delim;
+        self.in_expr_delim = false;
+        let out = f(self);
+        self.in_expr_delim = prev;
+        out
     }
 
     #[inline]

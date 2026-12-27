@@ -87,8 +87,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 if temp.as_usize() != 0 {
                     this.define(temp, "assignment")?;
                 }
-            } else if counts[temp.as_usize()] > 1
-                && (temp.as_usize() != 0 || temp_zero_needs_slot(func))
+            } else if (temp.as_usize() != 0 && counts[temp.as_usize()] > 1)
+                || (temp.as_usize() == 0 && temp_zero_needs_slot(func))
             {
                 this.temp_slots[temp.as_usize()] = Some(String::new());
             } else if temp.as_usize() != 0 {

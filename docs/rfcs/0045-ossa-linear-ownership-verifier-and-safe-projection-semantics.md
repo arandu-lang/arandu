@@ -4,7 +4,7 @@
 - **Título:** Verificação Linear de Ownership na AMIR (OSSA) e Semântica de Projeções Seguras (`?.` / `?[]`)
 - **Autor(es):** Arandu Language Contributors
 - **Data de Início:** 2026-12-25
-- **Status:** `Accepted` (Fases 1 e 2 em implementação; Fase 3 planejada)
+- **Status:** `Implemented` (Fases 1, 2 e 3 concluídas)
 - **Área Principal:** `Middle-end`
 - **PR da RFC:** Em acompanhamento nesta série de PRs
 - **Issue de Acompanhamento:** Relacionada às RFCs 0007, 0022, 0032, 0033 e 0043
@@ -14,13 +14,16 @@
 ## Fronteira de implementação e evidência
 
 - **Data de referência:** 2026-12-25 (pós-`v0.4.1`).
-- **Partes existentes / entregues nesta campanha (Fases 1 e 2):**
-  - Semântica canônica de `?.` e `?[]` para payloads não-`Copy` em `arandu_semantics::passes::lower_amir::expr::control`: projeção de *place* com `Move` para campos owned (`Option<Holder>?.s`), `O002` para campos não-`Copy` atrás de referência (`Option<ref Holder>?.s`), e `O015` para indexação segura de elementos não-`Copy` (`Option<Vec<String>>?[0]`).
-  - Guardrail estrutural em `arandu_mir` (Lei 1 e Lei 2) detectando extração por `FieldAccess` / `IndexAccess` de tipos não-`Copy` sobre base `Copy` sem transferência de ownership.
-  - Testes E2E de regressão em Cranelift e LLVM (`arandu_cli/tests/index_trait.rs`).
-- **Partes planejadas (Fase 3):**
-  - Verificador OSSA completo de conservação 1-para-1 por caminho CFG (Lei 3) rodando após cada passe de otimização em modo debug/test/fuzz.
-  - Expansão do fuzzer `arandu_fuzz_support` (Smith, RFC 0022) para gerar grafos aleatórios de tipos não-`Copy` (`String`, `Vec`, structs com `@Destructor`) combinados com `?.`, `?[]`, `?`, `??`, `catch`, `if let` e `match`, verificando `allocs == frees`.
+- **Partes entregues (Fases 1, 2 e 3):**
+  - Semântica canônica de `?.` e `?[]` para payloads não-`Copy` em `arandu_semantics::passes::lower_amir::expr::control`: projeção de *place* com `Move` para campos owned (`Option<Holder>?.s`), `O002` para campos não-`Copy` atrás de referência (`Option<ref Holder>?.s`), `O015` para indexação segura de elementos não-`Copy` (`Option<Vec<String>>?[0]`), e projeção in-place `Variant`/`Payload`/`Field(data)`/`Index` em `lower_safe_index` para `Option<Vec<T>>?[i]` e `Vec<T>?[i]` (corrigindo cópia rasa `OSSA-COPY` encontrada pelo fuzzer).
+  - Verificadores estruturais na AMIR (`crates/arandu_middle/src/amir_validate.rs` e `crates/arandu_mir/src/verify.rs`):
+    - `OSSA-COPY` (Leis 1 e 2): impede extração não-`Copy` via `IndexAccess` ou `FieldAccess` sobre base `Copy` sem transferência de ownership.
+    - `OSSA-MEM`, `OSSA-EQ` e `OSSA-DEF`: exige `is_memory=true` e inicialização antes de `Deref`, proíbe igualdade escalar bruta em agregados e exige definição para todo temp lido em bloco alcançável.
+    - `OSSA-LINEAR` inter-blocos (Lei 3): análise forward *MAY-moved* sobre a CFG alcançável (com redefinição de `lhs` e `block_params` matando o estado), impedindo `Move` duplo de temps lineares intra-bloco, entre blocos e através de backedges de laço.
+    - `OSSA-CONSERVE` pós-drop (`verify_no_double_destroy` em `crates/arandu_mir/src/verify.rs`, executado em debug ao final de `optimize_amir_checked_with_context`): análise forward *MUST-destroyed* por interseção entre predecessores alcançáveis garantindo ausência de `Destroy` duplo incondicional em locais raiz.
+  - Gerador e oráculo diferencial não-`Copy` no `AranduSmith` (`crates/arandu_fuzz_support/src/smith/noncopy.rs`, conectado em `smith/oracle.rs` com amostragem determinística em `seed % 16 == 3`): gera grafos com `String`, `Vec<int>`, `Holder` e `Tracked` (`@Destructor`) combinando `?.`, `?[]`, `?`, `??`, `if let`, `match`, move condicional com *drop flags* e laços com `break`/`continue`, verificando `CREATED == DROPPED` e paridade entre Cranelift (`O0`/`O1`/`O2`/`Os`), C, Wasm e LLVM.
+  - Correção no backend LLVM (`crates/arandu_backend_llvm/src/codegen/func_emit.rs`): garante stack slot para `TempId(0)` sempre que `temp_zero_needs_slot(func)` for verdadeiro mesmo com `counts[0] == 1` (descoberta pelo oráculo não-`Copy` em `O2`).
+  - Testes: `arandu_semantics/tests/amir.rs`, `arandu_mir/src/verify.rs`, `arandu_cli/tests/index_trait.rs` e `arandu_fuzz_support/src/smith/tests.rs` (`synthesized_noncopy_ownership_graphs_preserve_exact_once_drops_across_backends` com 24 seeds em Cranelift×C×Wasm e `synthesized_noncopy_ownership_matches_llvm_backend` com 6 seeds em LLVM).
 
 ---
 

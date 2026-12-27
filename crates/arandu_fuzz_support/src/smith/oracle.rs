@@ -124,6 +124,53 @@ pub(crate) fn run_with_oracles(
             failure.message, generated.source
         );
     }
+    if seed % 16 == 3 {
+        let generated = super::noncopy::synthesize_noncopy_ownership(seed);
+        let outcome =
+            check_source_backends(&generated.source, compare_c, compare_wasm, compare_llvm)
+                .and_then(|observed| {
+                    if observed.result == generated.expected_result
+                        && observed.stdout.is_empty()
+                        && observed.stderr.is_empty()
+                    {
+                        Ok(())
+                    } else {
+                        Err(Failure::new(
+                            "noncopy-ownership-mismatch",
+                            format!(
+                        "expected result={} empty stdio, got result={} stdout={:?} stderr={:?}",
+                        generated.expected_result,
+                        observed.result,
+                        observed.stdout,
+                        observed.stderr
+                    ),
+                            true,
+                        ))
+                    }
+                });
+        if let Err(failure) = outcome {
+            let target =
+                oracle_target_name(compare_c, compare_wasm, compare_llvm, "noncopy-ownership");
+            let artifact = write_failure_artifact(
+                &artifact_root(),
+                FailureArtifact {
+                    target,
+                    corpus_name: "noncopy-ownership",
+                    seed,
+                    failure: &failure,
+                    source: &generated.source,
+                    emi_candidate: &generated.source,
+                    shrink_attempts: 0,
+                    shrink_reductions: 0,
+                    shrink_confirmed: false,
+                },
+            );
+            panic!(
+                "{}; seed={seed}; artifact={artifact:?}\n{}",
+                failure.message, generated.source
+            );
+        }
+    }
     let generated = synthesize_with_oracle(seed);
     run_source_with_expected(
         &generated.source,

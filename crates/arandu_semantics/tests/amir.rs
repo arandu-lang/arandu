@@ -1832,3 +1832,300 @@ fn validate_amir_rejects_ossa_mem_eq_and_linear_violations() {
         "expected OSSA-LINEAR diagnostic, got: {issues:?}"
     );
 }
+
+#[test]
+fn validate_amir_rejects_cross_block_and_loop_double_moves() {
+    use arandu_middle::types::{Primitive, TypeInterner};
+
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+    let tuple_ty = interner.intern(ArType::tuple(&[int_ty, int_ty], &interner));
+
+    let make_temps = || {
+        vec![
+            AmirTemp {
+                ty: bool_ty,
+                ..test_temp(0)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(1)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(2)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(3)
+            },
+        ]
+    };
+
+    // Case A: sequential cross-block double move (bb0 -> bb1).
+    let mut seq_stmts = AmirStmtTable::new();
+    seq_stmts.push(AmirStmt::Assign {
+        lhs: temp(1),
+        rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(true))),
+    });
+    seq_stmts.push(AmirStmt::Assign {
+        lhs: temp(2),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(1))),
+    });
+    seq_stmts.push(AmirStmt::Assign {
+        lhs: temp(3),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(1))),
+    });
+    let seq_func = test_func(
+        vec![],
+        make_temps(),
+        vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                statements: DenseRange::new(0, 2),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                statements: DenseRange::new(2, 1),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ],
+        seq_stmts,
+    );
+    let seq_issues = arandu_middle::amir_validate::validate_amir_func(
+        &seq_func,
+        &validation_symbols(),
+        &interner,
+    );
+    assert!(
+        seq_issues
+            .iter()
+            .any(|d| d.code == DiagCode::ICEGEN002 && d.message.contains("OSSA-LINEAR")),
+        "expected cross-block OSSA-LINEAR diagnostic, got: {seq_issues:?}"
+    );
+
+    // Case B: loop backedge moving _1 again without redefining it.
+    let mut loop_stmts = AmirStmtTable::new();
+    loop_stmts.push(AmirStmt::Assign {
+        lhs: temp(1),
+        rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(true))),
+    });
+    loop_stmts.push(AmirStmt::Assign {
+        lhs: temp(2),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(1))),
+    });
+    let loop_func = test_func(
+        vec![],
+        make_temps(),
+        vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                statements: DenseRange::new(0, 1),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                statements: DenseRange::new(1, 1),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Constant(AmirConstant::Bool(true)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                statements: DenseRange::empty(),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ],
+        loop_stmts,
+    );
+    let loop_issues = arandu_middle::amir_validate::validate_amir_func(
+        &loop_func,
+        &validation_symbols(),
+        &interner,
+    );
+    assert!(
+        loop_issues
+            .iter()
+            .any(|d| d.code == DiagCode::ICEGEN002 && d.message.contains("OSSA-LINEAR")),
+        "expected loop-backedge OSSA-LINEAR diagnostic, got: {loop_issues:?}"
+    );
+}
+
+#[test]
+fn validate_amir_allows_loop_redefined_temp_and_disjoint_branch_moves() {
+    use arandu_middle::types::{Primitive, TypeInterner};
+
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+    let tuple_ty = interner.intern(ArType::tuple(&[int_ty, int_ty], &interner));
+
+    let make_temps = || {
+        vec![
+            AmirTemp {
+                ty: bool_ty,
+                ..test_temp(0)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(1)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(2)
+            },
+            AmirTemp {
+                ty: tuple_ty,
+                is_copy: false,
+                ..test_temp(3)
+            },
+        ]
+    };
+
+    // Case A: loop body redefines _1 before moving it on each iteration.
+    let mut loop_stmts = AmirStmtTable::new();
+    loop_stmts.push(AmirStmt::Assign {
+        lhs: temp(1),
+        rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(true))),
+    });
+    loop_stmts.push(AmirStmt::Assign {
+        lhs: temp(2),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(1))),
+    });
+    let loop_func = test_func(
+        vec![],
+        make_temps(),
+        vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                statements: DenseRange::empty(),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                statements: DenseRange::new(0, 2),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Constant(AmirConstant::Bool(true)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                statements: DenseRange::empty(),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ],
+        loop_stmts,
+    );
+    let loop_issues = arandu_middle::amir_validate::validate_amir_func(
+        &loop_func,
+        &validation_symbols(),
+        &interner,
+    );
+    assert!(
+        !loop_issues
+            .iter()
+            .any(|d| d.message.contains("OSSA-LINEAR")),
+        "unexpected OSSA-LINEAR diagnostic for redefined loop temp: {loop_issues:?}"
+    );
+
+    // Case B: disjoint branches each move _1 once and join at bb3.
+    let mut branch_stmts = AmirStmtTable::new();
+    branch_stmts.push(AmirStmt::Assign {
+        lhs: temp(1),
+        rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Bool(true))),
+    });
+    branch_stmts.push(AmirStmt::Assign {
+        lhs: temp(2),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(1))),
+    });
+    branch_stmts.push(AmirStmt::Assign {
+        lhs: temp(3),
+        rhs: AmirRvalue::Use(AmirOperand::Move(temp(1))),
+    });
+    let branch_func = test_func(
+        vec![],
+        make_temps(),
+        vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                statements: DenseRange::new(0, 1),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Constant(AmirConstant::Bool(true)),
+                    if_true: BlockId::from_usize(1),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(2),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                statements: DenseRange::new(1, 1),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                statements: DenseRange::new(2, 1),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(3),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                statements: DenseRange::empty(),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ],
+        branch_stmts,
+    );
+    let branch_issues = arandu_middle::amir_validate::validate_amir_func(
+        &branch_func,
+        &validation_symbols(),
+        &interner,
+    );
+    assert!(
+        !branch_issues
+            .iter()
+            .any(|d| d.message.contains("OSSA-LINEAR")),
+        "unexpected OSSA-LINEAR diagnostic for disjoint branch moves: {branch_issues:?}"
+    );
+}

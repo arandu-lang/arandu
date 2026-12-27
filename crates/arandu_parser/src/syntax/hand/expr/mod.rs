@@ -6,7 +6,7 @@ mod primary;
 mod struct_lit;
 
 use super::cursor::{Cursor, HandCtx, bin_bp};
-use super::stmt::parse_block_tokens;
+use super::stmt::{contains_line_break_outside_comments, parse_block_tokens};
 use super::ty::parse_type;
 use crate::CatchHandler;
 use crate::ast::ast_pool::{ExprId, ExprKind};
@@ -174,6 +174,18 @@ fn parse_binary_tail(
         let Some(kind) = cur.peek_kind() else {
             break;
         };
+        if !ctx.in_expr_delim
+            && matches!(kind, TokenKind::Minus | TokenKind::Star | TokenKind::Amp)
+            && let Some(next) = cur.peek()
+            && let Some(gap) = ctx
+                .source
+                .get(ctx.pool.expr_span(left).end as usize..next.start as usize)
+            && contains_line_break_outside_comments(gap)
+        {
+            // Keep unary/prefix-capable operators (`-`, `*`, `&`) from
+            // swallowing a new statement across a line break (matches lexer ASI).
+            break;
+        }
         let Some((l_bp, r_bp, op)) = bin_bp(kind) else {
             break;
         };

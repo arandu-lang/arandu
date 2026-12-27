@@ -214,3 +214,287 @@ pub fn verify_defined_temps(func: &AmirFunc) -> Result<(), String> {
 
     Ok(())
 }
+
+/// RFC 0045 Phase 3 (`OSSA-CONSERVE`):
+/// Verifies via forward MUST-destroyed dataflow (intersection across reachable
+/// predecessors) that no root local is unconditionally destroyed twice along
+/// a reachable CFG path without an intervening root `Store` or `BorrowMut`.
+pub fn verify_no_double_destroy(func: &AmirFunc) -> Result<(), String> {
+    use crate::amir::{AmirRvalue, LocalId};
+    use arandu_middle::bitset::BitSet;
+    use std::collections::VecDeque;
+
+    let n_blocks = func.blocks.len();
+    let n_locals = func.locals.len();
+    if n_blocks == 0 || n_locals == 0 {
+        return Ok(());
+    }
+
+    let reachable = reachable_blocks_dense(func);
+    let transfer_stmt = |stmt: &AmirStmt, state: &mut BitSet<LocalId>| match stmt {
+        AmirStmt::Store { lhs, .. } if lhs.projections.is_empty() => {
+            state.remove(lhs.local);
+        }
+        AmirStmt::Assign {
+            rhs: AmirRvalue::BorrowMut(place),
+            ..
+        } if place.projections.is_empty() => {
+            state.remove(place.local);
+        }
+        AmirStmt::Destroy(place) if place.projections.is_empty() => {
+            state.insert(place.local);
+        }
+        _ => {}
+    };
+
+    let mut in_destroyed: Vec<Option<BitSet<LocalId>>> = vec![None; n_blocks];
+    in_destroyed[0] = Some(BitSet::with_capacity(n_locals));
+
+    let mut queue = VecDeque::new();
+    let mut in_queue = vec![false; n_blocks];
+    queue.push_back(0usize);
+    in_queue[0] = true;
+
+    let max_steps = n_blocks.saturating_mul(16).max(64);
+    let mut steps = 0usize;
+    while let Some(bi) = queue.pop_front() {
+        in_queue[bi] = false;
+        if steps >= max_steps {
+            break;
+        }
+        steps += 1;
+        let Some(entry) = in_destroyed[bi].clone() else {
+            continue;
+        };
+        let block = &func.blocks[bi];
+        if block.statements.end_usize() > func.stmts.len() {
+            continue;
+        }
+        let mut out = entry;
+        for stmt in func.block_stmts(block.id) {
+            transfer_stmt(stmt, &mut out);
+        }
+
+        let mut propagate = |target: crate::amir::BlockId| {
+            let ti = target.as_usize();
+            if ti >= n_blocks || !reachable.contains(target) {
+                return;
+            }
+            let changed = match &mut in_destroyed[ti] {
+                None => {
+                    in_destroyed[ti] = Some(out.clone());
+                    true
+                }
+                Some(existing) => existing.intersect_with(&out),
+            };
+            if changed && !in_queue[ti] {
+                queue.push_back(ti);
+                in_queue[ti] = true;
+            }
+        };
+
+        match &block.terminator {
+            AmirTerminator::Goto { target, .. } => propagate(*target),
+            AmirTerminator::Branch {
+                if_true, if_false, ..
+            } => {
+                propagate(*if_true);
+                propagate(*if_false);
+            }
+            AmirTerminator::SwitchInt {
+                targets, otherwise, ..
+            } => {
+                for (_, target, _) in targets {
+                    propagate(*target);
+                }
+                propagate(otherwise.0);
+            }
+            AmirTerminator::Suspend { resume, .. } => propagate(*resume),
+            AmirTerminator::Return | AmirTerminator::Trap(_) | AmirTerminator::Unreachable => {}
+        }
+    }
+
+    for (bi, block) in func.blocks.iter().enumerate() {
+        if !reachable.contains(block.id) || block.statements.end_usize() > func.stmts.len() {
+            continue;
+        }
+        let Some(mut state) = in_destroyed[bi].clone() else {
+            continue;
+        };
+        for stmt in func.block_stmts(block.id) {
+            match stmt {
+                AmirStmt::Store { lhs, .. } if lhs.projections.is_empty() => {
+                    state.remove(lhs.local);
+                }
+                AmirStmt::Assign {
+                    rhs: AmirRvalue::BorrowMut(place),
+                    ..
+                } if place.projections.is_empty() => {
+                    state.remove(place.local);
+                }
+                AmirStmt::Destroy(place) if place.projections.is_empty() => {
+                    if state.contains(place.local) {
+                        return Err(format!(
+                            "RFC 0045: local s{} destroyed more than once along CFG path in bb{bi} (OSSA-CONSERVE)",
+                            place.local.as_usize()
+                        ));
+                    }
+                    state.insert(place.local);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_no_double_destroy;
+    use crate::Span;
+    use crate::amir::{
+        AmirBasicBlock, AmirConstant, AmirFunc, AmirLocal, AmirOperand, AmirPlace, AmirStmt,
+        AmirStmtTable, AmirTemp, AmirTerminator, BlockId, LocalId, TempId,
+    };
+    use crate::cfg::compute_cfg_edges;
+    use crate::layout::DenseRange;
+    use crate::types::TypeId;
+    use arandu_middle::symbol_table::SymbolId;
+    use smallvec::SmallVec;
+
+    fn root_place(idx: usize) -> AmirPlace {
+        AmirPlace {
+            local: LocalId::from_usize(idx),
+            projections: SmallVec::new(),
+        }
+    }
+
+    fn make_func(blocks: Vec<AmirBasicBlock>, stmts: AmirStmtTable) -> AmirFunc {
+        let cfg = compute_cfg_edges(&blocks);
+        AmirFunc {
+            symbol: SymbolId::new(0, 1),
+            return_type: TypeId(0),
+            receiver: None,
+            params: Vec::new(),
+            locals: vec![AmirLocal {
+                id: LocalId::from_usize(0),
+                symbol: Some(SymbolId::new(0, 10)),
+                ty: TypeId(1),
+                is_memory: true,
+                span: Span::new(0, 0, 0),
+                use_span: None,
+            }],
+            temps: vec![AmirTemp {
+                id: TempId::from_usize(0),
+                ty: TypeId(1),
+                is_copy: false,
+                is_nullable: false,
+                span: Span::new(0, 0, 0),
+            }],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        }
+    }
+
+    #[test]
+    fn double_destroy_across_blocks_is_rejected() {
+        let mut stmts = AmirStmtTable::new();
+        stmts.push(AmirStmt::Destroy(root_place(0)));
+        stmts.push(AmirStmt::Destroy(root_place(0)));
+        let func = make_func(
+            vec![
+                AmirBasicBlock {
+                    id: BlockId::from_usize(0),
+                    params: DenseRange::empty(),
+                    statements: DenseRange::new(0, 1),
+                    terminator: AmirTerminator::Goto {
+                        target: BlockId::from_usize(1),
+                        args: Vec::new(),
+                    },
+                },
+                AmirBasicBlock {
+                    id: BlockId::from_usize(1),
+                    params: DenseRange::empty(),
+                    statements: DenseRange::new(1, 1),
+                    terminator: AmirTerminator::Return,
+                },
+            ],
+            stmts,
+        );
+        let err = verify_no_double_destroy(&func).expect_err("double destroy must fail");
+        assert!(err.contains("OSSA-CONSERVE"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn destroy_then_reinit_store_then_destroy_is_allowed() {
+        let mut stmts = AmirStmtTable::new();
+        stmts.push(AmirStmt::Destroy(root_place(0)));
+        stmts.push(AmirStmt::Store {
+            lhs: root_place(0),
+            rhs: AmirOperand::Move(TempId::from_usize(0)),
+        });
+        stmts.push(AmirStmt::Destroy(root_place(0)));
+        let func = make_func(
+            vec![AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(0, 3),
+                terminator: AmirTerminator::Return,
+            }],
+            stmts,
+        );
+        assert!(verify_no_double_destroy(&func).is_ok());
+    }
+
+    #[test]
+    fn drop_flag_diamond_does_not_false_positive() {
+        let mut stmts = AmirStmtTable::new();
+        stmts.push(AmirStmt::Destroy(root_place(0)));
+        stmts.push(AmirStmt::Destroy(root_place(0)));
+        let func = make_func(
+            vec![
+                AmirBasicBlock {
+                    id: BlockId::from_usize(0),
+                    params: DenseRange::empty(),
+                    statements: DenseRange::empty(),
+                    terminator: AmirTerminator::Branch {
+                        condition: AmirOperand::Constant(AmirConstant::Bool(true)),
+                        if_true: BlockId::from_usize(1),
+                        true_args: Vec::new(),
+                        if_false: BlockId::from_usize(2),
+                        false_args: Vec::new(),
+                    },
+                },
+                AmirBasicBlock {
+                    id: BlockId::from_usize(1),
+                    params: DenseRange::empty(),
+                    statements: DenseRange::new(0, 1),
+                    terminator: AmirTerminator::Goto {
+                        target: BlockId::from_usize(3),
+                        args: Vec::new(),
+                    },
+                },
+                AmirBasicBlock {
+                    id: BlockId::from_usize(2),
+                    params: DenseRange::empty(),
+                    statements: DenseRange::empty(),
+                    terminator: AmirTerminator::Goto {
+                        target: BlockId::from_usize(3),
+                        args: Vec::new(),
+                    },
+                },
+                AmirBasicBlock {
+                    id: BlockId::from_usize(3),
+                    params: DenseRange::empty(),
+                    statements: DenseRange::new(1, 1),
+                    terminator: AmirTerminator::Return,
+                },
+            ],
+            stmts,
+        );
+        assert!(verify_no_double_destroy(&func).is_ok());
+    }
+}

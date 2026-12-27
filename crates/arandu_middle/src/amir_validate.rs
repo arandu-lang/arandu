@@ -434,8 +434,10 @@ fn validate_no_raw_aggregate_equality(
 }
 
 /// RFC 0045 Phase 3 (`OSSA-LINEAR`):
-/// Within a single reachable basic block, a non-Copy temp must not be consumed
-/// by `AmirOperand::Move` more than once.
+/// Across reachable CFG paths (intra-block and inter-block), a non-Copy owning
+/// temp (excluding return slot `_0`, `RefMut`, and `MutSlice`) must not be
+/// consumed by `AmirOperand::Move` more than once without an intervening
+/// redefinition.
 fn validate_linear_temp_moves(
     func: &AmirFunc,
     reachable: &crate::bitset::BitSet<BlockId>,
@@ -443,124 +445,265 @@ fn validate_linear_temp_moves(
     fallback_span: crate::Span,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let mut moved_in_block = vec![false; func.temps.len()];
-    let mut touched = Vec::new();
+    use crate::amir::TempId;
+    use crate::bitset::BitSet;
+    use std::collections::VecDeque;
+
+    let n_blocks = func.blocks.len();
+    let n_temps = func.temps.len();
+    if n_blocks == 0 || n_temps == 0 {
+        return;
+    }
+
+    let is_linear_owning_temp = |t: TempId| -> bool {
+        let idx = t.as_usize();
+        if idx == 0 {
+            return false;
+        }
+        let Some(meta) = func.temps.get(idx) else {
+            return false;
+        };
+        !meta.is_copy
+            && !matches!(
+                interner.resolve(meta.ty),
+                ArType::RefMut(_) | ArType::MutSlice(_)
+            )
+    };
+
+    let clear_block_params = |bi: usize, state: &mut BitSet<TempId>| {
+        let Some(block) = func.blocks.get(bi) else {
+            return;
+        };
+        let p_start = block.params.start_usize();
+        let p_len = block.params.len_usize();
+        if p_start <= func.block_params.len() && p_len <= func.block_params.len() - p_start {
+            for bp in func.block_params(block.params) {
+                state.remove(bp.id);
+            }
+        }
+    };
+
+    // Phase A: deterministic forward MAY-moved fixpoint without emitting diagnostics.
+    let mut in_moved: Vec<BitSet<TempId>> = (0..n_blocks)
+        .map(|_| BitSet::with_capacity(n_temps))
+        .collect();
+    let mut queue = VecDeque::new();
+    let mut in_queue = vec![false; n_blocks];
+    for (bi, queued) in in_queue.iter_mut().enumerate() {
+        if reachable.contains(BlockId::from_usize(bi)) {
+            queue.push_back(bi);
+            *queued = true;
+        }
+    }
+
+    let max_steps = n_blocks.saturating_mul(16).max(64);
+    let mut steps = 0usize;
+    while let Some(bi) = queue.pop_front() {
+        in_queue[bi] = false;
+        if steps >= max_steps {
+            break;
+        }
+        steps += 1;
+        let block = &func.blocks[bi];
+        if block.statements.end_usize() > func.stmts.len() {
+            continue;
+        }
+
+        let mut out_body = in_moved[bi].clone();
+        clear_block_params(bi, &mut out_body);
+
+        for stmt in func.block_stmts(BlockId::from_usize(bi)) {
+            crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                if let AmirOperand::Move(t) = op
+                    && is_linear_owning_temp(*t)
+                {
+                    out_body.insert(*t);
+                }
+            });
+            match stmt {
+                AmirStmt::Assign { lhs, .. } => {
+                    out_body.remove(*lhs);
+                }
+                AmirStmt::Call { lhs: Some(lhs), .. } => {
+                    out_body.remove(*lhs);
+                }
+                _ => {}
+            }
+        }
+        match &block.terminator {
+            AmirTerminator::Branch {
+                condition: AmirOperand::Move(t),
+                ..
+            }
+            | AmirTerminator::SwitchInt {
+                discriminant: AmirOperand::Move(t),
+                ..
+            } if is_linear_owning_temp(*t) => {
+                out_body.insert(*t);
+            }
+            _ => {}
+        }
+
+        let mut propagate = |target: BlockId, args: &[AmirOperand]| {
+            let ti = target.as_usize();
+            if ti >= n_blocks || !reachable.contains(target) {
+                return;
+            }
+            let mut edge_state = out_body.clone();
+            for op in args {
+                if let AmirOperand::Move(t) = op
+                    && is_linear_owning_temp(*t)
+                {
+                    edge_state.insert(*t);
+                }
+            }
+            clear_block_params(ti, &mut edge_state);
+            if in_moved[ti].union_with(&edge_state) && !in_queue[ti] {
+                queue.push_back(ti);
+                in_queue[ti] = true;
+            }
+        };
+
+        match &block.terminator {
+            AmirTerminator::Goto { target, args } => propagate(*target, args),
+            AmirTerminator::Branch {
+                if_true,
+                true_args,
+                if_false,
+                false_args,
+                ..
+            } => {
+                propagate(*if_true, true_args);
+                propagate(*if_false, false_args);
+            }
+            AmirTerminator::SwitchInt {
+                targets, otherwise, ..
+            } => {
+                for (_, target, args) in targets {
+                    propagate(*target, args);
+                }
+                propagate(otherwise.0, &otherwise.1);
+            }
+            AmirTerminator::Suspend { resume, args, .. } => propagate(*resume, args),
+            AmirTerminator::Return | AmirTerminator::Trap(_) | AmirTerminator::Unreachable => {}
+        }
+    }
+
+    // Phase B: single deterministic pass emitting at most one diagnostic per (block, temp).
+    let mut reported_in_block: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
+    let emit_duplicate = |bi: usize,
+                          idx: usize,
+                          reported: &mut smallvec::SmallVec<[usize; 8]>,
+                          diags: &mut Vec<Diagnostic>| {
+        if reported.contains(&idx) {
+            return;
+        }
+        reported.push(idx);
+        let diag_span = func
+            .temps
+            .get(idx)
+            .map(|m| m.span)
+            .filter(|s| s.start != s.end)
+            .unwrap_or(fallback_span);
+        diags.push(Diagnostic::ice(
+            DiagCode::ICEGEN002,
+            format!("RFC 0045: non-Copy temp _{idx} moved more than once in bb{bi} (OSSA-LINEAR)"),
+            diag_span,
+        ));
+    };
+
     for (bi, block) in func.blocks.iter().enumerate() {
         if !reachable.contains(BlockId::from_usize(bi))
             || block.statements.end_usize() > func.stmts.len()
         {
             continue;
         }
-        for &idx in &touched {
-            moved_in_block[idx] = false;
-        }
-        touched.clear();
+        reported_in_block.clear();
+        let mut moved = in_moved[bi].clone();
+        clear_block_params(bi, &mut moved);
 
-        let mut check_move = |op: &AmirOperand| {
+        let check_move = |op: &AmirOperand,
+                          moved: &mut BitSet<TempId>,
+                          reported: &mut smallvec::SmallVec<[usize; 8]>,
+                          diags: &mut Vec<Diagnostic>| {
             let AmirOperand::Move(t) = op else {
                 return;
             };
-            let idx = t.as_usize();
-            let Some(meta) = func.temps.get(idx) else {
-                return;
-            };
-            if meta.is_copy
-                || matches!(
-                    interner.resolve(meta.ty),
-                    ArType::RefMut(_) | ArType::MutSlice(_)
-                )
-            {
+            if !is_linear_owning_temp(*t) {
                 return;
             }
-            if moved_in_block[idx] {
-                let diag_span = if meta.span.start != meta.span.end {
-                    meta.span
-                } else {
-                    fallback_span
-                };
-                diags.push(Diagnostic::ice(
-                    DiagCode::ICEGEN002,
-                    format!(
-                        "RFC 0045: non-Copy temp _{idx} moved more than once in bb{bi} (OSSA-LINEAR)"
-                    ),
-                    diag_span,
-                ));
+            let idx = t.as_usize();
+            if moved.contains(*t) {
+                emit_duplicate(bi, idx, reported, diags);
             } else {
-                moved_in_block[idx] = true;
-                touched.push(idx);
+                moved.insert(*t);
             }
         };
 
         for stmt in func.block_stmts(BlockId::from_usize(bi)) {
-            crate::amir::visit::for_each_stmt_operand(stmt, &mut check_move);
+            crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                check_move(op, &mut moved, &mut reported_in_block, diags);
+            });
+            match stmt {
+                AmirStmt::Assign { lhs, .. } => {
+                    moved.remove(*lhs);
+                }
+                AmirStmt::Call { lhs: Some(lhs), .. } => {
+                    moved.remove(*lhs);
+                }
+                _ => {}
+            }
         }
         match &block.terminator {
-            AmirTerminator::Branch { condition, .. } => check_move(condition),
-            AmirTerminator::SwitchInt { discriminant, .. } => check_move(discriminant),
+            AmirTerminator::Branch { condition, .. } => {
+                check_move(condition, &mut moved, &mut reported_in_block, diags);
+            }
+            AmirTerminator::SwitchInt { discriminant, .. } => {
+                check_move(discriminant, &mut moved, &mut reported_in_block, diags);
+            }
             _ => {}
         }
-        drop(check_move);
+
         // Terminator edges (`Branch` true/false arms, `SwitchInt` targets) are
         // mutually exclusive: moving the same temp on two different outgoing
         // edges is linear, not a duplicate move. Only moves within the same
-        // edge (or already moved in the block body) violate linearity.
-        let check_edge_args = |args: &[AmirOperand], diags: &mut Vec<Diagnostic>| {
+        // edge (or already moved on an incoming path / block body) violate linearity.
+        let mut check_edge_args = |args: &[AmirOperand]| {
             let mut moved_on_edge: smallvec::SmallVec<[usize; 4]> = smallvec::SmallVec::new();
             for op in args {
                 let AmirOperand::Move(t) = op else {
                     continue;
                 };
-                let idx = t.as_usize();
-                let Some(meta) = func.temps.get(idx) else {
-                    continue;
-                };
-                if meta.is_copy
-                    || matches!(
-                        interner.resolve(meta.ty),
-                        ArType::RefMut(_) | ArType::MutSlice(_)
-                    )
-                {
+                if !is_linear_owning_temp(*t) {
                     continue;
                 }
-                if moved_in_block[idx] || moved_on_edge.contains(&idx) {
-                    let diag_span = if meta.span.start != meta.span.end {
-                        meta.span
-                    } else {
-                        fallback_span
-                    };
-                    diags.push(Diagnostic::ice(
-                        DiagCode::ICEGEN002,
-                        format!(
-                            "RFC 0045: non-Copy temp _{idx} moved more than once in bb{bi} (OSSA-LINEAR)"
-                        ),
-                        diag_span,
-                    ));
+                let idx = t.as_usize();
+                if moved.contains(*t) || moved_on_edge.contains(&idx) {
+                    emit_duplicate(bi, idx, &mut reported_in_block, diags);
                 } else {
                     moved_on_edge.push(idx);
                 }
             }
         };
         match &block.terminator {
-            AmirTerminator::Goto { args, .. } => check_edge_args(args, diags),
+            AmirTerminator::Goto { args, .. } => check_edge_args(args),
             AmirTerminator::Branch {
                 true_args,
                 false_args,
                 ..
             } => {
-                check_edge_args(true_args, diags);
-                check_edge_args(false_args, diags);
+                check_edge_args(true_args);
+                check_edge_args(false_args);
             }
             AmirTerminator::SwitchInt {
                 targets, otherwise, ..
             } => {
                 for (_, _, args) in targets {
-                    check_edge_args(args, diags);
+                    check_edge_args(args);
                 }
-                check_edge_args(&otherwise.1, diags);
+                check_edge_args(&otherwise.1);
             }
-            AmirTerminator::Suspend { args, .. } => {
-                check_edge_args(args, diags);
-            }
+            AmirTerminator::Suspend { args, .. } => check_edge_args(args),
             AmirTerminator::Return | AmirTerminator::Trap(_) | AmirTerminator::Unreachable => {}
         }
     }

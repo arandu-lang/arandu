@@ -1125,6 +1125,21 @@ impl<'f> Values<'f> {
     }
 }
 
+fn fixed_unsigned_or_signed_max(ty: TypeId, interner: &TypeInterner) -> Option<i128> {
+    use crate::types::Primitive as P;
+    match interner.resolve(ty) {
+        ArType::Primitive(P::U8 | P::Byte) => Some(i128::from(u8::MAX)),
+        ArType::Primitive(P::U16) => Some(i128::from(u16::MAX)),
+        ArType::Primitive(P::U32 | P::Uint) => Some(i128::from(u32::MAX)),
+        ArType::Primitive(P::U64) => Some(i128::from(u64::MAX)),
+        ArType::Primitive(P::I8) => Some(i128::from(i8::MAX)),
+        ArType::Primitive(P::I16) => Some(i128::from(i16::MAX)),
+        ArType::Primitive(P::I32 | P::Int) => Some(i128::from(i32::MAX)),
+        ArType::Primitive(P::I64) => Some(i128::from(i64::MAX)),
+        _ => None,
+    }
+}
+
 fn const_nonneg_int(op: &AmirOperand, values: &Values<'_>, pool: &AmirLiteralPool) -> Option<u64> {
     let mut cur = *op;
     for _ in 0..8 {
@@ -1141,6 +1156,28 @@ fn const_nonneg_int(op: &AmirOperand, values: &Values<'_>, pool: &AmirLiteralPoo
                     return None;
                 }
                 if let Some(AmirRvalue::Use(inner)) = values.definition[t.as_usize()] {
+                    let cur_ty = values.func.temps[t.as_usize()].ty;
+                    match inner {
+                        AmirOperand::Copy(src) | AmirOperand::Move(src) => {
+                            let src_ty = values.func.temps[src.as_usize()].ty;
+                            if !int_cast_preserves_order(src_ty, cur_ty, values.interner) {
+                                return None;
+                            }
+                        }
+                        AmirOperand::Constant(_) => {
+                            // Do not peel a narrowed/reinterpreted constant without verifying bounds.
+                            if let AmirOperand::Constant(AmirConstant::Pool(id)) = inner
+                                && let AmirLiteralEntry::Int(text) = pool.get(*id)
+                                && let Some(raw) = parse_int_literal(text)
+                                && let Some(max) =
+                                    fixed_unsigned_or_signed_max(cur_ty, values.interner)
+                                && (raw < 0 || raw > max)
+                            {
+                                return None;
+                            }
+                        }
+                        _ => return None,
+                    }
                     cur = *inner;
                 } else if let Some(AmirRvalue::Load(place)) = values.definition[t.as_usize()]
                     && place.projections.is_empty()

@@ -123,6 +123,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenKind::LParen => {
+                    if self.has_line_break_before_current() {
+                        break;
+                    }
                     left = self.finish_call(left)?;
                     continue;
                 }
@@ -131,6 +134,9 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 TokenKind::LBracket => {
+                    if self.has_line_break_before_current() {
+                        break;
+                    }
                     let span_start = self.pool.expr_span(left);
                     self.advance();
                     let index = self.with_block_calls_allowed(|p| p.parse_expr(0))?;

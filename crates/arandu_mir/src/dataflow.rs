@@ -614,7 +614,20 @@ impl ForwardDataflowAnalysis for RangeSolver<'_> {
             AmirStmt::Assign { lhs, rhs } => {
                 let ty = self.func.temps.get(lhs.as_usize()).map(|t| t.ty);
                 let val = match rhs {
-                    AmirRvalue::Use(op) => self.eval_operand(op, state, ty),
+                    AmirRvalue::Use(op) => match op {
+                        AmirOperand::Copy(src) | AmirOperand::Move(src) => {
+                            let src_ty = self.func.temps.get(src.as_usize()).map(|t| t.ty);
+                            if src_ty == ty {
+                                self.eval_operand(op, state, ty)
+                            } else {
+                                // `HirExprKind::Cast` lowers to `AmirRvalue::Use`;
+                                // do not carry an un-truncated/reinterpreted range
+                                // across a type conversion.
+                                self.initial_temp_range(*lhs)
+                            }
+                        }
+                        _ => self.eval_operand(op, state, ty),
+                    },
                     AmirRvalue::Len(_) => RangeLattice::Range(IntRange {
                         min: 0,
                         max: i128::from(u64::MAX),

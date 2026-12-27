@@ -88,7 +88,7 @@ pub fn parse_block_tokens(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option
     let open = cur.expect(TokenKind::LBrace)?;
     let start = open.start;
     let mut statements = Vec::new();
-    let res = (|| {
+    let res = ctx.with_block_delim(|ctx| {
         loop {
             cur.skip_semis();
             if cur.peek_kind() == Some(TokenKind::RBrace) {
@@ -118,12 +118,12 @@ pub fn parse_block_tokens(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option
             }
             statements.push(stmt);
         }
-    })();
+    });
     ctx.depth -= 1;
     res
 }
 
-pub(super) fn contains_line_break_outside_comments(gap: &str) -> bool {
+pub(crate) fn contains_line_break_outside_comments(gap: &str) -> bool {
     let bytes = gap.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

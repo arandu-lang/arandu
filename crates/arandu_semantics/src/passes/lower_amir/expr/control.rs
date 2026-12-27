@@ -402,12 +402,47 @@ impl LowerCtx<'_> {
         let dest = target.unwrap_or_else(|| self.new_temp_id(expr.ty));
         let base_expr = self.hir.pool.expr(base);
         let base_is_option = self.with_ty(base_expr.ty, is_option_type);
-        let base_op = self.lower_expr(base, None, symbols)?;
+        let mut base_op = self.lower_expr(base, None, symbols)?;
         if self.builder.current_block.is_none() {
             return Ok(AmirOperand::Copy(dest));
         }
 
         if base_is_option {
+            let payload_ty = match self.resolve_ty(base_expr.ty) {
+                ArType::Option(inner) => inner,
+                _ => base_expr.ty,
+            };
+            let payload_resolved = self.resolve_ty(payload_ty);
+            let mut inner_resolved = payload_resolved.clone();
+            let mut deref_count = 0usize;
+            for _ in 0..4 {
+                match inner_resolved {
+                    ArType::Ref(inner) | ArType::RefMut(inner) | ArType::Ptr(inner) => {
+                        deref_count += 1;
+                        inner_resolved = self.resolve_ty(inner);
+                    }
+                    _ => break,
+                }
+            }
+            let is_vec = arandu_middle::types::is_vec_type(&inner_resolved, symbols);
+
+            // For `Option<Vec<T>>`, keep the container in place rather than
+            // copying the non-Copy `Vec` payload into a second owning local
+            // (which would trigger OSSA-COPY / double-free).
+            let mut option_source_place = self.scrutinee_source_place(base_op);
+            if is_vec && option_source_place.is_none() {
+                let tmp_local = self.new_compiler_local_id(base_expr.ty, base_expr.span);
+                self.mark_local_materialized(tmp_local);
+                let moved_base = self.operand_as_move(base_op);
+                self.write_variable_source(tmp_local, moved_base)?;
+                let place = crate::amir::AmirPlace {
+                    local: tmp_local,
+                    projections: smallvec::SmallVec::new(),
+                };
+                base_op = self.load_place(&place, base_expr.ty)?;
+                option_source_place = Some(place);
+            }
+
             let bb_null = self.new_block();
             let bb_access = self.new_block();
             let bb_join = self.new_block();
@@ -440,17 +475,10 @@ impl LowerCtx<'_> {
             self.emit_goto(bb_join);
 
             self.builder.current_block = Some(bb_access);
-            let payload_ty = match self.resolve_ty(base_expr.ty) {
-                ArType::Option(inner) => inner,
-                _ => base_expr.ty,
-            };
-            let payload_tmp = self.new_temp_id(payload_ty);
-            self.lower_result_ok_field(base_op, payload_tmp);
             let index_ty = self.hir.pool.expr(index).ty;
             let index_op = self.lower_expr(index, None, symbols)?;
-            let payload_resolved = self.resolve_ty(payload_ty);
             let elem_ty = arandu_middle::types::index_elem_type(
-                &payload_resolved,
+                &inner_resolved,
                 symbols,
                 &self.tc.type_info.type_interner,
             )
@@ -464,21 +492,36 @@ impl LowerCtx<'_> {
                 .with_hint("borrow the element with `if let` / `get(i)` or clone it explicitly"));
             }
             let elem_tmp = self.new_temp_id(elem_ty);
-            if arandu_middle::types::is_vec_type(&payload_resolved, symbols) {
-                let local = self.new_compiler_local_id(payload_ty, expr.span);
-                self.mark_local_materialized(local);
-                self.write_variable_source(local, AmirOperand::Copy(payload_tmp))?;
-                let mut place = crate::amir::AmirPlace {
-                    local,
-                    projections: smallvec::SmallVec::new(),
-                };
-                self.check_vec_index(&place, &payload_resolved, index_op, index_ty, symbols)?;
+            if is_vec && let Some(mut place) = option_source_place {
+                self.mark_local_materialized(place.local);
+                place.projections.push(crate::amir::AmirProjection::Variant(
+                    arandu_middle::amir::OPTION_SOME_TAG,
+                ));
+                place
+                    .projections
+                    .push(crate::amir::AmirProjection::Payload {
+                        variant_tag: arandu_middle::amir::OPTION_SOME_TAG,
+                        index: 0,
+                        field_ty: payload_ty,
+                        tuple_ty: None,
+                    });
+                for _ in 0..deref_count {
+                    place.projections.push(crate::amir::AmirProjection::Deref);
+                }
+                self.check_vec_index(&place, &inner_resolved, index_op, index_ty, symbols)?;
+                if let Some(data_field) = self.resolve_field_symbol(&inner_resolved, "data") {
+                    place
+                        .projections
+                        .push(crate::amir::AmirProjection::Field(data_field));
+                }
                 place.projections.push(crate::amir::AmirProjection::Index {
                     index: index_op,
-                    in_bounds: false,
+                    in_bounds: true,
                 });
                 self.emit_assign_temp(elem_tmp, AmirRvalue::Load(place));
             } else {
+                let payload_tmp = self.new_temp_id(payload_ty);
+                self.lower_result_ok_field(base_op, payload_tmp);
                 self.emit_assign_temp(
                     elem_tmp,
                     AmirRvalue::IndexAccess {
@@ -512,8 +555,19 @@ impl LowerCtx<'_> {
         let index_ty = self.hir.pool.expr(index).ty;
         let index_op = self.lower_expr(index, None, symbols)?;
         let base_resolved = self.resolve_ty(base_expr.ty);
+        let mut inner_resolved = base_resolved.clone();
+        let mut deref_count = 0usize;
+        for _ in 0..4 {
+            match inner_resolved {
+                ArType::Ref(inner) | ArType::RefMut(inner) | ArType::Ptr(inner) => {
+                    deref_count += 1;
+                    inner_resolved = self.resolve_ty(inner);
+                }
+                _ => break,
+            }
+        }
         let elem_ty = arandu_middle::types::index_elem_type(
-            &base_resolved,
+            &inner_resolved,
             symbols,
             &self.tc.type_info.type_interner,
         )
@@ -527,18 +581,33 @@ impl LowerCtx<'_> {
             .with_hint("borrow the element with `if let` / `get(i)` or clone it explicitly"));
         }
         let elem_tmp = self.new_temp_id(elem_ty);
-        if arandu_middle::types::is_vec_type(&base_resolved, symbols) {
-            let local = self.new_compiler_local_id(base_expr.ty, expr.span);
-            self.mark_local_materialized(local);
-            self.write_variable_source(local, base_op)?;
-            let mut place = crate::amir::AmirPlace {
-                local,
-                projections: smallvec::SmallVec::new(),
+        if arandu_middle::types::is_vec_type(&inner_resolved, symbols) {
+            let mut place = match self.scrutinee_source_place(base_op) {
+                Some(place) => place,
+                None => {
+                    let local = self.new_compiler_local_id(base_expr.ty, expr.span);
+                    self.mark_local_materialized(local);
+                    let moved_base = self.operand_as_move(base_op);
+                    self.write_variable_source(local, moved_base)?;
+                    crate::amir::AmirPlace {
+                        local,
+                        projections: smallvec::SmallVec::new(),
+                    }
+                }
             };
-            self.check_vec_index(&place, &base_resolved, index_op, index_ty, symbols)?;
+            self.mark_local_materialized(place.local);
+            for _ in 0..deref_count {
+                place.projections.push(crate::amir::AmirProjection::Deref);
+            }
+            self.check_vec_index(&place, &inner_resolved, index_op, index_ty, symbols)?;
+            if let Some(data_field) = self.resolve_field_symbol(&inner_resolved, "data") {
+                place
+                    .projections
+                    .push(crate::amir::AmirProjection::Field(data_field));
+            }
             place.projections.push(crate::amir::AmirProjection::Index {
                 index: index_op,
-                in_bounds: false,
+                in_bounds: true,
             });
             self.emit_assign_temp(elem_tmp, AmirRvalue::Load(place));
         } else {

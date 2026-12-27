@@ -346,7 +346,7 @@ fn inject_emi_mutation_with_profile(
             let mutation = insert_in_block(
                 source,
                 insertion,
-                &format!("let {binding}: int = {expression}"),
+                &format!("let {binding}: int = {expression};"),
             )?;
             return Some((mutation, "dynamically unexecuted"));
         }
@@ -407,7 +407,7 @@ pub(crate) fn profile_main_regions(
             }
         });
         for insertion in candidates {
-            let Some(probe) = insert_in_block(source, insertion, &format!("return {probe_exit}"))
+            let Some(probe) = insert_in_block(source, insertion, &format!("return {probe_exit};"))
             else {
                 continue;
             };
@@ -801,15 +801,15 @@ fn instrument_loop_probe(source: &str, probe: LoopProbe, exit_code: i32) -> Opti
     let mut edits = [
         (
             probe.main_start,
-            format!("\n    let mut {flag}: bool = false"),
+            format!("\n    let mut {flag}: bool = false;"),
         ),
         (
             probe.body_insertion,
-            format!("\n        set {flag} = true\n"),
+            format!("\n        set {flag} = true;\n"),
         ),
         (
             probe.after_loop,
-            format!("\n    if {flag} {{ return {exit_code} }}\n"),
+            format!("\n    if {flag} {{ return {exit_code}; }}\n"),
         ),
     ];
     edits.sort_unstable_by_key(|(position, _)| std::cmp::Reverse(*position));
@@ -879,7 +879,7 @@ fn inject_dead_pure_statement_in_tree(
     let mut rng = Rng::new(seed ^ EMI_SEED_SALT);
     let expression = gen_pure_int(&mut rng, MAX_DEPTH);
     Some(format!(
-        "{}\n    if false {{\n        let emi_dead: int = {}\n    }}\n{}",
+        "{}\n    if false {{\n        let emi_dead: int = {};\n    }}\n{}",
         &source[..insertion],
         expression,
         &source[insertion..]

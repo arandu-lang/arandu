@@ -174,6 +174,12 @@ pub fn optimize_amir_checked_with_context(
                 .map_or_else(|| crate::Span::new(0, 0, 0), |s| s.span);
             return Err(Diagnostic::ice(crate::DiagCode::ICEGEN002, msg, span));
         }
+        if let Err(msg) = crate::verify::verify_no_double_destroy(func) {
+            let span = symbols
+                .try_get(func.symbol)
+                .map_or_else(|| crate::Span::new(0, 0, 0), |s| s.span);
+            return Err(Diagnostic::ice(crate::DiagCode::ICEGEN002, msg, span));
+        }
     }
     Ok(())
 }

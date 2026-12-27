@@ -110,6 +110,7 @@ pub(crate) fn scalarize(
             && *lhs != TempId(0)
             && definitions[lhs.as_usize()] == 1
             && func.temps[lhs.as_usize()].is_copy
+            && func.temps[src.as_usize()].ty == func.temps[lhs.as_usize()].ty
             && !is_block_param[lhs.as_usize()]
         {
             use_source[lhs.as_usize()] = Some(*src);

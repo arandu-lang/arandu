@@ -200,7 +200,7 @@ fn parse_primary_dispatch(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option
             cur.bump();
             let mut items = Vec::new();
             if cur.peek_kind() != Some(TokenKind::RBracket) {
-                let value = try_hand_lower_expr(ctx, cur, 0)?;
+                let value = ctx.with_expr_delim(|ctx| try_hand_lower_expr(ctx, cur, 0))?;
                 if cur.eat(TokenKind::Semicolon) {
                     let count = super::super::ty::parse_generic_argument(ctx, cur)?;
                     let close = cur.expect(TokenKind::RBracket)?;
@@ -212,7 +212,7 @@ fn parse_primary_dispatch(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option
                 items.push(value);
                 if cur.eat(TokenKind::Comma) && cur.peek_kind() != Some(TokenKind::RBracket) {
                     loop {
-                        items.push(try_hand_lower_expr(ctx, cur, 0)?);
+                        items.push(ctx.with_expr_delim(|ctx| try_hand_lower_expr(ctx, cur, 0))?);
                         if cur.eat(TokenKind::Comma) {
                             continue;
                         }
@@ -418,7 +418,7 @@ fn parse_group_or_lambda(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option<
     if looks_like_lambda(cur) {
         return parse_lambda(ctx, cur, start);
     }
-    let inner = try_hand_lower_expr(ctx, cur, 0)?;
+    let inner = ctx.with_expr_delim(|ctx| try_hand_lower_expr(ctx, cur, 0))?;
     if cur.peek_kind() == Some(TokenKind::Comma) {
         // `(a, b)`: a tuple; a trailing comma is allowed.
         let mut items = vec![inner];
@@ -426,7 +426,7 @@ fn parse_group_or_lambda(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option<
             if cur.peek_kind() == Some(TokenKind::RParen) {
                 break;
             }
-            items.push(try_hand_lower_expr(ctx, cur, 0)?);
+            items.push(ctx.with_expr_delim(|ctx| try_hand_lower_expr(ctx, cur, 0))?);
         }
         let close = cur.expect(TokenKind::RParen)?;
         let items = ctx.pool.alloc_expr_list(&items);

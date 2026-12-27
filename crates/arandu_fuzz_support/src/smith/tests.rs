@@ -2065,6 +2065,56 @@ fn llvm_backend_matches_cranelift_for_a_reproducible_seed() {
 }
 
 #[test]
+fn synthesized_noncopy_ownership_graphs_preserve_exact_once_drops_across_backends() {
+    for seed in 0u64..24 {
+        let generated = super::noncopy::synthesize_noncopy_ownership(seed);
+        let observed = check_source(&generated.source, true, true).unwrap_or_else(|failure| {
+            panic!(
+                "noncopy seed {seed} failed: {failure:?}\n{}",
+                generated.source
+            )
+        });
+        assert_eq!(
+            observed.result, generated.expected_result,
+            "noncopy seed {seed} result mismatch\n{}",
+            generated.source
+        );
+        assert!(
+            observed.stdout.is_empty() && observed.stderr.is_empty(),
+            "noncopy seed {seed} unexpected stdio: stdout={:?} stderr={:?}",
+            observed.stdout,
+            observed.stderr
+        );
+    }
+}
+
+#[test]
+fn synthesized_noncopy_ownership_matches_llvm_backend() {
+    for seed in 0u64..6 {
+        let generated = super::noncopy::synthesize_noncopy_ownership(seed);
+        let observed = check_source_backends(&generated.source, false, false, true).unwrap_or_else(
+            |failure| {
+                panic!(
+                    "noncopy llvm seed {seed} failed: {failure:?}\n{}",
+                    generated.source
+                )
+            },
+        );
+        assert_eq!(
+            observed.result, generated.expected_result,
+            "noncopy llvm seed {seed} result mismatch\n{}",
+            generated.source
+        );
+        assert!(
+            observed.stdout.is_empty() && observed.stderr.is_empty(),
+            "noncopy llvm seed {seed} unexpected stdio: stdout={:?} stderr={:?}",
+            observed.stdout,
+            observed.stderr
+        );
+    }
+}
+
+#[test]
 fn minimized_failure_is_confirmed_again_before_reporting() {
     let source = concat!(
         "func helper(): int { return 1 }\n",

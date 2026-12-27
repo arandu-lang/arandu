@@ -261,6 +261,18 @@ impl<'a> Parser<'a> {
         &self.tokens[self.pos - 1]
     }
 
+    pub(super) fn has_line_break_before_current(&self) -> bool {
+        if self.pos == 0 {
+            return false;
+        }
+        let prev = &self.tokens[self.pos - 1];
+        let prev_end = (prev.start + prev.len) as usize;
+        let cur_start = self.current().start as usize;
+        self.source
+            .get(prev_end..cur_start)
+            .is_some_and(crate::syntax::hand::contains_line_break_outside_comments)
+    }
+
     pub(super) fn advance(&mut self) -> &Token {
         self.advance_raw()
     }

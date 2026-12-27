@@ -1,7 +1,7 @@
 //! Postfix and unary expression parsing in hand-lower.
 
 use super::super::cursor::{Cursor, HandCtx};
-use super::super::stmt::parse_stmt_tokens;
+use super::super::stmt::{contains_line_break_outside_comments, parse_stmt_tokens};
 use super::super::ty::{can_start_type_kind, parse_generic_type_args, parse_type};
 use super::primary::parse_primary;
 use super::struct_lit::{looks_like_struct_lit_after_type_path, try_struct_lit_from_type_path};
@@ -130,6 +130,16 @@ fn parse_postfix_tail(
     loop {
         match cur.peek_kind() {
             Some(TokenKind::LParen) => {
+                if let Some(next) = cur.peek()
+                    && let Some(gap) = ctx
+                        .source
+                        .get(ctx.pool.expr_span(left).end as usize..next.start as usize)
+                    && contains_line_break_outside_comments(gap)
+                {
+                    // Do not turn a new-line `(...)` into a call on the
+                    // previous expression (matches lexer ASI).
+                    break;
+                }
                 cur.bump();
                 let mut args = Vec::new();
                 if cur.peek_kind() != Some(TokenKind::RParen) {
@@ -160,7 +170,7 @@ fn parse_postfix_tail(
                                 break;
                             }
                         }
-                        args.push(try_hand_lower_expr(ctx, cur, 0)?);
+                        args.push(ctx.with_expr_delim(|ctx| try_hand_lower_expr(ctx, cur, 0))?);
                         if cur.eat(TokenKind::Comma) {
                             if cur.peek_kind() == Some(TokenKind::RParen) {
                                 break;
@@ -277,8 +287,18 @@ fn parse_postfix_tail(
                     .alloc_expr(ExprKind::SafeField { base: left, field }, span);
             }
             Some(TokenKind::LBracket) => {
+                if let Some(next) = cur.peek()
+                    && let Some(gap) = ctx
+                        .source
+                        .get(ctx.pool.expr_span(left).end as usize..next.start as usize)
+                    && contains_line_break_outside_comments(gap)
+                {
+                    // Do not turn a new-line `[...]` into an index on the
+                    // previous expression (matches lexer ASI).
+                    break;
+                }
                 cur.bump();
-                let index = try_hand_lower_expr(ctx, cur, 0)?;
+                let index = ctx.with_expr_delim(|ctx| try_hand_lower_expr(ctx, cur, 0))?;
                 let close = cur.expect(TokenKind::RBracket)?;
                 let left_span = ctx.pool.expr_span(left);
                 let span = ctx.span(left_span.start, close.start + close.len);
@@ -288,7 +308,7 @@ fn parse_postfix_tail(
             }
             Some(TokenKind::SafeIndexStart) => {
                 cur.bump();
-                let index = try_hand_lower_expr(ctx, cur, 0)?;
+                let index = ctx.with_expr_delim(|ctx| try_hand_lower_expr(ctx, cur, 0))?;
                 let close = cur.expect(TokenKind::RBracket)?;
                 let left_span = ctx.pool.expr_span(left);
                 let span = ctx.span(left_span.start, close.start + close.len);

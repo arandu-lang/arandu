@@ -123,3 +123,133 @@ fn comparison_with_lt_and_gt_does_not_misparse_as_generic_args() {
             .unwrap_or_else(|e| panic!("RD parse failed for:\n{src}\nerror: {e}"));
     }
 }
+
+#[test]
+fn newline_does_not_continue_call_index_or_prefix_operator() {
+    use arandu_parser::{Stmt, TopLevelDecl, UnaryOp};
+
+    // 1. Seed 54 pattern: `let dead = 1\n-73` inside an `else` expression block
+    //    must parse as TWO statements (`VarDecl` + `Expr(Unary(Neg, 73))`).
+    let cases = [
+        (
+            "func main(): int {\n    let x = if true { 1 } else {\n        let dead: int = 1\n        -73\n    }\n    return x\n}",
+            "minus",
+        ),
+        (
+            "func main(): int {\n    let x = if true { 1 } else {\n        let dead: int = 1\n        (0)\n    }\n    return x\n}",
+            "lparen",
+        ),
+        (
+            "func main(): int {\n    let a = [1, 2]\n    let x = if true { a } else {\n        let dead: int = 1\n        [3, 4]\n    }\n    return 0\n}",
+            "lbracket",
+        ),
+    ];
+    for (src, label) in cases {
+        let tree = parse_syntax_arc(Arc::from(src));
+        let cst = lower_syntax_to_program(&tree, 0)
+            .unwrap_or_else(|e| panic!("CST-first failed ({label}):\n{src}\nerror: {e}"));
+        let rd = arandu_parser::parse(src)
+            .unwrap_or_else(|e| panic!("RD failed ({label}):\n{src}\nerror: {e}"));
+        for (name, prog) in [("cst", &cst), ("rd", &rd)] {
+            let func = prog
+                .decls
+                .iter()
+                .find_map(|d| match prog.pool.decl(*d) {
+                    TopLevelDecl::Func(f) => Some(f),
+                    _ => None,
+                })
+                .unwrap();
+            let stmt_idx = if label == "lbracket" { 1 } else { 0 };
+            let target_stmt = prog.pool.stmt_list(func.body.statements)[stmt_idx];
+            let Stmt::VarDecl { value, .. } = prog.pool.stmt(target_stmt) else {
+                panic!("{name}/{label}: expected VarDecl");
+            };
+            let ExprKind::If { else_block, .. } = prog.pool.expr(*value) else {
+                panic!("{name}/{label}: expected If");
+            };
+            let stmts = prog.pool.stmt_list(prog.pool.block(*else_block).statements);
+            assert_eq!(stmts.len(), 2, "{name}/{label}: expected 2 stmts in else");
+            let Stmt::Expr { expr, .. } = prog.pool.stmt(stmts[1]) else {
+                panic!("{name}/{label}: expected trailing Expr stmt");
+            };
+            match label {
+                "minus" => assert!(matches!(
+                    prog.pool.expr(*expr),
+                    ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        ..
+                    }
+                )),
+                "lparen" => assert!(matches!(prog.pool.expr(*expr), ExprKind::Group { .. })),
+                "lbracket" => assert!(matches!(prog.pool.expr(*expr), ExprKind::Array { .. })),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    // 2. Trailing operators, member chaining, and expressions inside `(...)`
+    //    or `[...]` must still continue across newlines.
+    let valid_continuations = [
+        "func f(a: int, b: int): int {\n    let x = a -\n        b\n    return x\n}",
+        "func f(a: int, b: int): int {\n    let x = a *\n        b\n    return x\n}",
+        "func f(a: int, b: int): int {\n    let x = a &\n        b\n    return x\n}",
+        "func f(a: int, b: int): int {\n    let x = (\n        a\n        - b\n    )\n    return x\n}",
+        "func f(a: int, b: int): int {\n    let x = add(\n        a\n        - b,\n        1\n    )\n    return x\n}",
+        "func f(a: int, b: int): int {\n    let xs = [\n        a\n        - b\n    ]\n    return xs[0]\n}",
+        "func f(a: int, b: int): int {\n    return a\n        .foo()\n        .bar()\n}",
+    ];
+    for src in valid_continuations {
+        let tree = parse_syntax_arc(Arc::from(src));
+        lower_syntax_to_program(&tree, 0)
+            .unwrap_or_else(|e| panic!("CST-first continuation failed:\n{src}\nerror: {e}"));
+        arandu_parser::parse(src)
+            .unwrap_or_else(|e| panic!("RD continuation failed:\n{src}\nerror: {e}"));
+    }
+
+    // A `{ ... }` block nested inside `(...)` restores normal statement ASI.
+    let nested_block = "func f(): int {\n    return wrap(if true {\n        let y: int = 1\n        -2\n    } else { 0 })\n}";
+    let tree = parse_syntax_arc(Arc::from(nested_block));
+    let cst = lower_syntax_to_program(&tree, 0).expect("CST-first nested block");
+    let rd = arandu_parser::parse(nested_block).expect("RD nested block");
+    for (name, prog) in [("cst", &cst), ("rd", &rd)] {
+        let func = prog
+            .decls
+            .iter()
+            .find_map(|d| match prog.pool.decl(*d) {
+                TopLevelDecl::Func(f) => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let ret_stmt = prog.pool.stmt_list(func.body.statements)[0];
+        let Stmt::Return { values, .. } = prog.pool.stmt(ret_stmt) else {
+            panic!("{name}: expected Return");
+        };
+        let ExprKind::Call { args, .. } = prog.pool.expr(values[0]) else {
+            panic!("{name}: expected Call");
+        };
+        let ExprKind::If { then_block, .. } = prog.pool.expr(prog.pool.expr_list(*args)[0]) else {
+            panic!("{name}: expected If arg");
+        };
+        assert_eq!(
+            prog.pool
+                .stmt_list(prog.pool.block(*then_block).statements)
+                .len(),
+            2,
+            "{name}: expected nested block inside parens to keep ASI (2 stmts)"
+        );
+    }
+
+    // 3. Even inside `(...)`, a newline before `(` must not silently call the
+    //    previous argument (missing comma error instead of calling `a(b)`).
+    let rejected_inside_parens =
+        "func f(a: int, b: int): int {\n    return add(\n        a\n        (b)\n    )\n}";
+    let tree = parse_syntax_arc(Arc::from(rejected_inside_parens));
+    assert!(
+        lower_syntax_to_program(&tree, 0).is_err(),
+        "CST-first should reject `add(a\\n(b))`"
+    );
+    assert!(
+        arandu_parser::parse(rejected_inside_parens).is_err(),
+        "RD should reject `add(a\\n(b))`"
+    );
+}

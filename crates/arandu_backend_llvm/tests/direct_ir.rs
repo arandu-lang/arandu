@@ -1819,3 +1819,30 @@ func main(): int {
         assert_eq!(rc, 0);
     }
 }
+
+#[test]
+fn float_literal_cast_to_integer_coerces_instead_of_emitting_float_icmp() {
+    let ir = emit(
+        r#"
+func main(): int {
+    let real64: f64 = 255.75
+    let narrow64 = real64 as u8
+    if narrow64 != 255 {
+        return 1
+    }
+    let real32: f32 = -42.9
+    let narrow32 = real32 as i8
+    if narrow32 != -42 {
+        return 2
+    }
+    return 0
+}
+"#,
+    );
+    assert!(ir.contains("fptoui"), "expected fptoui in LLVM IR:\n{ir}");
+    assert!(ir.contains("fptosi"), "expected fptosi in LLVM IR:\n{ir}");
+    verify(&ir);
+    if let Some(rc) = run(&ir) {
+        assert_eq!(rc, 0);
+    }
+}

@@ -8,6 +8,7 @@
 pub mod artifact;
 pub mod emi;
 pub(crate) mod negative;
+pub mod noncopy;
 pub mod oracle;
 pub mod process;
 pub mod synth;

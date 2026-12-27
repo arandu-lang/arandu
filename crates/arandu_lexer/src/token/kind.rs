@@ -424,11 +424,8 @@ static TOKEN_FLAGS_TABLE: [TokenFlags; TokenKind::COUNT] = {
                 | TokenKind::RBracket
                 | TokenKind::Comma
                 | TokenKind::Plus
-                | TokenKind::Minus
-                | TokenKind::Star
                 | TokenKind::Slash
                 | TokenKind::Percent
-                | TokenKind::Amp
                 | TokenKind::Pipe
                 | TokenKind::Caret
                 | TokenKind::ShiftLeft

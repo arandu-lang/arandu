@@ -10,6 +10,14 @@ mod numeric;
 pub(crate) mod punctuation;
 mod string;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DelimKind {
+    Paren,
+    Bracket,
+    Brace,
+    Interp,
+}
+
 pub struct Lexer<'a> {
     source: &'a str,
     pos: usize,
@@ -17,6 +25,7 @@ pub struct Lexer<'a> {
     col: usize,
     tokens: Vec<Token>,
     prev_significant: Option<TokenKind>,
+    delim_stack: Vec<DelimKind>,
     diagnostics: Vec<LexError>,
     backend: SimdBackendKind,
 }
@@ -49,6 +58,7 @@ impl<'a> Lexer<'a> {
             col: 1,
             tokens: Vec::with_capacity(capacity),
             prev_significant: None,
+            delim_stack: Vec::new(),
             diagnostics: Vec::new(),
             backend: SimdBackendKind::detect(),
         }
@@ -279,6 +289,14 @@ impl<'a> Lexer<'a> {
     }
 
     fn maybe_insert_semicolon_at(&mut self, span: Span, interpolation_boundary: bool) {
+        if matches!(
+            self.delim_stack.last(),
+            Some(DelimKind::Paren | DelimKind::Bracket)
+        ) {
+            // Inside `(...)` / `[...]` (unless a nested `{...}` block opened),
+            // newlines are ordinary whitespace and never terminate statements.
+            return;
+        }
         let next = self.peek_next_significant_kind();
         let next_is_boundary = self.next_significant_index() == self.source.len()
             || next.is_some_and(is_generic_signature_boundary);
@@ -290,14 +308,12 @@ impl<'a> Lexer<'a> {
             return;
         }
 
-        if !self.next_line_starts_with_prefix_star()
-            && next.is_some_and(|kind| {
-                kind.prevents_semicolon_before()
-                    // At depth zero this closes an expression interpolation,
-                    // rather than a statement block. Nested blocks retain ASI.
-                    || (interpolation_boundary && kind == TokenKind::RBrace)
-            })
-        {
+        if next.is_some_and(|kind| {
+            kind.prevents_semicolon_before()
+                // At depth zero this closes an expression interpolation,
+                // rather than a statement block. Nested blocks retain ASI.
+                || (interpolation_boundary && kind == TokenKind::RBrace)
+        }) {
             return;
         }
 
@@ -411,15 +427,6 @@ impl<'a> Lexer<'a> {
     /// A line starting with `*` glued to its operand (`*target = v`) starts a
     /// statement that writes through a reference, as Swift reads a prefix
     /// operator; `* b` with a space still continues a multiplication.
-    fn next_line_starts_with_prefix_star(&self) -> bool {
-        let bytes = self.source.as_bytes();
-        let index = self.next_significant_index();
-        bytes.get(index) == Some(&b'*')
-            && bytes.get(index + 1).is_some_and(|next| {
-                next.is_ascii_alphabetic() || matches!(next, b'_' | b'*' | b'(')
-            })
-    }
-
     fn next_significant_index(&self) -> usize {
         let bytes = self.source.as_bytes();
         let mut i = self.pos;
@@ -461,6 +468,27 @@ impl<'a> Lexer<'a> {
     fn push_token(&mut self, kind: TokenKind, span: Span, inserted: bool) {
         if !matches!(kind, TokenKind::DocComment) {
             self.prev_significant = Some(kind);
+        }
+        match kind {
+            TokenKind::LParen => self.delim_stack.push(DelimKind::Paren),
+            TokenKind::LBracket | TokenKind::SafeIndexStart => {
+                self.delim_stack.push(DelimKind::Bracket);
+            }
+            TokenKind::LBrace => self.delim_stack.push(DelimKind::Brace),
+            TokenKind::InterpStart => self.delim_stack.push(DelimKind::Interp),
+            TokenKind::RParen if self.delim_stack.last() == Some(&DelimKind::Paren) => {
+                self.delim_stack.pop();
+            }
+            TokenKind::RBracket if self.delim_stack.last() == Some(&DelimKind::Bracket) => {
+                self.delim_stack.pop();
+            }
+            TokenKind::RBrace if self.delim_stack.last() == Some(&DelimKind::Brace) => {
+                self.delim_stack.pop();
+            }
+            TokenKind::InterpEnd if self.delim_stack.last() == Some(&DelimKind::Interp) => {
+                self.delim_stack.pop();
+            }
+            _ => {}
         }
         self.tokens.push(Token {
             start: span.start,

@@ -212,6 +212,7 @@ jobs:
     env:
       RUST_TEST_THREADS: 2
       ARANDU_FUZZ_ARTIFACT_DIR: ${{ github.workspace }}/target/smith-failures
+      ARANDU_RUNTIME_LIB: ${{ github.workspace }}\target\debug\arandu_runtime.lib
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -297,6 +298,7 @@ jobs:
     env:
       RUST_TEST_THREADS: 2
       ARANDU_FUZZ_ARTIFACT_DIR: ${{ github.workspace }}/target/smith-failures
+      ARANDU_RUNTIME_LIB: ${{ github.workspace }}/target/debug/libarandu_runtime.a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

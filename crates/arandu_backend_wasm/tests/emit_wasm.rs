@@ -7,6 +7,7 @@
 //! 4. The WasmEmitBackend roundtrips.
 
 use arandu_backend_wasm::emit::{WasmModuleBuilder, validate_magic};
+use arandu_middle::SymbolTable;
 use arandu_middle::amir::block::{AmirBasicBlock, BlockId};
 use arandu_middle::amir::local::AmirTemp;
 use arandu_middle::amir::stmt::{AmirStmtTable, AmirTerminator};
@@ -16,15 +17,14 @@ use arandu_middle::layout::{DataLayout, DenseRange};
 use arandu_middle::literal_pool::AmirLiteralPool;
 use arandu_middle::symbol_table::{Symbol, SymbolId, SymbolKind};
 use arandu_middle::types::{ArType, Primitive, TypeInterner};
-use arandu_semantics::SymbolTable;
 
 fn wasm32_layout() -> DataLayout {
     DataLayout::ptr_width(4)
 }
 
 /// An empty layout provider (no structs/enums) for hand-built programs.
-fn empty_provider() -> arandu_semantics::TypeInfo {
-    arandu_semantics::TypeInfo::default()
+fn empty_provider() -> arandu_typeck::TypeInfo {
+    arandu_typeck::TypeInfo::default()
 }
 
 /// A SymbolId in a foreign file (file_id != SymbolTable's file_id) so
@@ -193,7 +193,7 @@ fn wasm_emit_backend_roundtrip() {
         statics: Vec::new(),
     };
 
-    let type_info = arandu_semantics::TypeInfo::new();
+    let type_info = arandu_typeck::TypeInfo::new();
     let backend = WasmEmitBackend::new();
     let result = backend.compile(&program, &symbols, &type_info);
     assert!(

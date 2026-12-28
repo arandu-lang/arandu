@@ -2,7 +2,9 @@
 //! Regression tests for root-cause frontend fixes (RC-SET, RC-GUARD, RC-NEST,
 //! RC-F64, RC-ERR-NIL). Each case previously required example workarounds.
 
-use arandu_semantics::{lower_to_hir, resolve_for_test, type_check};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::lower_to_hir;
+use arandu_typeck::type_check;
 
 fn check_ok(src: &str) {
     let program = arandu_parser::parse(src).expect("parse");
@@ -10,7 +12,7 @@ fn check_ok(src: &str) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics
@@ -165,7 +167,7 @@ func main() {
     let tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.iter().any(|d| {
@@ -194,7 +196,7 @@ func main() {
     let tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.iter().any(|d| {
@@ -249,7 +251,7 @@ func main() {
     let tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics

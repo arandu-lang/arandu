@@ -9,6 +9,8 @@
 mod common;
 
 use arandu_backend_wasm::emit_wasm;
+use arandu_middle::DiagCode;
+use arandu_middle::SymbolTable;
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::amir::block::{AmirBasicBlock, BlockId, BlockParam};
 use arandu_middle::amir::local::{LocalId, TempId};
@@ -20,8 +22,6 @@ use arandu_middle::layout::DenseRange;
 use arandu_middle::literal_pool::AmirLiteralPool;
 use arandu_middle::ops::BinaryOp;
 use arandu_middle::types::{ArType, Primitive, TypeInterner};
-use arandu_semantics::DiagCode;
-use arandu_semantics::SymbolTable;
 use common::{
     compile_source, emit_one, emit_with_imported_intrinsics, foreign_sym, register_imported_sym,
     run_main_f64, run_main_i32, run_main_i64, temp, wasm32,
@@ -524,7 +524,7 @@ fn invalid_projected_nonmemory_store_is_icegen002() {
         &program,
         &symbols,
         &interner,
-        &arandu_semantics::TypeInfo::default(),
+        &arandu_typeck::TypeInfo::default(),
         wasm32(),
     );
     let err = result.expect_err("unaddressable borrow must be rejected");

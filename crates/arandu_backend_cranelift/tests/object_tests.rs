@@ -2,7 +2,9 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use arandu_backend_cranelift::{CraneliftObjectBackend, DebugSource};
-use arandu_semantics::{lower_to_amir, lower_to_hir, resolve_for_test, type_check};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir, lower_to_hir};
+use arandu_typeck::type_check;
 use cranelift_object::object::{self, Object, ObjectSection, ObjectSymbol};
 use std::sync::Arc;
 
@@ -17,9 +19,9 @@ fn compile_object(src: &str) -> arandu_backend_cranelift::ObjectArtifact {
 fn compile_amir(
     src: &str,
 ) -> (
-    arandu_semantics::amir::AmirProgram,
-    arandu_semantics::SymbolTable,
-    arandu_semantics::TypeInfo,
+    arandu_middle::amir::AmirProgram,
+    arandu_middle::SymbolTable,
+    arandu_typeck::TypeInfo,
 ) {
     let program = arandu_parser::parse(src).expect("parse failed");
     let mut resolution = resolve_for_test(0, &program);
@@ -27,7 +29,7 @@ fn compile_amir(
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let amir = lower_to_amir(&tc, &hir, 8).expect("AMIR lowering failed");
@@ -87,11 +89,11 @@ fn jit_retains_private_functions_for_host_lookup() {
 
 #[test]
 fn reachable_helper_public_root_and_callback_keep_gen_cleanup() {
-    use arandu_semantics::amir::{
+    use arandu_middle::amir::{
         AmirOperand, AmirRvalue, AmirStmt, AmirTemp, GenArenaDomain, TempId,
     };
-    use arandu_semantics::layout::DenseRange;
-    use arandu_semantics::types::ArType;
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::types::ArType;
 
     for (source, retained) in [
         (
@@ -208,7 +210,7 @@ fn compile_debug_object(src: &str) -> arandu_backend_cranelift::ObjectArtifact {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let amir = lower_to_amir(&tc, &hir, 8).expect("AMIR lowering failed");
@@ -330,7 +332,7 @@ fn size_object_emission_is_deterministic() {
     let mut tc = type_check(
         resolve_for_test(0, &program),
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).unwrap();
     let amir = lower_to_amir(&tc, &hir, 8).unwrap();
@@ -372,7 +374,7 @@ fn release_object_emission_is_byte_deterministic() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let amir = lower_to_amir(&tc, &hir, 8).expect("AMIR lowering failed");

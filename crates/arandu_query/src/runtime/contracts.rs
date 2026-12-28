@@ -311,6 +311,17 @@ impl StableHash for InstanceOptSummary {
         for p in &m.read_only_params {
             h.update(&(p.as_usize() as u64).to_le_bytes());
         }
+        match m.return_range {
+            Some((min, max)) => {
+                h.update(&[1]);
+                h.update(&min.to_le_bytes());
+                h.update(&max.to_le_bytes());
+            }
+            None => {
+                h.update(&[0]);
+            }
+        }
+        h.update(&[u8::from(m.returns_non_null)]);
         let r = &self.runtime_requirements;
         h.update(&[
             u8::from(r.task_arena),

@@ -17,7 +17,7 @@ fn body_items(db: &DatabaseImpl, file: SourceFile) -> Vec<arandu_middle::SymbolI
         return vec![];
     };
     let sigs = module_signatures(db, file);
-    arandu_semantics::body_item_symbols(program, sigs.resolved.as_ref())
+    arandu_typeck::body_item_symbols(program, sigs.resolved.as_ref())
 }
 
 fn two_funcs(beta_ret: i32) -> String {

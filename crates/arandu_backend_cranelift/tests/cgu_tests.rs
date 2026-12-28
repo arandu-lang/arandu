@@ -2,7 +2,9 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use arandu_backend_cranelift::{AotOptimization, compile_cgu, partition_program};
-use arandu_semantics::{lower_to_amir, lower_to_hir, resolve_for_test, type_check};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir, lower_to_hir};
+use arandu_typeck::type_check;
 use cranelift_object::object::{self, Object, ObjectSymbol};
 use std::sync::Arc;
 use target_lexicon::Triple;
@@ -23,16 +25,16 @@ fn has_undefined_symbol(object: &object::File<'_>, name: &str) -> bool {
 fn compile_amir(
     src: &str,
 ) -> (
-    arandu_semantics::amir::AmirProgram,
-    arandu_semantics::SymbolTable,
-    arandu_semantics::TypeInfo,
+    arandu_middle::amir::AmirProgram,
+    arandu_middle::SymbolTable,
+    arandu_typeck::TypeInfo,
 ) {
     let program = arandu_parser::parse(src).expect("parse failed");
     let resolution = resolve_for_test(0, &program);
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let mut hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     arandu_semantics::passes::monomorphize::monomorphize_program(&mut tc, &mut hir)
@@ -254,8 +256,8 @@ fn referenced_signature_changes_invalidate_the_caller() {
     let integer = program.funcs[0].return_type;
     let boolean = types
         .type_interner
-        .intern(arandu_semantics::types::ArType::Primitive(
-            arandu_semantics::types::Primitive::Bool,
+        .intern(arandu_middle::types::ArType::Primitive(
+            arandu_middle::types::Primitive::Bool,
         ));
     assert_ne!(integer, boolean);
     program.funcs[0].return_type = boolean;
@@ -272,13 +274,13 @@ fn referenced_signature_changes_invalidate_the_caller() {
 
 #[test]
 fn enum_payload_metadata_is_part_of_the_cgu_key() {
-    use arandu_semantics::amir::{AmirRvalue, AmirStmt};
+    use arandu_middle::amir::{AmirRvalue, AmirStmt};
 
     let (mut program, symbols, types) = compile_amir(
         "func main(): int { let value: Option<int> = Option.Some(42); match value { Option.Some(x) => { return x; } Option.None => { return 0; } } }",
     );
     let target = Triple::host();
-    let hash = |program: &arandu_semantics::amir::AmirProgram| {
+    let hash = |program: &arandu_middle::amir::AmirProgram| {
         partition_program(
             program,
             &symbols,

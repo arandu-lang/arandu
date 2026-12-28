@@ -12,8 +12,12 @@ arandu_middle = { path = "../arandu_middle" }
 [dev-dependencies]
 arandu_backend_cranelift = { path = "../arandu_backend_cranelift" }
 arandu_base = { path = "../arandu_base" }
+arandu_codegen = { path = "../arandu_codegen" }
+arandu_mir = { path = "../arandu_mir" }
 arandu_parser = { path = "../arandu_parser" }
+arandu_resolve = { path = "../arandu_resolve" }
 arandu_semantics = { path = "../arandu_semantics" }
+arandu_typeck = { path = "../arandu_typeck" }
 
 [lints]
 workspace = true

@@ -177,25 +177,32 @@ pub fn compile_partitioned_with_cas(
             &effective_toolchain,
         ));
     }
-    let mut object_files = Vec::with_capacity(units.len());
-    let mut recompiled_units = Vec::new();
+    let mut object_slots: Vec<Option<PathBuf>> = vec![None; units.len()];
     let mut cached_count = 0;
-    let mut recompiled_count = 0;
 
-    for unit in &units {
+    struct CguMiss<'a> {
+        slot: usize,
+        unit: &'a CodegenUnit,
+        cgu_path: PathBuf,
+        metadata_path: PathBuf,
+        cas_key: arandu_query::ArtifactDigest,
+    }
+
+    let mut misses: Vec<CguMiss<'_>> = Vec::new();
+    for (slot, unit) in units.iter().enumerate() {
         let cgu_path = object_path(cgu_cache_dir, unit);
         let metadata_path = metadata_path(&cgu_path);
 
         // A held object keeps the stamps `trust` recorded for it.
         if trust.holds(&cgu_path, &metadata_path) {
             cached_count += 1;
-            object_files.push(cgu_path);
+            object_slots[slot] = Some(cgu_path);
             continue;
         }
         if cached_object_is_valid(&cgu_path, &metadata_path, &unit.hash, target) {
             trust.record(&cgu_path, &metadata_path);
             cached_count += 1;
-            object_files.push(cgu_path);
+            object_slots[slot] = Some(cgu_path);
             continue;
         }
 
@@ -224,73 +231,128 @@ pub fn compile_partitioned_with_cas(
             artifact::replace_derived(&metadata_path, &encoded)?;
             trust.record(&cgu_path, &metadata_path);
             cached_count += 1;
-            object_files.push(cgu_path);
+            object_slots[slot] = Some(cgu_path);
             continue;
         }
 
-        recompiled_count += 1;
-        let (bytes, code_bytes) =
-            arandu_backend_cranelift::compile_cgu_indexed_measured_with_config(
-                unit,
-                &index,
-                symbols,
-                type_info,
-                target,
-                optimization,
-                cpu,
-            )
-            .map_err(|diagnostic| CliFailure::diagnostics(std::iter::once(diagnostic), None))?;
-        validate_object(&bytes, target).map_err(|reason| {
-            failure(
-                "validate emitted CGU object",
-                &cgu_path,
-                format!("backend emitted an invalid relocatable object: {reason}"),
-            )
-        })?;
+        misses.push(CguMiss {
+            slot,
+            unit,
+            cgu_path,
+            metadata_path,
+            cas_key,
+        });
+    }
 
+    struct CompiledMiss<'a> {
+        slot: usize,
+        unit: &'a CodegenUnit,
+        cgu_path: PathBuf,
+        metadata_path: PathBuf,
+        cas_key: arandu_query::ArtifactDigest,
+        bytes: Vec<u8>,
+        encoded_metadata: Vec<u8>,
+        proof: Option<arandu_mir::bounds_check_elim::BoundsProofCertificate>,
+    }
+
+    let collect_proofs = cas.is_some();
+    let compiled_misses: Vec<Result<CompiledMiss<'_>, CliFailure>> = {
+        use rayon::prelude::*;
+        misses
+            .into_par_iter()
+            .map(|miss| {
+                let (bytes, code_bytes) =
+                    arandu_backend_cranelift::compile_cgu_indexed_measured_with_config(
+                        miss.unit,
+                        &index,
+                        symbols,
+                        type_info,
+                        target,
+                        optimization,
+                        cpu,
+                    )
+                    .map_err(|diagnostic| {
+                        CliFailure::diagnostics(std::iter::once(diagnostic), None)
+                    })?;
+                validate_object(&bytes, target).map_err(|reason| {
+                    failure(
+                        "validate emitted CGU object",
+                        &miss.cgu_path,
+                        format!("backend emitted an invalid relocatable object: {reason}"),
+                    )
+                })?;
+                let proof = if collect_proofs {
+                    program
+                        .funcs
+                        .iter()
+                        .find(|f| f.symbol == miss.unit.symbol)
+                        .map(|func| {
+                            arandu_mir::bounds_check_elim::collect_verified_bounds_proofs(
+                                func,
+                                &type_info.type_interner,
+                                &program.literal_pool,
+                            )
+                        })
+                        .filter(|cert| cert.proven_checks > 0)
+                } else {
+                    None
+                };
+                let object_hash = blake3::hash(&bytes).to_hex().to_string();
+                let metadata = CguCacheMetadata {
+                    schema: CGU_METADATA_SCHEMA,
+                    input_hash: &miss.unit.hash,
+                    object_hash: &object_hash,
+                    code_bytes,
+                };
+                let mut encoded_metadata =
+                    serde_json::to_vec_pretty(&metadata).map_err(|error| {
+                        failure(
+                            "serialize CGU cache metadata",
+                            &miss.metadata_path,
+                            error.to_string(),
+                        )
+                    })?;
+                encoded_metadata.push(b'\n');
+                Ok(CompiledMiss {
+                    slot: miss.slot,
+                    unit: miss.unit,
+                    cgu_path: miss.cgu_path,
+                    metadata_path: miss.metadata_path,
+                    cas_key: miss.cas_key,
+                    bytes,
+                    encoded_metadata,
+                    proof,
+                })
+            })
+            .collect()
+    };
+
+    let mut recompiled_units = Vec::with_capacity(compiled_misses.len());
+    let mut recompiled_count = 0;
+    for outcome in compiled_misses {
+        let compiled = outcome?;
         if let Some(cas_store) = cas {
             let _ = cas_store.put(
                 arandu_query::CompilerArtifactKind::CguObject,
-                cas_key,
-                &bytes,
+                compiled.cas_key,
+                &compiled.bytes,
             );
-            if let Some(func) = program.funcs.iter().find(|f| f.symbol == unit.symbol) {
-                let cert = arandu_mir::bounds_check_elim::collect_verified_bounds_proofs(
-                    func,
-                    &type_info.type_interner,
-                    &program.literal_pool,
-                );
-                if cert.proven_checks > 0 {
-                    let _ = cas_store.put_proof(cas_key, &cert);
-                }
+            if let Some(cert) = &compiled.proof {
+                let _ = cas_store.put_proof(compiled.cas_key, cert);
             }
         }
-
-        let object_hash = blake3::hash(&bytes).to_hex().to_string();
-        let metadata = CguCacheMetadata {
-            schema: CGU_METADATA_SCHEMA,
-            input_hash: &unit.hash,
-            object_hash: &object_hash,
-            code_bytes,
-        };
-        let mut encoded = serde_json::to_vec_pretty(&metadata).map_err(|error| {
-            failure(
-                "serialize CGU cache metadata",
-                &metadata_path,
-                error.to_string(),
-            )
-        })?;
-        encoded.push(b'\n');
-
         // Publish the object first and its validating sidecar last. An
         // interrupted build therefore leaves a cache miss, never a false hit.
-        artifact::replace_derived(&cgu_path, &bytes)?;
-        artifact::replace_derived(&metadata_path, &encoded)?;
-        trust.record(&cgu_path, &metadata_path);
+        artifact::replace_derived(&compiled.cgu_path, &compiled.bytes)?;
+        artifact::replace_derived(&compiled.metadata_path, &compiled.encoded_metadata)?;
+        trust.record(&compiled.cgu_path, &compiled.metadata_path);
 
-        recompiled_units.push((unit.clone(), bytes));
-        object_files.push(cgu_path);
+        recompiled_count += 1;
+        recompiled_units.push((compiled.unit.clone(), compiled.bytes));
+        object_slots[compiled.slot] = Some(compiled.cgu_path);
     }
+
+    let object_files: Vec<PathBuf> = object_slots.into_iter().flatten().collect();
 
     let live: BTreeSet<PathBuf> = object_files.iter().cloned().collect();
     collect_cache(cgu_cache_dir, &live, DEFAULT_CGU_CACHE_LIMIT)?;
@@ -540,6 +602,65 @@ mod tests {
         assert!(live.is_file());
         assert!(!stale.exists());
         assert!(!metadata_path(&stale).exists());
+
+        fs::remove_dir_all(directory).expect("remove temporary CGU cache");
+    }
+
+    #[test]
+    fn parallel_compile_partitioned_reuses_cache_deterministically() {
+        let source = r#"
+func add(a: int, b: int): int { return a + b }
+func sub(a: int, b: int): int { return a - b }
+func main(): int { return add(20, 25) - sub(5, 2) }
+"#;
+        let mut db = arandu_query::DatabaseImpl::new();
+        let file = db.new_file("parallel_cgu.aru".to_string(), source.to_string());
+        let program = arandu_query::runtime::runtime_program(&db, file);
+        assert!(program.diagnostics.is_empty(), "{:?}", program.diagnostics);
+        let target = Triple::host();
+        let cpu = arandu_codegen::TargetCpuConfig::default();
+        let directory = std::env::temp_dir().join(format!(
+            "arandu-cgu-par-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("system clock before Unix epoch")
+                .as_nanos()
+        ));
+        let mut trust = CguTrust::default();
+        let first = compile_partitioned(
+            &program.artifacts.amir,
+            &program.artifacts.type_check.symbols,
+            &program.artifacts.type_check.type_info,
+            &target,
+            AotOptimization::Speed,
+            &cpu,
+            "test-toolchain",
+            &directory,
+            &mut trust,
+        )
+        .expect("first parallel CGU compile");
+        assert!(first.recompiled_count >= 3);
+        assert_eq!(first.cached_count, 0);
+        let first_objects = first.object_files.clone();
+        drop(first);
+
+        let second = compile_partitioned(
+            &program.artifacts.amir,
+            &program.artifacts.type_check.symbols,
+            &program.artifacts.type_check.type_info,
+            &target,
+            AotOptimization::Speed,
+            &cpu,
+            "test-toolchain",
+            &directory,
+            &mut trust,
+        )
+        .expect("second cached CGU compile");
+        assert_eq!(second.recompiled_count, 0);
+        assert_eq!(second.cached_count, first_objects.len());
+        assert_eq!(second.object_files, first_objects);
+        drop(second);
 
         fs::remove_dir_all(directory).expect("remove temporary CGU cache");
     }

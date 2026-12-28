@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use arandu_semantics::{
-    DiagCode, Diagnostic, Severity, lower_to_amir, lower_to_amir_with_interfaces, lower_to_hir,
-    resolve_for_test, type_check,
-};
+use arandu_middle::{DiagCode, Diagnostic, Severity};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir, lower_to_amir_with_interfaces, lower_to_hir};
+use arandu_typeck::type_check;
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,7 +94,7 @@ fn ownership_diagnostics(src: &str) -> Vec<Diagnostic> {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let type_errors: Vec<_> = tc
         .diagnostics
@@ -371,12 +371,12 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let errors: Vec<_> = tc
         .diagnostics
         .iter()
-        .filter(|d| d.severity == arandu_semantics::Severity::Error)
+        .filter(|d| d.severity == arandu_middle::Severity::Error)
         .collect();
     assert!(errors.is_empty(), "typeck errors: {errors:?}");
     let hir = lower_to_hir(&mut tc, &program).expect("hir");
@@ -407,12 +407,12 @@ func bad(): &int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let errors: Vec<_> = tc
         .diagnostics
         .iter()
-        .filter(|d| d.severity == arandu_semantics::Severity::Error)
+        .filter(|d| d.severity == arandu_middle::Severity::Error)
         .collect();
     assert!(errors.is_empty(), "typeck errors: {errors:?}");
     let hir = lower_to_hir(&mut tc, &program).expect("hir");
@@ -453,12 +453,12 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         !tc.diagnostics
             .iter()
-            .any(|d| d.severity == arandu_semantics::Severity::Error),
+            .any(|d| d.severity == arandu_middle::Severity::Error),
         "typeck: {:?}",
         tc.diagnostics
     );

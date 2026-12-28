@@ -11,7 +11,7 @@ use super::{
 };
 use crate::Diagnostic;
 use crate::amir::AmirFunc;
-use crate::bounds_check_elim::eliminate_bounds_checks_with_analyses_and_types;
+use crate::bounds_check_elim::eliminate_bounds_checks_with_summaries;
 use crate::remarks::MetricValue;
 use crate::{
     dce::mark_sweep_dce_with_removable_calls, gvn::gvn_with_dominators_counted,
@@ -390,12 +390,13 @@ impl FunctionPass for BoundsCheckElimPass {
         resources: &mut PassResources<'_>,
     ) -> Result<PassOutcome, Diagnostic> {
         let discharged = resources.interner.map_or(0, |interner| {
-            eliminate_bounds_checks_with_analyses_and_types(
+            eliminate_bounds_checks_with_summaries(
                 func,
                 interner,
                 resources.literal_pool,
                 resources.types,
                 resources.analyses,
+                resources.call_summaries,
             )
         });
         if discharged > 0

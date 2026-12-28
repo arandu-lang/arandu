@@ -148,17 +148,8 @@ pub(crate) fn publish(
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    let temp_ll =
-        std::env::temp_dir().join(format!("arandu-build-{}-{unique}.ll", std::process::id()));
     let temp_obj =
         std::env::temp_dir().join(format!("arandu-build-{}-{unique}.o", std::process::id()));
-    fs::write(&temp_ll, ir).map_err(|error| {
-        CliFailure::operational(
-            "write LLVM IR",
-            Some(temp_ll.clone()),
-            format!("failed to write temporary LLVM IR: {error}"),
-        )
-    })?;
     let cpu_clang_args = if plan.embedded.is_none() {
         let cpu_config = arandu_codegen::TargetCpuConfig::parse(
             flags.cpu.as_deref(),
@@ -174,12 +165,10 @@ pub(crate) fn publish(
     // clang canonicalizes the public short triple (`thumbv6m-none-eabi`) by
     // inserting the `unknown` vendor. Passing the canonical form keeps the
     // module header and the driver in agreement, avoiding -Woverride-module.
-    if let Err(error) = clang_compile(&temp_ll, &temp_obj, plan.embedded, &cpu_clang_args) {
-        let _ = fs::remove_file(&temp_ll);
+    if let Err(error) = clang_compile_ir(ir, &temp_obj, plan.embedded, &cpu_clang_args) {
         let _ = fs::remove_file(&temp_obj);
         return Err(error);
     }
-    let _ = fs::remove_file(&temp_ll);
 
     let published = match plan.stop {
         LlvmStop::Object => {
@@ -256,12 +245,15 @@ fn output_path(
     Ok(layout.deps.join(format!("{package}.{extension}")))
 }
 
-fn clang_compile(
-    ir: &Path,
+fn clang_compile_ir(
+    ir: &str,
     object: &Path,
     embedded: Option<&EmbeddedProfile>,
     host_cpu_args: &[String],
 ) -> Result<(), CliFailure> {
+    use std::io::Write;
+    use std::process::Stdio;
+
     let mut command = Command::new("clang");
     command.args(["-c", "-O3"]);
     if arandu_base::remarks_opt() {
@@ -282,12 +274,26 @@ fn clang_compile(
         command.arg("-Wno-override-module");
         command.args(host_cpu_args);
     }
-    command.arg(ir).arg("-o").arg(object);
-    let status = command.status().map_err(|error| {
+    command
+        .args(["-x", "ir", "-"])
+        .arg("-o")
+        .arg(object)
+        .stdin(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
         CliFailure::operational(
             "assemble LLVM IR",
-            Some(ir.to_path_buf()),
+            Some(object.to_path_buf()),
             format!("failed to start clang: {error}"),
+        )
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(ir.as_bytes());
+    }
+    let status = child.wait().map_err(|error| {
+        CliFailure::operational(
+            "assemble LLVM IR",
+            Some(object.to_path_buf()),
+            format!("failed while waiting for clang: {error}"),
         )
     })?;
     if status.success() {
@@ -295,7 +301,7 @@ fn clang_compile(
     } else {
         Err(CliFailure::operational(
             "assemble LLVM IR",
-            Some(ir.to_path_buf()),
+            Some(object.to_path_buf()),
             "clang failed to assemble the LLVM IR module",
         ))
     }

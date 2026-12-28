@@ -13,9 +13,9 @@ use arandu_middle::alias_metadata::{
 };
 use arandu_middle::amir::{AmirProgram, AmirRvalue, AmirStmt};
 use arandu_middle::types::ArType;
-use arandu_semantics::{
-    TypeCheckResult, lower_to_amir_with_interfaces, lower_to_hir, resolve_for_test, type_check,
-};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir_with_interfaces, lower_to_hir};
+use arandu_typeck::{TypeCheckResult, type_check};
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -34,7 +34,7 @@ fn compile_src(src: &str) -> (AmirProgram, TypeCheckResult) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),

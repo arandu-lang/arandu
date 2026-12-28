@@ -64,10 +64,10 @@ mod tests {
             "func main(): int { let a: [8]i32 = [1,2,3,4,5,6,7,8]; return a[1] as int }",
         )
         .unwrap();
-        let mut checked = arandu_semantics::type_check(
-            arandu_semantics::resolve_for_test(0, &ast),
+        let mut checked = arandu_typeck::type_check(
+            arandu_resolve::resolve_for_test(0, &ast),
             &ast,
-            arandu_semantics::TargetInfo { pointer_width: 64 },
+            arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
         );
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         let hir = arandu_semantics::lower_to_hir(&mut checked, &ast).unwrap();
@@ -101,10 +101,10 @@ mod tests {
     fn equal_aggregate_sources_are_shared_between_functions() {
         use cranelift_object::object::{Object, ObjectSection, SectionKind};
         let ast = arandu_parser::parse("func first(): int { let mut a: [8]i32 = [1,2,3,4,5,6,7,8]; a[0] = 42; return a[0] as int }\nfunc second(): int { let a: [8]i32 = [1,2,3,4,5,6,7,8]; return a[0] as int }\nfunc main(): int { return first() + second() }").unwrap();
-        let mut checked = arandu_semantics::type_check(
-            arandu_semantics::resolve_for_test(0, &ast),
+        let mut checked = arandu_typeck::type_check(
+            arandu_resolve::resolve_for_test(0, &ast),
             &ast,
-            arandu_semantics::TargetInfo { pointer_width: 64 },
+            arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
         );
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         let hir = arandu_semantics::lower_to_hir(&mut checked, &ast).unwrap();

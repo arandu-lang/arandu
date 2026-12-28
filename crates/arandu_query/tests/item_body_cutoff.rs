@@ -14,7 +14,7 @@ fn free_func_list(db: &DatabaseImpl, file: SourceFile) -> Vec<arandu_middle::Sym
         return vec![];
     };
     let sigs = module_signatures(db, file);
-    arandu_semantics::free_func_symbols(program, sigs.resolved.as_ref())
+    arandu_typeck::free_func_symbols(program, sigs.resolved.as_ref())
 }
 
 fn body_item_list(db: &DatabaseImpl, file: SourceFile) -> Vec<arandu_middle::SymbolId> {
@@ -23,7 +23,7 @@ fn body_item_list(db: &DatabaseImpl, file: SourceFile) -> Vec<arandu_middle::Sym
         return vec![];
     };
     let sigs = module_signatures(db, file);
-    arandu_semantics::body_item_symbols(program, sigs.resolved.as_ref())
+    arandu_typeck::body_item_symbols(program, sigs.resolved.as_ref())
 }
 
 fn two_funcs(beta_ret: i32) -> String {

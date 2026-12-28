@@ -1100,6 +1100,182 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
     true
 }
 
+fn compute_return_range_and_non_null(
+    func: &AmirFunc,
+    interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
+    known_attrs: &BTreeMap<SymbolId, FuncMemoryAttrs>,
+) -> (Option<(i128, i128)>, bool) {
+    use crate::dataflow::{IntRange, RangeLattice, ValueRangeInfo};
+    use std::collections::BTreeSet;
+
+    let ret_ty = interner.resolve(func.return_type);
+    if func.blocks.is_empty() {
+        return (None, false);
+    }
+    let has_return = func
+        .blocks
+        .iter()
+        .any(|b| matches!(b.terminator, AmirTerminator::Return));
+    if !has_return {
+        return (None, false);
+    }
+
+    // 1. Integer return interval `[min, max]`.
+    let return_range = if matches!(ret_ty, ArType::Primitive(p) if p.is_integer()) {
+        let mut summary_map = BTreeMap::new();
+        for (&sym, attrs) in known_attrs {
+            if attrs.return_range.is_some() {
+                summary_map.insert(
+                    sym,
+                    FuncAliasMetadata {
+                        memory_attrs: attrs.clone(),
+                        ..FuncAliasMetadata::default()
+                    },
+                );
+            }
+        }
+        let summaries =
+            (!summary_map.is_empty()).then_some(ProgramAliasMetadata { funcs: summary_map });
+        let mut analyses = crate::pass_manager::AnalysisManager::default();
+        let rpo = analyses.rpo(func).to_vec();
+        let vra = ValueRangeInfo::analyze_with_summaries(
+            func,
+            &rpo,
+            interner,
+            literal_pool,
+            summaries.as_ref(),
+        );
+        let mut acc: Option<IntRange> = None;
+        let mut bounded = true;
+        for block in &func.blocks {
+            if !matches!(block.terminator, AmirTerminator::Return) {
+                continue;
+            }
+            match vra.range_at_exit(block.id, TempId::from_usize(0)) {
+                RangeLattice::Range(r) if r.min <= r.max => {
+                    acc = Some(match acc {
+                        Some(prev) => {
+                            IntRange::from_bounds(prev.min.min(r.min), prev.max.max(r.max))
+                        }
+                        None => r,
+                    });
+                }
+                RangeLattice::Bottom => {}
+                RangeLattice::Top | RangeLattice::Range(_) => {
+                    bounded = false;
+                    break;
+                }
+            }
+        }
+        bounded.then_some(acc.map(|r| (r.min, r.max))).flatten()
+    } else {
+        None
+    };
+
+    // 2. Non-null pointer / reference return proof.
+    let returns_non_null = if matches!(ret_ty, ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_))
+    {
+        let mut non_null: BTreeSet<TempId> = BTreeSet::new();
+        for &p in &func.params {
+            if let Some(meta) = func.temps.get(p.as_usize())
+                && matches!(
+                    interner.resolve(meta.ty),
+                    ArType::Ref(_) | ArType::RefMut(_)
+                )
+            {
+                non_null.insert(p);
+            }
+        }
+        // Small fixed-point over straight-line non-null derivations.
+        for _ in 0..4 {
+            let mut changed = false;
+            for stmt in func.stmts.payloads.iter() {
+                match stmt {
+                    AmirStmt::Assign { lhs, rhs } => {
+                        let is_nn = match rhs {
+                            AmirRvalue::Borrow(_)
+                            | AmirRvalue::BorrowMut(_)
+                            | AmirRvalue::RelativeBorrow { .. }
+                            | AmirRvalue::Alloc { .. }
+                            | AmirRvalue::StaticAddr(_) => true,
+                            AmirRvalue::Use(op) => {
+                                operand_temp(op).is_some_and(|t| non_null.contains(&t))
+                            }
+                            _ => false,
+                        };
+                        if is_nn {
+                            changed |= non_null.insert(*lhs);
+                        }
+                    }
+                    AmirStmt::Call {
+                        lhs: Some(lhs),
+                        callee: AmirOperand::FunctionRef(sym),
+                        ..
+                    } if known_attrs.get(sym).is_some_and(|a| a.returns_non_null) => {
+                        changed |= non_null.insert(*lhs);
+                    }
+                    _ => {}
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let t0 = TempId::from_usize(0);
+        let stmt_is_nn = |stmt: &AmirStmt| -> Option<bool> {
+            match stmt {
+                AmirStmt::Assign { lhs, rhs } if *lhs == t0 => Some(match rhs {
+                    AmirRvalue::Borrow(_)
+                    | AmirRvalue::BorrowMut(_)
+                    | AmirRvalue::RelativeBorrow { .. }
+                    | AmirRvalue::Alloc { .. }
+                    | AmirRvalue::StaticAddr(_) => true,
+                    AmirRvalue::Use(op) => operand_temp(op).is_some_and(|t| non_null.contains(&t)),
+                    _ => false,
+                }),
+                AmirStmt::Call {
+                    lhs: Some(lhs),
+                    callee: AmirOperand::FunctionRef(sym),
+                    ..
+                } if *lhs == t0 => Some(known_attrs.get(sym).is_some_and(|a| a.returns_non_null)),
+                _ => None,
+            }
+        };
+        let mut any_t0_write = false;
+        let mut all_t0_writes_nn = true;
+        for stmt in func.stmts.payloads.iter() {
+            if let Some(nn) = stmt_is_nn(stmt) {
+                any_t0_write = true;
+                if !nn {
+                    all_t0_writes_nn = false;
+                    break;
+                }
+            }
+        }
+        if !all_t0_writes_nn {
+            false
+        } else {
+            let mut ok = any_t0_write;
+            for block in &func.blocks {
+                if !matches!(block.terminator, AmirTerminator::Return) {
+                    continue;
+                }
+                let last_t0 = func.block_stmts(block.id).filter_map(stmt_is_nn).last();
+                if last_t0 == Some(false) {
+                    ok = false;
+                    break;
+                }
+            }
+            ok
+        }
+    } else {
+        false
+    };
+
+    (return_range, returns_non_null)
+}
+
 fn compute_func_alias_metadata(
     func: &AmirFunc,
     symbols: &SymbolTable,
@@ -1295,6 +1471,8 @@ fn compute_func_alias_metadata(
             }
         }
     }
+    let (return_range, returns_non_null) =
+        compute_return_range_and_non_null(func, interner, literal_pool, known_attrs);
     let memory_attrs = FuncMemoryAttrs {
         read_none,
         read_only,
@@ -1302,6 +1480,8 @@ fn compute_func_alias_metadata(
         arg_mem_read_write,
         no_alias_params,
         read_only_params,
+        return_range,
+        returns_non_null,
     };
 
     // --- 2. Exclusive borrow windows (`!alias.scope` / `!noalias`) ---------
@@ -3167,5 +3347,153 @@ mod tests {
         let indirect_attrs = &meta.for_func(f_indirect_ptr).unwrap().memory_attrs;
         assert!(!indirect_attrs.arg_mem_read_only);
         assert!(!indirect_attrs.arg_mem_read_write);
+    }
+
+    #[test]
+    fn return_range_and_returns_non_null_propagate_across_calls() {
+        let interner = TypeInterner::new();
+        let i32_ty = interner.intern(ArType::Primitive(Primitive::I32));
+        let ptr_ty = interner.intern(ArType::Ptr(i32_ty));
+        let ref_ty = interner.intern(ArType::Ref(i32_ty));
+        let mut pool = AmirLiteralPool::default();
+        let c3 = pool.intern(AmirLiteralEntry::Int("3".into()));
+
+        let f_const = SymbolId::new(1, 1);
+        let f_call_range = SymbolId::new(1, 2);
+        let f_nonnull_ref = SymbolId::new(1, 3);
+        let f_nonnull_fwd = SymbolId::new(1, 4);
+        let f_nil_ptr = SymbolId::new(1, 5);
+
+        let mk_t = |id: usize, ty: TypeId, is_nullable: bool| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable,
+            span: Span::new(1, 0, 0),
+        };
+        let mk_fn = |symbol, params, temps, return_type, stmts: AmirStmtTable, stmt: AmirStmt| {
+            let mut stmts = stmts;
+            let sid = stmts.push(stmt);
+            let blocks = vec![AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(sid.as_usize(), 1),
+                terminator: AmirTerminator::Return,
+            }];
+            let cfg = compute_cfg_edges(&blocks);
+            AmirFunc {
+                symbol,
+                return_type,
+                receiver: None,
+                params,
+                locals: vec![],
+                temps,
+                blocks,
+                block_params: vec![],
+                stmts,
+                cfg,
+            }
+        };
+
+        let const_fn = mk_fn(
+            f_const,
+            vec![],
+            vec![mk_t(0, i32_ty, false)],
+            i32_ty,
+            AmirStmtTable::new(),
+            AmirStmt::Assign {
+                lhs: TempId::from_usize(0),
+                rhs: AmirRvalue::Use(AmirOperand::Constant(crate::amir::AmirConstant::Pool(c3))),
+            },
+        );
+        let caller_range = mk_fn(
+            f_call_range,
+            vec![],
+            vec![mk_t(0, i32_ty, false)],
+            i32_ty,
+            AmirStmtTable::new(),
+            AmirStmt::Call {
+                lhs: Some(TempId::from_usize(0)),
+                callee: AmirOperand::FunctionRef(f_const),
+                args: smallvec::smallvec![],
+                return_borrow: None,
+            },
+        );
+        let ref_fn = mk_fn(
+            f_nonnull_ref,
+            vec![TempId::from_usize(1)],
+            vec![mk_t(0, ptr_ty, false), mk_t(1, ref_ty, false)],
+            ptr_ty,
+            AmirStmtTable::new(),
+            AmirStmt::Assign {
+                lhs: TempId::from_usize(0),
+                rhs: AmirRvalue::Use(AmirOperand::Copy(TempId::from_usize(1))),
+            },
+        );
+        let fwd_fn = mk_fn(
+            f_nonnull_fwd,
+            vec![TempId::from_usize(1)],
+            vec![mk_t(0, ptr_ty, false), mk_t(1, ref_ty, false)],
+            ptr_ty,
+            AmirStmtTable::new(),
+            AmirStmt::Call {
+                lhs: Some(TempId::from_usize(0)),
+                callee: AmirOperand::FunctionRef(f_nonnull_ref),
+                args: smallvec::smallvec![AmirOperand::Copy(TempId::from_usize(1))],
+                return_borrow: None,
+            },
+        );
+        let nil_fn = mk_fn(
+            f_nil_ptr,
+            vec![],
+            vec![mk_t(0, ptr_ty, true)],
+            ptr_ty,
+            AmirStmtTable::new(),
+            AmirStmt::Assign {
+                lhs: TempId::from_usize(0),
+                rhs: AmirRvalue::Use(AmirOperand::Constant(crate::amir::AmirConstant::Nil)),
+            },
+        );
+
+        let program = AmirProgram {
+            funcs: vec![const_fn, caller_range, ref_fn, fwd_fn, nil_fn],
+            literal_pool: pool,
+            extern_funcs: Default::default(),
+            debug_bindings: vec![],
+            debug_blocks: vec![],
+            statics: vec![],
+        };
+        let meta = compute_program_alias_metadata(&program, &SymbolTable::new(1), &interner);
+
+        assert_eq!(
+            meta.for_func(f_const).unwrap().memory_attrs.return_range,
+            Some((3, 3))
+        );
+        assert_eq!(
+            meta.for_func(f_call_range)
+                .unwrap()
+                .memory_attrs
+                .return_range,
+            Some((3, 3))
+        );
+        assert!(
+            meta.for_func(f_nonnull_ref)
+                .unwrap()
+                .memory_attrs
+                .returns_non_null
+        );
+        assert!(
+            meta.for_func(f_nonnull_fwd)
+                .unwrap()
+                .memory_attrs
+                .returns_non_null
+        );
+        assert!(
+            !meta
+                .for_func(f_nil_ptr)
+                .unwrap()
+                .memory_attrs
+                .returns_non_null
+        );
     }
 }

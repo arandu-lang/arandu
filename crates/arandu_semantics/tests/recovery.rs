@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use arandu_lexer::lex_recovering;
 use arandu_parser::parse_recovering;
-use arandu_semantics::resolve_for_test;
+use arandu_resolve::resolve_for_test;
 use std::fs;
 use std::path::PathBuf;
 
@@ -126,14 +126,14 @@ fn test_recovery_name_resolution() {
     );
     let codes: Vec<_> = res_val.diagnostics.iter().map(|d| d.code).collect();
     assert!(
-        codes.contains(&arandu_semantics::DiagCode::N001UndefinedValue),
+        codes.contains(&arandu_middle::DiagCode::N001UndefinedValue),
         "should report undefined value"
     );
     // Verify Levenshtein suggestion hint
     let diag = res_val
         .diagnostics
         .iter()
-        .find(|d| d.code == arandu_semantics::DiagCode::N001UndefinedValue)
+        .find(|d| d.code == arandu_middle::DiagCode::N001UndefinedValue)
         .unwrap();
     assert!(
         diag.hints.iter().any(|h| h.message.contains("my_variable")),
@@ -151,13 +151,13 @@ fn test_recovery_name_resolution() {
     );
     let codes_ty: Vec<_> = res_ty.diagnostics.iter().map(|d| d.code).collect();
     assert!(
-        codes_ty.contains(&arandu_semantics::DiagCode::N002UndefinedType),
+        codes_ty.contains(&arandu_middle::DiagCode::N002UndefinedType),
         "should report undefined type"
     );
     let diag_ty = res_ty
         .diagnostics
         .iter()
-        .find(|d| d.code == arandu_semantics::DiagCode::N002UndefinedType)
+        .find(|d| d.code == arandu_middle::DiagCode::N002UndefinedType)
         .unwrap();
     assert!(
         diag_ty.hints.iter().any(|h| h.message.contains("Person")),

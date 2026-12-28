@@ -314,8 +314,15 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         } else {
             ""
         };
+        let nonnull_ret = if func_meta.is_some_and(|meta| meta.memory_attrs.returns_non_null)
+            && return_text == "ptr"
+        {
+            "nonnull "
+        } else {
+            ""
+        };
         self.writer.line(format!(
-            "define {linkage}{return_text} @{}({}) {cold_attr}{tf_noinline}{mem_attr}nounwind {tf_attr_ref}{{",
+            "define {linkage}{nonnull_ret}{return_text} @{}({}) {cold_attr}{tf_noinline}{mem_attr}nounwind {tf_attr_ref}{{",
             quote_name(&function_name),
             params.join(", ")
         ));

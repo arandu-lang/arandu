@@ -14,7 +14,9 @@ rustc-hash = { workspace = true }
 
 [dev-dependencies]
 arandu_parser = { path = "../arandu_parser" }
+arandu_resolve = { path = "../arandu_resolve" }
 arandu_semantics = { path = "../arandu_semantics" }
+arandu_typeck = { path = "../arandu_typeck" }
 arandu_backend_cranelift = { path = "../arandu_backend_cranelift" }
 arandu_runtime = { path = "../arandu_runtime" }
 

@@ -1780,11 +1780,11 @@ func main(): int {
         lowered.type_check.diagnostics
     );
     let mut amir = lowered.amir.clone();
-    arandu_semantics::optimize_amir_checked_with_level(
+    arandu_mir::optimize_amir_checked_with_level(
         &mut amir,
         lowered.type_check.symbols.as_ref(),
         &lowered.type_check.type_info.type_interner,
-        arandu_semantics::OptLevel::O1,
+        arandu_mir::OptLevel::O1,
     )
     .expect("O1 optimize failed");
     assert!(
@@ -1852,11 +1852,11 @@ func main(): int {
         lowered.type_check.diagnostics
     );
     let mut amir = lowered.amir.clone();
-    arandu_semantics::optimize_amir_checked_with_level(
+    arandu_mir::optimize_amir_checked_with_level(
         &mut amir,
         lowered.type_check.symbols.as_ref(),
         &lowered.type_check.type_info.type_interner,
-        arandu_semantics::OptLevel::O1,
+        arandu_mir::OptLevel::O1,
     )
     .expect("O1 optimize failed");
     let bytes = arandu_backend_wasm::emit_wasm(
@@ -1943,11 +1943,11 @@ func main(): int {
         lowered.type_check.diagnostics
     );
     let mut amir = lowered.amir.clone();
-    arandu_semantics::optimize_amir_checked_with_level(
+    arandu_mir::optimize_amir_checked_with_level(
         &mut amir,
         lowered.type_check.symbols.as_ref(),
         &lowered.type_check.type_info.type_interner,
-        arandu_semantics::OptLevel::O1,
+        arandu_mir::OptLevel::O1,
     )
     .expect("O1 optimize failed");
     let bytes = arandu_backend_wasm::emit_wasm(

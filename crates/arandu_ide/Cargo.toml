@@ -12,6 +12,7 @@ arandu_middle = { path = "../arandu_middle" }
 arandu_parser = { path = "../arandu_parser" }
 arandu_query = { path = "../arandu_query" }
 arandu_semantics = { path = "../arandu_semantics" }
+arandu_typeck = { path = "../arandu_typeck" }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 

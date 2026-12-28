@@ -184,7 +184,7 @@ fn label_text(label: &InlayHintLabel) -> &str {
 /// `todo` holes show their goal type after them (RFC 0036, H1): the type a
 /// fill must have. A hole whose goal is still unknown shows nothing.
 fn hole_goal_hints(
-    tc: &arandu_semantics::TypeCheckResult,
+    tc: &arandu_typeck::TypeCheckResult,
     program: &arandu_parser::Program,
     index: &LineIndex,
     (start, end): (u32, u32),

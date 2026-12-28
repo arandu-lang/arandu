@@ -2,8 +2,10 @@
 use std::fs;
 
 use arandu_parser::parse;
-use arandu_semantics::{TargetInfo, resolve_for_test, type_check};
+use arandu_resolve::resolve_for_test;
 use arandu_test_support::workspace_root;
+use arandu_typeck::type_check;
+use arandu_typeck::type_checker::TargetInfo;
 
 /// Default 64-bit target used by integration tests (mirrors host).
 const TEST_TARGET: TargetInfo = TargetInfo { pointer_width: 64 };
@@ -22,9 +24,9 @@ macro_rules! assert_type_errors {
         let resolution = resolve_for_test(0, &program);
         let result = type_check(resolution, &program, crate::TEST_TARGET);
 
-        let expected_codes: Vec<arandu_semantics::DiagCode> = vec![$(arandu_semantics::DiagCode::$code),*];
+        let expected_codes: Vec<arandu_middle::DiagCode> = vec![$(arandu_middle::DiagCode::$code),*];
         // Filter to only T-series diagnostics (type checker), ignoring N-series (name resolution)
-        let actual_codes: Vec<arandu_semantics::DiagCode> = result
+        let actual_codes: Vec<arandu_middle::DiagCode> = result
             .diagnostics
             .iter()
             .map(|d| d.code)
@@ -99,7 +101,7 @@ fn test_result_ok() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -116,7 +118,7 @@ fn test_result_err() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -134,7 +136,7 @@ fn test_result_propagation() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -151,7 +153,7 @@ fn test_method_shared() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -168,7 +170,7 @@ fn test_method_mut() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -185,7 +187,7 @@ fn test_method_own() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -202,7 +204,7 @@ fn test_option_some() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -219,7 +221,7 @@ fn test_option_nil() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -236,7 +238,7 @@ fn test_where_ok() {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "expected no errors: {:?}",
         result.diagnostics
     );
@@ -264,7 +266,7 @@ func main(): int {
         result
             .diagnostics
             .iter()
-            .all(|d| !matches!(d.severity, arandu_semantics::Severity::Error)),
+            .all(|d| !matches!(d.severity, arandu_middle::Severity::Error)),
         "structural interface failed: {:?}",
         result.diagnostics
     );
@@ -406,7 +408,7 @@ fn test_receiver_mismatch_expected_found_swap() {
     let t002 = result
         .diagnostics
         .iter()
-        .find(|d| d.code == arandu_semantics::DiagCode::T002IncompatibleAssignment)
+        .find(|d| d.code == arandu_middle::DiagCode::T002IncompatibleAssignment)
         .expect("expected a receiver mismatch T002");
     assert!(
         t002.message.contains("expected 'B', found 'A'"),
@@ -486,7 +488,7 @@ fn test_unary_neg_hint_only_for_minus() {
         let d = &result.diagnostics[0];
         assert_eq!(
             d.code,
-            arandu_semantics::DiagCode::T005OperatorNotApplicable,
+            arandu_middle::DiagCode::T005OperatorNotApplicable,
             "unexpected code for `{body}`: {}",
             d.code
         );
@@ -945,7 +947,7 @@ fn test_official_ok_suite() {
         let errors: Vec<String> = result
             .diagnostics
             .iter()
-            .filter(|d| d.severity == arandu_semantics::Severity::Error)
+            .filter(|d| d.severity == arandu_middle::Severity::Error)
             .map(|d| format!("{d}"))
             .collect();
         assert!(
@@ -1429,7 +1431,7 @@ fn test_interface_missing_method_suggestions() {
     // Check that we got the expected error and spelling suggestion
     let mut found = false;
     for diag in &result.diagnostics {
-        if diag.code == arandu_semantics::DiagCode::T025InterfaceNotSatisfied {
+        if diag.code == arandu_middle::DiagCode::T025InterfaceNotSatisfied {
             for note in &diag.notes {
                 if note.contains("write (did you mean `wrte`?)") {
                     found = true;

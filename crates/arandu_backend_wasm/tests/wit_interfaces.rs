@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use arandu_backend_wasm::wit_gen::generate_wit;
+use arandu_middle::SymbolTable;
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::amir::block::{AmirBasicBlock, BlockId};
 use arandu_middle::amir::local::AmirTemp;
@@ -12,7 +13,6 @@ use arandu_middle::layout::DenseRange;
 use arandu_middle::literal_pool::AmirLiteralPool;
 use arandu_middle::symbol_table::{Symbol, SymbolId, SymbolKind};
 use arandu_middle::types::{ArType, Primitive, TypeInterner};
-use arandu_semantics::SymbolTable;
 
 #[test]
 fn generates_named_interface_for_public_interface_symbols() {
@@ -141,7 +141,7 @@ fn generates_named_interface_for_public_interface_symbols() {
         statics: Vec::new(),
     };
 
-    let type_info = arandu_semantics::TypeInfo::new();
+    let type_info = arandu_typeck::TypeInfo::new();
     let wit = generate_wit(&program, &symbols, &interner, &type_info, "math-service")
         .expect("WIT generation must succeed");
 
@@ -307,7 +307,7 @@ fn wit_multiple_interfaces_with_scoped_types() {
         statics: Vec::new(),
     };
 
-    let mut type_info = arandu_semantics::TypeInfo::new();
+    let mut type_info = arandu_typeck::TypeInfo::new();
     type_info.struct_fields.insert(
         pixel_sym,
         Arc::new(StructFields::from_entries([
@@ -438,7 +438,7 @@ fn wit_receiver_is_exposed_once() {
         statics: Vec::new(),
     };
 
-    let type_info = arandu_semantics::TypeInfo::new();
+    let type_info = arandu_typeck::TypeInfo::new();
     let wit = generate_wit(&program, &symbols, &interner, &type_info, "widget-service")
         .expect("WIT generation must succeed");
 

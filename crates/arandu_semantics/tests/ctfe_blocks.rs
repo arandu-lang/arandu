@@ -6,8 +6,9 @@
 use arandu_middle::{DataLayout, Severity, SymbolId, hir::HirDecl, types::ArType};
 use arandu_mir::ctfe::{Budget, CtfeFunction, EvalErrorKind, FunctionProvider};
 use arandu_parser::{Program, Stmt, TopLevelDecl};
-use arandu_semantics::{TargetInfo, TypeCheckResult, TypeChecker};
+use arandu_typeck::type_checker::TargetInfo;
 use arandu_typeck::type_checker::check::{CtfeBlockType, check_ctfe_block};
+use arandu_typeck::{TypeCheckResult, TypeChecker};
 use std::sync::Arc;
 
 struct NoCalls;
@@ -35,7 +36,7 @@ fn block(program: &Program) -> &arandu_parser::Block {
 }
 
 fn typed(program: &Program, expected: Option<ArType>) -> (TypeCheckResult, CtfeBlockType) {
-    let resolution = arandu_semantics::resolve_for_test(0, program);
+    let resolution = arandu_resolve::resolve_for_test(0, program);
     let mut checker = TypeChecker::new(
         resolution.symbols,
         resolution.resolved,
@@ -43,7 +44,7 @@ fn typed(program: &Program, expected: Option<ArType>) -> (TypeCheckResult, CtfeB
         &program.pool,
         TargetInfo { pointer_width: 64 },
     );
-    arandu_semantics::check_signatures(&mut checker, program);
+    arandu_typeck::check_signatures(&mut checker, program);
     // The containing function/loop must not constrain or absorb root returns.
     let outer = checker.intern(ArType::Primitive(arandu_middle::types::Primitive::Bool));
     checker.ctx.push_return(outer, program.span);

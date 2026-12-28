@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use arandu_middle::types::ArType;
-use arandu_semantics::{lower_to_hir, monomorphize_program, resolve_for_test, type_check};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_hir, monomorphize_program};
+use arandu_typeck::type_check;
 
 #[test]
 fn generic_method_typechecks_and_monos() {
@@ -24,7 +26,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -63,7 +65,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -125,7 +127,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     let mut hir = lower_to_hir(&mut tc, &program).expect("hir");
@@ -172,7 +174,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "typeck: {:?}", tc.diagnostics);
     let mut hir = lower_to_hir(&mut tc, &program).expect("hir");
@@ -210,7 +212,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "typeck: {:?}", tc.diagnostics);
     let mut hir = lower_to_hir(&mut tc, &program).expect("hir");
@@ -247,7 +249,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "typeck: {:?}", tc.diagnostics);
     let mut hir = lower_to_hir(&mut tc, &program).expect("hir");
@@ -299,7 +301,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "typeck: {:?}", tc.diagnostics);
     let mut hir = lower_to_hir(&mut tc, &program).expect("hir");
@@ -343,7 +345,7 @@ func main(): void {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "typeck: {:?}", tc.diagnostics);
     let mut hir = lower_to_hir(&mut tc, &program).expect("hir");

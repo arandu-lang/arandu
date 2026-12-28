@@ -9,18 +9,18 @@
 use arandu_backend_cranelift::CraneliftBackend;
 use arandu_backend_llvm::emit_llvm_ir;
 use arandu_base::span::Span;
-use arandu_semantics::amir::{
+use arandu_middle::amir::{
     AmirBasicBlock, AmirConstant, AmirFunc, AmirOperand, AmirProgram, AmirRvalue, AmirStmt,
     AmirStmtTable, AmirTemp, AmirTerminator, BlockId, GenArenaDomain, TempId,
 };
-use arandu_semantics::cfg::compute_cfg_edges;
-use arandu_semantics::layout::DenseRange;
-use arandu_semantics::literal_pool::AmirLiteralPool;
-use arandu_semantics::types::{ArType, Primitive, TypeInterner};
-use arandu_semantics::{
-    SymbolKind, SymbolTable, TypeCheckResult, TypeInfo, lower_to_amir_with_interfaces,
-    lower_to_hir, resolve_for_test, type_check,
-};
+use arandu_middle::cfg::compute_cfg_edges;
+use arandu_middle::layout::DenseRange;
+use arandu_middle::literal_pool::AmirLiteralPool;
+use arandu_middle::types::{ArType, Primitive, TypeInterner};
+use arandu_middle::{SymbolKind, SymbolTable};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir_with_interfaces, lower_to_hir};
+use arandu_typeck::{TypeCheckResult, TypeInfo, type_check};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,7 +34,7 @@ fn compile_src(src: &str) -> (AmirProgram, TypeCheckResult) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -245,12 +245,12 @@ fn gen_insert_get_matches_cranelift_exit_code() {
         lhs: TempId::from_usize(1),
         rhs: AmirRvalue::Tuple {
             items: vec![
-                AmirOperand::Constant(AmirConstant::Pool(
-                    arandu_semantics::literal_pool::LiteralId(0),
-                )),
-                AmirOperand::Constant(AmirConstant::Pool(
-                    arandu_semantics::literal_pool::LiteralId(1),
-                )),
+                AmirOperand::Constant(AmirConstant::Pool(arandu_middle::literal_pool::LiteralId(
+                    0,
+                ))),
+                AmirOperand::Constant(AmirConstant::Pool(arandu_middle::literal_pool::LiteralId(
+                    1,
+                ))),
             ],
         },
     });

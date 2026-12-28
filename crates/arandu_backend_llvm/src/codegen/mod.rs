@@ -316,7 +316,7 @@ mod tests {
     use super::*;
 
     use arandu_middle::SymbolId;
-    use arandu_semantics::TypeInfo;
+    use arandu_typeck::TypeInfo;
 
     /// The pool stores a char as its decoded scalar, which may itself be a
     /// backslash; the escape forms of source lexemes still decode.

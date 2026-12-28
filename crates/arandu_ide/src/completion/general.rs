@@ -6,7 +6,7 @@ use super::{
 use crate::presentation::symbol_presentation;
 use arandu_middle::SymbolKind;
 use arandu_query::{AnalysisSnapshot, SourceFile};
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use rustc_hash::FxHashMap;
 
 // ── General completion ──────────────────────────────────────────────

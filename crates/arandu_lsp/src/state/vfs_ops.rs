@@ -3,7 +3,7 @@
 use arandu_middle::resolved::NodeKey;
 use arandu_middle::SymbolId;
 use arandu_query::DocumentId;
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use lsp_types::Uri;
 
 use super::types::ServerState;

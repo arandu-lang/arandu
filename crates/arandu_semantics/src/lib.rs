@@ -12,37 +12,17 @@
     clippy::used_underscore_binding
 )]
 
-pub use arandu_codegen::{CodegenBackend, CompiledCode, JitError};
-pub use arandu_middle::{
-    BitMatrix, BitSet, CodeReplacement, DenseRange, DiagCode, Diagnostic, DocCommentMap, Hint,
-    IntrinsicKind, Label, NodeKey, ScopeId, Severity, SmolStr, Symbol, SymbolId, SymbolKind,
-    SymbolTable, amir, amir_validate, bitset, cfg, ctfe, diagnostics, hir, index_vec, intrinsics,
-    layout, literal_pool, newtype_index, ops, resolved, symbol_table, types, validate_amir_program,
+pub(crate) use arandu_middle::{
+    DiagCode, Diagnostic, NodeKey, ScopeId, Severity, SmolStr, SymbolId, SymbolKind, SymbolTable,
+    amir, amir_validate, cfg, diagnostics, hir, layout, literal_pool, ops, symbol_table, types,
 };
-pub use arandu_mir::aggregate_storage;
-pub use arandu_mir::static_data;
-
-pub use arandu_middle::Visibility;
-pub use arandu_middle::ops::{BinaryOp, SetOp, UnaryOp};
+pub(crate) use arandu_resolve::ResolvedNames;
+pub(crate) use arandu_typeck::{TypeCheckResult, TypeInfo, item_source_span, primary_def_key};
 
 pub mod attributes;
 pub mod passes;
 pub mod testing;
 
-pub use arandu_mir::{
-    OptLevel, check_borrows, check_moves, optimize_amir, optimize_amir_checked,
-    optimize_amir_checked_with_level,
-};
-pub use arandu_resolve::{
-    ResolutionResult, ResolvedNames, resolve_for_test, resolve_imports_and_bodies, resolve_local,
-};
-pub use arandu_typeck::type_checker::TargetInfo;
-pub use arandu_typeck::{
-    EnumPayloadShape, TypeCheckResult, TypeChecker, TypeInfo, body_item_symbols, check_bodies,
-    check_bodies_only, check_func_body_only, check_item_body_only, check_non_func_bodies_only,
-    check_signatures, check_signatures_only, free_func_symbols, item_source_span, primary_def_key,
-    type_check,
-};
 pub use passes::lower_amir::{
     ComposedUnits, ContextualFunctionUnit, FunctionUnit, UnitPlacement, append_function_unit,
     compose_function_units, finalize_function_unit, lower_block_unit, lower_borrow_interfaces,

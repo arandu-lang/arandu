@@ -86,7 +86,11 @@ pub fn eligible_run(invocation: &CliInvocation) -> bool {
 /// or `--harness-child`, respecting `ARANDU_DAEMON` / `CI`.
 pub fn eligible_test(invocation: &CliInvocation) -> bool {
     let requested = std::env::var("ARANDU_DAEMON").ok();
-    let default = std::env::var_os("CI").is_none_or(|value| value.is_empty());
+    let ci = std::env::var_os("CI").is_some_and(|value| !value.is_empty());
+    eligible_test_with_env(invocation, requested.as_deref(), ci)
+}
+
+fn eligible_test_with_env(invocation: &CliInvocation, requested: Option<&str>, ci: bool) -> bool {
     cfg!(any(unix, windows))
         && invocation
             .args
@@ -101,10 +105,10 @@ pub fn eligible_test(invocation: &CliInvocation) -> bool {
             .iter()
             .skip(2)
             .any(|arg| matches!(arg.as_str(), "--doc" | "--harness-child"))
-        && match requested.as_deref() {
+        && match requested {
             Some("0") => false,
             Some("1" | "require") => true,
-            _ => default,
+            _ => !ci,
         }
 }
 
@@ -623,23 +627,46 @@ mod client {
             let mk = |args: &[&str]| {
                 crate::args::parse_invocation(args.iter().map(|s| (*s).to_string()))
             };
-            assert!(super::super::eligible_test(&mk(&["arandu", "test"])));
-            assert!(!super::super::eligible_test(&mk(&[
-                "arandu", "test", "--doc"
-            ])));
-            assert!(!super::super::eligible_test(&mk(&[
-                "arandu",
-                "test",
-                "--no-daemon"
-            ])));
-            assert!(!super::super::eligible_test(&mk(&[
-                "arandu", "test", "--watch"
-            ])));
-            assert!(!super::super::eligible_test(&mk(&[
-                "arandu",
-                "test",
-                "--harness-child"
-            ])));
+            assert!(super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                None,
+                true
+            ));
+            assert!(super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                Some("1"),
+                true
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                Some("0"),
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--doc"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--no-daemon"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--watch"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--harness-child"]),
+                None,
+                false
+            ));
         }
     }
 

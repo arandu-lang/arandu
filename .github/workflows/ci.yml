@@ -227,7 +227,7 @@ jobs:
           name: windows-portability-archive-${{ github.run_id }}-${{ github.run_attempt }}
           path: target
       - name: Run Windows test partition ${{ matrix.partition }}/3
-        run: cargo nextest run --archive-file target/portability-tests.tar.zst --workspace-remap . --profile ci --test-threads 2 --no-tests=pass --partition count:${{ matrix.partition }}/3
+        run: cargo nextest run --archive-file target/portability-tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite --profile ci --test-threads 2 --no-tests=pass --partition count:${{ matrix.partition }}/3
       - name: Preserve native differential reproducers
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -313,7 +313,7 @@ jobs:
           name: macos-portability-archive-${{ github.run_id }}-${{ github.run_attempt }}
           path: target
       - name: Run macOS test partition ${{ matrix.partition }}/3
-        run: cargo nextest run --archive-file target/portability-tests.tar.zst --workspace-remap . --profile ci --test-threads 2 --no-tests=pass --partition count:${{ matrix.partition }}/3
+        run: cargo nextest run --archive-file target/portability-tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite --profile ci --test-threads 2 --no-tests=pass --partition count:${{ matrix.partition }}/3
       - name: Preserve native differential reproducers
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

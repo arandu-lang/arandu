@@ -103,8 +103,9 @@ jobs:
           cache-key: core-rust-1.100.1-${{ matrix.shard }}
           shared-key: core-rust-1.100.1
           save-if: "true"
+          install-nextest: "true"
       - name: Test ${{ matrix.shard }} shard
-        run: cargo test --locked ${{ matrix.crates }}
+        run: cargo nextest run --locked --profile ci ${{ matrix.crates }}
       - name: SL_T portable JUnit contract
         if: matrix.shard == 'tooling'
         run: cargo run --locked -p arandu_cli -- test tests/projects/slt5_product --format junit --output target/sl-t/test-results.xml
@@ -168,15 +169,13 @@ jobs:
           cache-key: windows-portability-rust-1.100.1
           shared-key: core-rust-1.100.1
           save-if: "true"
-      - name: Test compiler workspace (host-sensitive changes)
+          install-nextest: "true"
+      - name: Test host-sensitive crates (host-sensitive changes)
         if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --workspace --exclude arandu_fuzz_support --locked
-      - name: Test differential fuzz regressions (host-sensitive changes)
-        if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --locked -p arandu_fuzz_support
+        run: cargo nextest run --locked --profile ci --test-threads 2 -p arandu_runtime -p arandu_backend_cranelift -p arandu_backend_c -p arandu_backend_llvm -p arandu_ffi -p arandu_cli -p arandu_lsp -p arandu_fuzz_support
       - name: Test essential smoke (pure compiler changes)
         if: needs.scope.outputs.host_sensitive != 'true'
-        run: cargo test --locked -p arandu_cli -p arandu_runtime -p arandu_parser
+        run: cargo nextest run --locked --profile ci --test-threads 2 -p arandu_cli -p arandu_runtime -p arandu_parser
 
       - name: Build Windows CLI and runtime for differential linker checks
         if: needs.scope.outputs.host_sensitive == 'true'
@@ -221,15 +220,13 @@ jobs:
           cache-key: macos-portability-rust-1.100.1
           shared-key: core-rust-1.100.1
           save-if: "true"
-      - name: Test compiler workspace (host-sensitive changes)
+          install-nextest: "true"
+      - name: Test host-sensitive crates (host-sensitive changes)
         if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --workspace --exclude arandu_fuzz_support --locked
-      - name: Test differential fuzz regressions (host-sensitive changes)
-        if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --locked -p arandu_fuzz_support
+        run: cargo nextest run --locked --profile ci --test-threads 2 -p arandu_runtime -p arandu_backend_cranelift -p arandu_backend_c -p arandu_backend_llvm -p arandu_ffi -p arandu_cli -p arandu_lsp -p arandu_fuzz_support
       - name: Test essential smoke (pure compiler changes)
         if: needs.scope.outputs.host_sensitive != 'true'
-        run: cargo test --locked -p arandu_cli -p arandu_runtime -p arandu_parser
+        run: cargo nextest run --locked --profile ci --test-threads 2 -p arandu_cli -p arandu_runtime -p arandu_parser
 
       - name: Build macOS CLI and runtime for differential linker checks
         if: needs.scope.outputs.host_sensitive == 'true'

@@ -116,11 +116,11 @@ fn scalar_resolution_diagnostics(
     let resolution = crate::passes::resolve(db, file);
     let mut span = None;
     source.program.for_each_decl_recursive(|_, declaration| {
-        if arandu_semantics::primary_def_key(declaration)
+        if arandu_typeck::primary_def_key(declaration)
             .and_then(|key| resolution.resolved.definitions.get(&key))
             == Some(&symbol)
         {
-            span = Some(arandu_semantics::item_source_span(declaration));
+            span = Some(arandu_typeck::item_source_span(declaration));
         }
     });
     HashEq::new(
@@ -179,7 +179,7 @@ fn ctfe_extern_hir(
 
 pub(crate) fn link_extern_headers(
     db: &dyn ArandCompilerDb,
-    checked: &mut arandu_semantics::TypeCheckResult,
+    checked: &mut arandu_typeck::TypeCheckResult,
     hir: &mut arandu_middle::hir::HirProgram,
 ) -> Result<(), BuildFailure> {
     let mut referenced = hir
@@ -223,7 +223,7 @@ pub(crate) fn link_extern_headers(
 /// composition does; its bodies are never read here.
 fn link_imported_generic_headers(
     db: &dyn ArandCompilerDb,
-    checked: &mut arandu_semantics::TypeCheckResult,
+    checked: &mut arandu_typeck::TypeCheckResult,
     hir: &mut arandu_middle::hir::HirProgram,
 ) -> Result<(), BuildFailure> {
     let own_file = checked.symbols.file_id;

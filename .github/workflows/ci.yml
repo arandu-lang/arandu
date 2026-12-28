@@ -103,8 +103,9 @@ jobs:
           cache-key: core-rust-1.100.1-${{ matrix.shard }}
           shared-key: core-rust-1.100.1
           save-if: "true"
+          install-nextest: "true"
       - name: Test ${{ matrix.shard }} shard
-        run: cargo test --locked ${{ matrix.crates }}
+        run: cargo nextest run --locked --profile ci ${{ matrix.crates }}
       - name: SL_T portable JUnit contract
         if: matrix.shard == 'tooling'
         run: cargo run --locked -p arandu_cli -- test tests/projects/slt5_product --format junit --output target/sl-t/test-results.xml
@@ -148,16 +149,12 @@ jobs:
         if: matrix.shard == 'tooling'
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
-  windows-portability:
-    name: Windows portability
+  windows-portability-build:
+    name: Windows portability (build)
     if: needs.scope.outputs.portability == 'true'
     needs: scope
     runs-on: windows-latest
-    # Differential tests spawn compilers/runners; bound contention without
-    # changing their execution timeout or reducing the corpus.
     env:
-      RUST_TEST_THREADS: 2
-      ARANDU_FUZZ_ARTIFACT_DIR: ${{ github.workspace }}/target/smith-failures
       RUSTFLAGS: "-C linker=lld-link"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,19 +165,28 @@ jobs:
           cache-key: windows-portability-rust-1.100.1
           shared-key: core-rust-1.100.1
           save-if: "true"
-      - name: Test compiler workspace (host-sensitive changes)
+          install-nextest: "true"
+      - name: Archive host-sensitive test binaries (host-sensitive changes)
         if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --workspace --exclude arandu_fuzz_support --locked
-      - name: Test differential fuzz regressions (host-sensitive changes)
-        if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --locked -p arandu_fuzz_support
-      - name: Test essential smoke (pure compiler changes)
+        run: cargo nextest archive --locked --archive-file target/portability-tests.tar.zst -p arandu_runtime -p arandu_backend_cranelift -p arandu_backend_c -p arandu_backend_llvm -p arandu_ffi -p arandu_cli -p arandu_lsp -p arandu_fuzz_support
+      - name: Archive essential smoke test binaries (pure compiler changes)
         if: needs.scope.outputs.host_sensitive != 'true'
-        run: cargo test --locked -p arandu_cli -p arandu_runtime -p arandu_parser
-
-      - name: Build Windows CLI and runtime for differential linker checks
+        run: cargo nextest archive --locked --archive-file target/portability-tests.tar.zst -p arandu_cli -p arandu_runtime -p arandu_parser
+      - name: Build Windows runtime staticlib
+        run: cargo rustc --locked -p arandu_runtime --crate-type staticlib
+      - name: Upload Windows test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-portability-archive-${{ github.run_id }}
+          path: |
+            target/portability-tests.tar.zst
+            target/debug/arandu_runtime.lib
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - name: Build Windows CLI and xtask for differential linker checks
         if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo build --locked -p arandu_cli -p arandu_runtime -p xtask
+        run: cargo build --locked -p arandu_cli -p xtask
       - name: Windows CLI JIT and linked native differential matrix
         if: needs.scope.outputs.host_sensitive == 'true'
         run: target/debug/xtask.exe smith-cli --arandu target/debug/arandu_cli.exe --evidence-dir target/smith-cli-${{ github.run_id }}-${{ github.run_attempt }} --seed 256 --iterations 8 --native-only
@@ -193,25 +199,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Preserve native differential reproducers
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: smith-reproducers-${{ runner.os }}-${{ github.sha }}
-          path: target/smith-failures
-          if-no-files-found: ignore
-          retention-days: 14
-
-  macos-portability:
-    name: macOS portability
+  windows-portability:
+    name: Windows portability (${{ matrix.partition }}/3)
     if: needs.scope.outputs.portability == 'true'
-    needs: scope
-    runs-on: macos-latest
+    needs: [scope, windows-portability-build]
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
     # Differential tests spawn compilers/runners; bound contention without
     # changing their execution timeout or reducing the corpus.
     env:
       RUST_TEST_THREADS: 2
       ARANDU_FUZZ_ARTIFACT_DIR: ${{ github.workspace }}/target/smith-failures
+      ARANDU_RUNTIME_LIB: ${{ github.workspace }}\target\debug\arandu_runtime.lib
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: nextest
+      - name: Download Windows test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-portability-archive-${{ github.run_id }}
+          path: target
+      - name: Run Windows test partition ${{ matrix.partition }}/3
+        run: cargo nextest run --archive-file target/portability-tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite --profile ci --test-threads 2 --no-tests=pass --partition count:${{ matrix.partition }}/3
+      - name: Preserve native differential reproducers
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smith-reproducers-${{ runner.os }}-p${{ matrix.partition }}-${{ github.sha }}
+          path: target/smith-failures
+          if-no-files-found: ignore
+          retention-days: 14
+
+  macos-portability-build:
+    name: macOS portability (build)
+    if: needs.scope.outputs.portability == 'true'
+    needs: scope
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -221,19 +252,28 @@ jobs:
           cache-key: macos-portability-rust-1.100.1
           shared-key: core-rust-1.100.1
           save-if: "true"
-      - name: Test compiler workspace (host-sensitive changes)
+          install-nextest: "true"
+      - name: Archive host-sensitive test binaries (host-sensitive changes)
         if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --workspace --exclude arandu_fuzz_support --locked
-      - name: Test differential fuzz regressions (host-sensitive changes)
-        if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo test --locked -p arandu_fuzz_support
-      - name: Test essential smoke (pure compiler changes)
+        run: cargo nextest archive --locked --archive-file target/portability-tests.tar.zst -p arandu_runtime -p arandu_backend_cranelift -p arandu_backend_c -p arandu_backend_llvm -p arandu_ffi -p arandu_cli -p arandu_lsp -p arandu_fuzz_support
+      - name: Archive essential smoke test binaries (pure compiler changes)
         if: needs.scope.outputs.host_sensitive != 'true'
-        run: cargo test --locked -p arandu_cli -p arandu_runtime -p arandu_parser
-
-      - name: Build macOS CLI and runtime for differential linker checks
+        run: cargo nextest archive --locked --archive-file target/portability-tests.tar.zst -p arandu_cli -p arandu_runtime -p arandu_parser
+      - name: Build macOS runtime staticlib
+        run: cargo rustc --locked -p arandu_runtime --crate-type staticlib
+      - name: Upload macOS test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-portability-archive-${{ github.run_id }}
+          path: |
+            target/portability-tests.tar.zst
+            target/debug/libarandu_runtime.a
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - name: Build macOS CLI and xtask for differential linker checks
         if: needs.scope.outputs.host_sensitive == 'true'
-        run: cargo build --locked -p arandu_cli -p arandu_runtime -p xtask
+        run: cargo build --locked -p arandu_cli -p xtask
       - name: macOS CLI JIT and linked native differential matrix
         if: needs.scope.outputs.host_sensitive == 'true'
         run: target/debug/xtask smith-cli --arandu target/debug/arandu_cli --evidence-dir target/smith-cli-${{ github.run_id }}-${{ github.run_attempt }} --seed 256 --iterations 8 --native-only
@@ -246,11 +286,41 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  macos-portability:
+    name: macOS portability (${{ matrix.partition }}/3)
+    if: needs.scope.outputs.portability == 'true'
+    needs: [scope, macos-portability-build]
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    # Differential tests spawn compilers/runners; bound contention without
+    # changing their execution timeout or reducing the corpus.
+    env:
+      RUST_TEST_THREADS: 2
+      ARANDU_FUZZ_ARTIFACT_DIR: ${{ github.workspace }}/target/smith-failures
+      ARANDU_RUNTIME_LIB: ${{ github.workspace }}/target/debug/libarandu_runtime.a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: nextest
+      - name: Download macOS test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-portability-archive-${{ github.run_id }}
+          path: target
+      - name: Run macOS test partition ${{ matrix.partition }}/3
+        run: cargo nextest run --archive-file target/portability-tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite --profile ci --test-threads 2 --no-tests=pass --partition count:${{ matrix.partition }}/3
       - name: Preserve native differential reproducers
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: smith-reproducers-${{ runner.os }}-${{ github.sha }}
+          name: smith-reproducers-${{ runner.os }}-p${{ matrix.partition }}-${{ github.sha }}
           path: target/smith-failures
           if-no-files-found: ignore
           retention-days: 14

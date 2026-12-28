@@ -3,7 +3,7 @@ use crate::{ArandCompilerDb, SourceFile};
 use arandu_middle::Diagnostic;
 use arandu_parser::Program;
 use arandu_resolve::ResolutionResult;
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use salsa::Accumulator;
 
 use std::sync::Arc;
@@ -159,7 +159,7 @@ pub fn resolve(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<ResolutionR
                                     )
                             }))
                     {
-                        if let Some(owner) = arandu_semantics::primary_def_key(declaration)
+                        if let Some(owner) = arandu_typeck::primary_def_key(declaration)
                             .and_then(|key| headers.declarations.resolved.definitions.get(&key))
                             .copied()
                         {
@@ -183,7 +183,7 @@ pub fn resolve(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<ResolutionR
                     if !matches!(declaration, arandu_parser::TopLevelDecl::Func(_)) {
                         return;
                     }
-                    if let Some(owner) = arandu_semantics::primary_def_key(declaration)
+                    if let Some(owner) = arandu_typeck::primary_def_key(declaration)
                         .and_then(|key| headers.declarations.resolved.definitions.get(&key))
                         .copied()
                     {
@@ -241,7 +241,7 @@ pub fn resolve(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<ResolutionR
             }) {
                 program.for_each_decl_recursive(|_, declaration| {
                     if matches!(declaration, arandu_parser::TopLevelDecl::Func(_)) {
-                        if let Some(owner) = arandu_semantics::primary_def_key(declaration)
+                        if let Some(owner) = arandu_typeck::primary_def_key(declaration)
                             .and_then(|key| headers.declarations.resolved.definitions.get(&key))
                             .copied()
                         {
@@ -393,7 +393,7 @@ pub(super) fn signatures_with_imports(
     let symbols = Arc::clone(&resolved_arc.symbols);
     let resolved = Arc::clone(&resolved_arc.resolved);
     let diagnostics = resolved_arc.diagnostics.clone();
-    let mut checker = arandu_semantics::TypeChecker::new(
+    let mut checker = arandu_typeck::TypeChecker::new(
         symbols,
         resolved,
         diagnostics,
@@ -564,7 +564,7 @@ pub(super) fn signatures_with_imports(
     }
 
     crate::ctfe::headers::defer_generic_headers(program, &mut checker);
-    arandu_semantics::check_signatures(&mut checker, program);
+    arandu_typeck::check_signatures(&mut checker, program);
     checker.finish()
 }
 

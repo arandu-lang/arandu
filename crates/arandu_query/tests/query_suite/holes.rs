@@ -191,3 +191,84 @@ fn holes_are_reported_in_source_order() {
         vec!["typed hole: expected 'int'", "typed hole: expected 'bool'"]
     );
 }
+
+#[test]
+fn typed_hole_reports_active_declared_effect_constraints() {
+    let source = r#"
+@Effects(Pure, NoAlloc)
+func constrained(): int {
+    return todo
+}
+
+func unconstrained(): int {
+    return todo
+}
+"#;
+    let found = holes(source);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("active effect constraints: @Effects(Pure, NoAlloc)")),
+        "expected @Effects note on constrained hole: {:?}",
+        found[0].notes
+    );
+    assert!(
+        found[1]
+            .notes
+            .iter()
+            .all(|n| !n.contains("active effect constraints:")),
+        "unexpected @Effects note on unconstrained hole: {:?}",
+        found[1].notes
+    );
+}
+
+#[test]
+fn todo_inside_control_flow_guards_reports_active_flow_facts() {
+    let source = r#"
+func branch_and_loop(x: int, n: int): int {
+    if x > 0 {
+        return todo
+    } else {
+        return todo
+    }
+}
+
+func nested(x: int, n: int): int {
+    let mut i = 0
+    if x > 0 {
+        while i < n {
+            return todo
+        }
+    }
+    return 0
+}
+"#;
+    let found = holes(source);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(
+        found[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("active flow facts: x > 0")),
+        "expected then-branch flow fact on first hole: {:?}",
+        found[0].notes
+    );
+    assert!(
+        found[1]
+            .notes
+            .iter()
+            .any(|n| n.contains("active flow facts: x <= 0")),
+        "expected negated else-branch flow fact on second hole: {:?}",
+        found[1].notes
+    );
+    assert!(
+        found[2]
+            .notes
+            .iter()
+            .any(|n| n.contains("active flow facts: x > 0, i < n")),
+        "expected nested guard flow facts on third hole: {:?}",
+        found[2].notes
+    );
+}

@@ -11,6 +11,7 @@ mod program;
 pub mod program_items;
 mod stmt;
 mod validate;
+pub(in crate::type_checker) use stmt::extract_condition_facts;
 pub(crate) use validate::{validate_const_arguments, validate_const_result};
 
 pub use block::{block_diverges, check_block, check_block_tail, expr_diverges};

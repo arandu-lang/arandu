@@ -158,8 +158,19 @@ pub fn optimize_amir_checked_with_context(
             }
         }
     }
-    PassManager::for_level(level)
-        .run_program_checked_with_context(program, symbols, interner, types, remarks)?;
+    let call_summaries = (level == OptLevel::O2).then(|| {
+        crate::alias_metadata::compute_program_alias_metadata_with_types(
+            program, symbols, interner, types,
+        )
+    });
+    PassManager::for_level(level).run_program_checked_with_summaries(
+        program,
+        symbols,
+        interner,
+        types,
+        call_summaries.as_ref(),
+        remarks,
+    )?;
     if let Some(issue) = crate::amir_validate::validate_amir_program(program, symbols, interner)
         .into_iter()
         .next()

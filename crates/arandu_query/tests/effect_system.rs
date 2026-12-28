@@ -425,3 +425,133 @@ func compute(x: int): int {
         checked.diagnostics
     );
 }
+
+#[test]
+fn pure_or_readonly_mutating_param_fails_with_t039_mutates_arg() {
+    let mut db = DatabaseImpl::new();
+    let file = db.new_file(
+        "effects_mut_arg.aru".into(),
+        r#"
+@Effects(Pure)
+func bump_pure(x: mut ref int): void {
+    *x = *x + 1
+}
+
+@Effects(Readonly)
+func bump_ro(x: mut ref int): void {
+    *x = *x + 1
+}
+"#
+        .into(),
+    );
+
+    let checked = type_check(&db, file);
+    let t039: Vec<_> = checked
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == DiagCode::T039UnsatisfiedEffect)
+        .collect();
+    assert!(
+        t039.len() >= 2,
+        "expected T039 for both functions: {t039:?}"
+    );
+    assert!(
+        t039.iter().all(|d| d.message.contains("MutatesArg")),
+        "expected MutatesArg in T039 messages: {t039:?}"
+    );
+}
+
+#[test]
+fn pure_function_mutating_only_local_variable_passes() {
+    let mut db = DatabaseImpl::new();
+    let file = db.new_file(
+        "effects_local_mut.aru".into(),
+        r#"
+@Effects(Pure)
+func sum_to(n: int): int {
+    let mut acc = 0
+    let mut i = 0
+    while i < n {
+        acc = acc + i
+        i = i + 1
+    }
+    return acc
+}
+"#
+        .into(),
+    );
+
+    let checked = type_check(&db, file);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .all(|d| d.code != DiagCode::T039UnsatisfiedEffect),
+        "mutating private locals must remain pure: {:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn contradictory_declared_effects_fail_with_t039() {
+    let mut db = DatabaseImpl::new();
+    let file = db.new_file(
+        "effects_contradiction.aru".into(),
+        r#"
+@Effects(NoAlloc, Heap)
+func bad(): int {
+    return 0
+}
+"#
+        .into(),
+    );
+
+    let checked = type_check(&db, file);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T039UnsatisfiedEffect && d.message.contains("contradicts")),
+        "expected contradiction T039: {:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn noalloc_function_with_dual_locus_task_arena_promotion_fails_with_t039() {
+    let mut db = DatabaseImpl::new();
+    let file = db.new_file(
+        "effects_task_arena.aru".into(),
+        r#"
+struct Holder {
+    value: ref int
+}
+
+struct Pair {
+    left: int,
+    right: int
+}
+
+@Effects(NoAlloc)
+func store(holder: mut ref Holder): int {
+    let pair = Pair { left: 42, right: 7 }
+    set holder.value = &pair.left
+    return *holder.value
+}
+"#
+        .into(),
+    );
+
+    let _lowered = arandu_query::passes::lower_amir(&db, file);
+    let diags = arandu_query::passes::lower_amir::accumulated::<
+        arandu_middle::db::DiagnosticsAccumulator,
+    >(&db, file);
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.0.code == DiagCode::T039UnsatisfiedEffect
+                && d.0.message.contains("TaskArena")),
+        "expected TaskArena T039 diagnostic, got: {:?}",
+        diags.iter().map(|d| &d.0).collect::<Vec<_>>()
+    );
+}

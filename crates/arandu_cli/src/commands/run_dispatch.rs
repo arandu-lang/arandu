@@ -169,7 +169,7 @@ pub(super) fn process_file(
             if debug {
                 println!("{hir:#?}");
             } else {
-                let ctx = arandu_semantics::hir::HirPrettyCtx {
+                let ctx = arandu_middle::hir::HirPrettyCtx {
                     pool: &hir.pool,
                     symbols: &checked.type_check.symbols,
                     show_spans: false,
@@ -252,7 +252,7 @@ pub(super) fn process_file(
                 ));
             }
 
-            use arandu_semantics::CodegenBackend;
+            use arandu_codegen::CodegenBackend;
             let output = {
                 let backend = {
                     arandu_base::time_pass!("codegen-init");
@@ -304,12 +304,19 @@ pub(super) fn process_file(
             let amir = amir_owned.as_ref().unwrap_or(&artifacts.amir);
 
             arandu_base::time_pass!("emit-c");
-            let c_src = arandu_backend_c::emit_c_with_style(
+            let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+                amir,
+                type_check.symbols.as_ref(),
+                &type_check.type_info.type_interner,
+                Some(type_check.type_info.as_ref()),
+            );
+            let c_src = arandu_backend_c::emit_c_with_style_and_alias_metadata(
                 amir,
                 type_check.symbols.as_ref(),
                 type_check.type_info.as_ref(),
                 data_layout,
                 inv.c_style,
+                Some(&alias_meta),
             )
             .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), &filepath));
             print!("{c_src}");

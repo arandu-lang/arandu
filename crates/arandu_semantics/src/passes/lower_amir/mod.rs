@@ -352,6 +352,41 @@ fn validate_borrowed_function(
             layout,
             &options,
         );
+        if arandu_mir::dual_locus::func_uses_task_arena(function) {
+            let declared = tc
+                .type_info
+                .function_effects
+                .get(&function.symbol)
+                .copied()
+                .unwrap_or(arandu_middle::EffectFlags::NONE);
+            let conflicting = if declared.contains(arandu_middle::EffectFlags::NO_ALLOC) {
+                Some("NoAlloc")
+            } else if declared.contains(arandu_middle::EffectFlags::PURE) {
+                Some("Pure")
+            } else {
+                None
+            };
+            if let Some(constraint) = conflicting {
+                let span = tc
+                    .symbols
+                    .try_get(function.symbol)
+                    .map_or(Span::new(0, 0, 0), |s| s.span);
+                diagnostics.push(
+                    Diagnostic::error(
+                        DiagCode::T039UnsatisfiedEffect,
+                        format!(
+                            "declared '@Effects({constraint})' contradicts implicit 'TaskArena' promotion"
+                        ),
+                        span,
+                    )
+                    .with_label(
+                        span,
+                        "implicit Dual-Locus promotion allocates in TaskArena",
+                    )
+                    .with_hint("keep the borrow local or annotate with @NoFallback"),
+                );
+            }
+        }
     }
 }
 

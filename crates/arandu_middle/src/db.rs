@@ -23,6 +23,14 @@ pub struct TargetConfig {
     pub identity: TargetIdentity,
 }
 
+/// Salsa input controlling memory/ownership verification policy (for example
+/// `--no-generational-fallback`). Keeping it inside Salsa prevents stale
+/// diagnostics or escape results when flags change in a warm database.
+#[salsa::input]
+pub struct MemoryPolicyConfig {
+    pub no_generational_fallback: bool,
+}
+
 /// The common database trait used by middle-end crates (resolve, typeck)
 /// to request data from the Salsa database without knowing about `arandu_query`.
 pub trait SourceDatabase: salsa::Database {

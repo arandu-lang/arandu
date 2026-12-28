@@ -100,7 +100,7 @@ pub(crate) fn select_branches_in_context(
     let mut body = None;
     program.for_each_decl_recursive(|_, declaration| {
         if let TopLevelDecl::Func(function) = declaration {
-            if arandu_semantics::primary_def_key(declaration)
+            if arandu_typeck::primary_def_key(declaration)
                 .and_then(|key| headers.declarations.resolved.definitions.get(&key))
                 == Some(&owner)
             {

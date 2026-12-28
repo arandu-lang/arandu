@@ -1,5 +1,5 @@
 use crate::{ArandCompilerDb, SourceFile};
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 
 use super::ModuleSignatures;
 
@@ -143,9 +143,9 @@ pub fn declaration_signatures(db: &dyn ArandCompilerDb, file: SourceFile) -> Mod
             super::resolution::signatures_from_program(db, file, program, &resolved, false)
         }
         Err(_) => TypeCheckResult {
-            symbols: std::sync::Arc::new(arandu_semantics::SymbolTable::default()),
+            symbols: std::sync::Arc::new(arandu_middle::SymbolTable::default()),
             resolved: Arc::clone(&resolved.resolved),
-            type_info: std::sync::Arc::new(arandu_semantics::TypeInfo::default()),
+            type_info: std::sync::Arc::new(arandu_typeck::TypeInfo::default()),
             diagnostics: vec![],
         },
     };

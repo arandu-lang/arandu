@@ -168,6 +168,8 @@ pub struct TypeChecker<'a> {
     pub pool: &'a AstPool,
     pub target_info: TargetInfo,
     pub current_observed_effects: arandu_middle::EffectFlags,
+    /// Declared `@Effects(...)` on the function currently being checked, surfaced on `T102` holes.
+    pub(crate) current_declared_effects: Option<arandu_middle::EffectFlags>,
     /// Call/expression sites that introduced each observed effect in the current function body.
     pub(crate) current_effect_sites: Vec<(arandu_middle::EffectFlags, arandu_middle::Span)>,
     pub literal_table: solver::LiteralTable,
@@ -187,6 +189,8 @@ pub struct TypeChecker<'a> {
     pub(crate) pending_result_bindings: Vec<(arandu_middle::SymbolId, arandu_base::Span)>,
     /// Local symbols read as expressions in the current function (clears W006).
     pub(crate) consumed_result_bindings: rustc_hash::FxHashSet<arandu_middle::SymbolId>,
+    /// Active dominating guard/condition facts (AST-level) surfaced on `T102` holes.
+    pub(crate) active_flow_facts: Vec<smol_str::SmolStr>,
 }
 
 /// Identity of the item that encloses a closure.
@@ -308,6 +312,7 @@ impl<'a> TypeChecker<'a> {
             pool,
             target_info,
             current_observed_effects: arandu_middle::EffectFlags::NONE,
+            current_declared_effects: None,
             current_effect_sites: Vec::new(),
             literal_table: solver::LiteralTable::new(),
             generic_substitution: arandu_middle::types::GenericSubst::new(),
@@ -316,6 +321,7 @@ impl<'a> TypeChecker<'a> {
             expected_type_span: None,
             pending_result_bindings: Vec::new(),
             consumed_result_bindings: rustc_hash::FxHashSet::default(),
+            active_flow_facts: Vec::new(),
         }
     }
 

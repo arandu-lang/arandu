@@ -9,7 +9,7 @@ use arandu_backend_cranelift::object::{self, Object};
 use arandu_backend_cranelift::{AotOptimization, CodegenUnit, TargetArchitecture, Triple};
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::symbol_table::SymbolTable;
-use arandu_semantics::TypeInfo;
+use arandu_typeck::TypeInfo;
 use serde::{Deserialize, Serialize};
 
 use crate::artifact;
@@ -83,7 +83,7 @@ impl CguTrust {
 
 /// Compile `program` partitioned into CGUs, reusing only cryptographically
 /// validated relocatable objects, or ones `trust` holds unchanged.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn compile_partitioned(
     program: &AmirProgram,
     symbols: &SymbolTable,
@@ -94,6 +94,35 @@ pub fn compile_partitioned(
     toolchain_fingerprint: &str,
     cgu_cache_dir: &Path,
     trust: &mut CguTrust,
+) -> Result<PartitionedBuildResult, CliFailure> {
+    compile_partitioned_with_cas(
+        program,
+        symbols,
+        type_info,
+        target,
+        optimization,
+        cpu,
+        toolchain_fingerprint,
+        cgu_cache_dir,
+        trust,
+        None,
+    )
+}
+
+/// Like [`compile_partitioned`], optionally reading/populating the global CAS
+/// (`CACHE.1–4`, RFC 0019) on local CGU cache misses.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_partitioned_with_cas(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    type_info: &TypeInfo,
+    target: &Triple,
+    optimization: AotOptimization,
+    cpu: &arandu_codegen::TargetCpuConfig,
+    toolchain_fingerprint: &str,
+    cgu_cache_dir: &Path,
+    trust: &mut CguTrust,
+    cas: Option<&crate::incremental::cas::GlobalCas>,
 ) -> Result<PartitionedBuildResult, CliFailure> {
     let effective_toolchain = format!("{toolchain_fingerprint}:{}", cpu.fingerprint_key());
     fs::create_dir_all(cgu_cache_dir).map_err(|error| {
@@ -170,6 +199,35 @@ pub fn compile_partitioned(
             continue;
         }
 
+        let cas_key = arandu_query::ArtifactDigest::of(format!("cgu-v1\0{}", unit.hash).as_bytes());
+        if let Some(cas_store) = cas
+            && let Some(bytes) =
+                cas_store.get(arandu_query::CompilerArtifactKind::CguObject, cas_key)
+            && validate_object(&bytes, target).is_ok()
+        {
+            let object_hash = blake3::hash(&bytes).to_hex().to_string();
+            let metadata = CguCacheMetadata {
+                schema: CGU_METADATA_SCHEMA,
+                input_hash: &unit.hash,
+                object_hash: &object_hash,
+                code_bytes: 0,
+            };
+            let mut encoded = serde_json::to_vec_pretty(&metadata).map_err(|error| {
+                failure(
+                    "serialize CGU cache metadata",
+                    &metadata_path,
+                    error.to_string(),
+                )
+            })?;
+            encoded.push(b'\n');
+            artifact::replace_derived(&cgu_path, &bytes)?;
+            artifact::replace_derived(&metadata_path, &encoded)?;
+            trust.record(&cgu_path, &metadata_path);
+            cached_count += 1;
+            object_files.push(cgu_path);
+            continue;
+        }
+
         recompiled_count += 1;
         let (bytes, code_bytes) =
             arandu_backend_cranelift::compile_cgu_indexed_measured_with_config(
@@ -189,6 +247,24 @@ pub fn compile_partitioned(
                 format!("backend emitted an invalid relocatable object: {reason}"),
             )
         })?;
+
+        if let Some(cas_store) = cas {
+            let _ = cas_store.put(
+                arandu_query::CompilerArtifactKind::CguObject,
+                cas_key,
+                &bytes,
+            );
+            if let Some(func) = program.funcs.iter().find(|f| f.symbol == unit.symbol) {
+                let cert = arandu_mir::bounds_check_elim::collect_verified_bounds_proofs(
+                    func,
+                    &type_info.type_interner,
+                    &program.literal_pool,
+                );
+                if cert.proven_checks > 0 {
+                    let _ = cas_store.put_proof(cas_key, &cert);
+                }
+            }
+        }
 
         let object_hash = blake3::hash(&bytes).to_hex().to_string();
         let metadata = CguCacheMetadata {

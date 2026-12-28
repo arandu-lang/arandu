@@ -27,7 +27,7 @@ pub(super) fn lower_staged_root<'db, 'prog>(
     body: Option<&'prog Block>,
     selected: super::select::Selected<'prog>,
     span: Span,
-    mut initial: arandu_semantics::TypeCheckResult,
+    mut initial: arandu_typeck::TypeCheckResult,
     condition: bool,
 ) -> Result<Arc<CtfeFunction>, BuildFailure> {
     if matches!(selector, RootSelector::PublicComptime(_)) {

@@ -93,6 +93,59 @@ pub fn classify_call(
     argc: usize,
     symbols: Option<&SymbolTable>,
 ) -> MemoryEffects {
+    classify_call_with_summaries(callee, argc, symbols, None)
+}
+
+/// Classifies the memory effects of a call target, refining user calls when
+/// verified interprocedural alias/memory summaries are available.
+#[must_use]
+pub fn classify_call_with_summaries(
+    callee: &AmirOperand,
+    argc: usize,
+    symbols: Option<&SymbolTable>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+) -> MemoryEffects {
+    if let (AmirOperand::FunctionRef(sym), Some(summaries)) = (callee, summaries)
+        && let Some(meta) = summaries.for_func(*sym)
+    {
+        let attrs = &meta.memory_attrs;
+        if attrs.read_none {
+            return MemoryEffects::pure(argc);
+        }
+        if attrs.arg_mem_read_only {
+            return MemoryEffects {
+                global: ModRef::None,
+                arg_effects: smallvec::smallvec![ModRef::Ref; argc],
+                may_trap: false,
+                may_diverge: false,
+                allocates: false,
+                frees: false,
+                touches_gen_arena: false,
+            };
+        }
+        if attrs.read_only {
+            return MemoryEffects {
+                global: ModRef::Ref,
+                arg_effects: smallvec::smallvec![ModRef::Ref; argc],
+                may_trap: false,
+                may_diverge: false,
+                allocates: false,
+                frees: false,
+                touches_gen_arena: false,
+            };
+        }
+        if attrs.arg_mem_read_write {
+            return MemoryEffects {
+                global: ModRef::None,
+                arg_effects: smallvec::smallvec![ModRef::ModRef; argc],
+                may_trap: true,
+                may_diverge: true,
+                allocates: false,
+                frees: false,
+                touches_gen_arena: false,
+            };
+        }
+    }
     let (AmirOperand::FunctionRef(sym), Some(symbols)) = (callee, symbols) else {
         return MemoryEffects::unknown(argc);
     };
@@ -247,6 +300,17 @@ pub fn classify_call(
 /// Summarizes the coarse memory effects of a single [`AmirStmt`].
 #[must_use]
 pub fn stmt_memory_effects(stmt: &AmirStmt, symbols: Option<&SymbolTable>) -> MemoryEffects {
+    stmt_memory_effects_with_summaries(stmt, symbols, None)
+}
+
+/// Summarizes the coarse memory effects of a single [`AmirStmt`], using
+/// interprocedural summaries for direct user calls when supplied.
+#[must_use]
+pub fn stmt_memory_effects_with_summaries(
+    stmt: &AmirStmt,
+    symbols: Option<&SymbolTable>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+) -> MemoryEffects {
     match stmt {
         AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {
             MemoryEffects::pure(0)
@@ -279,7 +343,9 @@ pub fn stmt_memory_effects(stmt: &AmirStmt, symbols: Option<&SymbolTable>) -> Me
             touches_gen_arena: false,
         },
         AmirStmt::Destroy(_) => MemoryEffects::unknown(0),
-        AmirStmt::Call { callee, args, .. } => classify_call(callee, args.len(), symbols),
+        AmirStmt::Call { callee, args, .. } => {
+            classify_call_with_summaries(callee, args.len(), symbols, summaries)
+        }
         AmirStmt::Assign { rhs, .. } => rvalue_memory_effects(rhs),
     }
 }
@@ -390,6 +456,18 @@ pub fn stmt_mod_ref_place(
     alias: &PlaceAliasAnalysis,
     symbols: Option<&SymbolTable>,
 ) -> ModRef {
+    stmt_mod_ref_place_with_summaries(stmt, place, alias, symbols, None)
+}
+
+/// Like [`stmt_mod_ref_place`], refining direct user calls via `summaries`.
+#[must_use]
+pub fn stmt_mod_ref_place_with_summaries(
+    stmt: &AmirStmt,
+    place: &AmirPlace,
+    alias: &PlaceAliasAnalysis,
+    symbols: Option<&SymbolTable>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+) -> ModRef {
     let place_is_non_escaped_local =
         !place_has_deref(place) && !alias.is_address_taken(place.local);
 
@@ -450,7 +528,7 @@ pub fn stmt_mod_ref_place(
             }
         }
         AmirStmt::Call { callee, args, .. } => {
-            let effects = classify_call(callee, args.len(), symbols);
+            let effects = classify_call_with_summaries(callee, args.len(), symbols, summaries);
             let any_arg_effect = effects
                 .arg_effects
                 .iter()
@@ -628,6 +706,100 @@ mod tests {
             stmt_mod_ref_place(&call, &deref_place(2), &aa, Some(&symbols)),
             ModRef::ModRef
         );
+    }
+
+    #[test]
+    fn classify_call_refines_user_calls_with_alias_summaries() {
+        use arandu_middle::alias_metadata::{
+            FuncAliasMetadata, FuncMemoryAttrs, ProgramAliasMetadata,
+        };
+        let s_pure = crate::SymbolId::new(1, 1);
+        let s_arg_ro = crate::SymbolId::new(1, 2);
+        let s_ro = crate::SymbolId::new(1, 3);
+        let s_arg_rw = crate::SymbolId::new(1, 4);
+
+        let mut summaries = ProgramAliasMetadata::default();
+        summaries.funcs.insert(
+            s_pure,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    read_none: true,
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        summaries.funcs.insert(
+            s_arg_ro,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    arg_mem_read_only: true,
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        summaries.funcs.insert(
+            s_ro,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    read_only: true,
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        summaries.funcs.insert(
+            s_arg_rw,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    arg_mem_read_write: true,
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+
+        let pure = classify_call_with_summaries(
+            &AmirOperand::FunctionRef(s_pure),
+            2,
+            None,
+            Some(&summaries),
+        );
+        assert_eq!(pure, MemoryEffects::pure(2));
+
+        let arg_ro = classify_call_with_summaries(
+            &AmirOperand::FunctionRef(s_arg_ro),
+            2,
+            None,
+            Some(&summaries),
+        );
+        assert_eq!(arg_ro.global, ModRef::None);
+        assert_eq!(arg_ro.arg_effects.as_slice(), &[ModRef::Ref, ModRef::Ref]);
+        assert!(!arg_ro.may_trap && !arg_ro.may_diverge);
+
+        let ro = classify_call_with_summaries(
+            &AmirOperand::FunctionRef(s_ro),
+            1,
+            None,
+            Some(&summaries),
+        );
+        assert_eq!(ro.global, ModRef::Ref);
+        assert_eq!(ro.arg_effects.as_slice(), &[ModRef::Ref]);
+        assert!(!ro.may_trap && !ro.may_diverge);
+
+        let arg_rw = classify_call_with_summaries(
+            &AmirOperand::FunctionRef(s_arg_rw),
+            2,
+            None,
+            Some(&summaries),
+        );
+        assert_eq!(arg_rw.global, ModRef::None);
+        assert_eq!(
+            arg_rw.arg_effects.as_slice(),
+            &[ModRef::ModRef, ModRef::ModRef]
+        );
+        assert!(arg_rw.may_trap && arg_rw.may_diverge);
     }
 
     fn zero_symbol() -> crate::SymbolId {

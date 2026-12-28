@@ -150,18 +150,35 @@ pub(super) fn synth_control_flow_expr(
                 expected.is_some_and(|exp| matches!(checker.resolve(exp), ArType::Void));
             let branch_expected = if is_void_context { expected } else { None };
             crate::type_checker::check::check_condition(checker, &cond);
+            let saved = checker.active_flow_facts.len();
+            checker
+                .active_flow_facts
+                .extend(crate::type_checker::check::extract_condition_facts(
+                    checker.pool,
+                    &cond,
+                    false,
+                ));
             let then_ty = crate::type_checker::check::check_block_tail(
                 checker,
                 checker.pool,
                 checker.pool.block(then_id),
                 branch_expected,
             );
+            checker.active_flow_facts.truncate(saved);
+            checker
+                .active_flow_facts
+                .extend(crate::type_checker::check::extract_condition_facts(
+                    checker.pool,
+                    &cond,
+                    true,
+                ));
             let else_ty = crate::type_checker::check::check_block_tail(
                 checker,
                 checker.pool,
                 checker.pool.block(else_id),
                 branch_expected,
             );
+            checker.active_flow_facts.truncate(saved);
             if is_void_context {
                 return Some(checker.intern(ArType::Void));
             }

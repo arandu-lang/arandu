@@ -58,6 +58,18 @@ impl TypeDesc {
         }
     }
 
+    /// Returns the shared cross-build canonical identity envelope for this type
+    /// (generalizing RFC 0013's `TypeDesc` rule to `CanonicalItemId`).
+    pub fn canonical_item_id(
+        &self,
+    ) -> Result<crate::canonical_id::CanonicalItemId, crate::ctfe::ConstValueError> {
+        Ok(crate::canonical_id::CanonicalItemId::new(
+            self.canonical_path.clone(),
+            crate::ctfe::canonical_type_bytes(&self.shape)?,
+            self.public_fingerprint,
+        ))
+    }
+
     /// Canonical bytes encoding (tag 7) for stable hashing in CTFE.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
@@ -118,5 +130,10 @@ mod tests {
         assert_eq!(desc1, desc2);
         assert_eq!(desc1.canonical_bytes(), desc2.canonical_bytes());
         assert_eq!(desc1.canonical_bytes()[..2], [1, 7]);
+        let id1 = desc1.canonical_item_id().expect("valid canonical item id");
+        let id2 = desc2.canonical_item_id().expect("valid canonical item id");
+        assert_eq!(id1.canonical_bytes(), id2.canonical_bytes());
+        assert_eq!(id1.canonical_path, desc1.canonical_path);
+        assert_eq!(id1.public_fingerprint, desc1.public_fingerprint);
     }
 }

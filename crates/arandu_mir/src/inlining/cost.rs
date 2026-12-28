@@ -51,6 +51,20 @@ pub const MAX_NONLEAF_CALLS: usize = 4;
 /// disqualify the callee outright.
 const NONLEAF_CALL_PENALTY: usize = 2;
 
+/// Returns `true` if `func` contains any coroutine suspension terminator.
+#[must_use]
+pub fn func_has_suspend(func: &AmirFunc) -> bool {
+    func.blocks
+        .iter()
+        .any(|block| matches!(block.terminator, AmirTerminator::Suspend { .. }))
+}
+
+/// Returns `true` if `func` contains any thread-local `TaskArena` operation.
+#[must_use]
+pub fn func_uses_task_arena_ops(func: &AmirFunc) -> bool {
+    crate::dual_locus::func_uses_task_arena(func)
+}
+
 /// Evaluates whether `func` is a leaf function eligible for inlining into callers,
 /// and returns its estimated cost if eligible.
 #[must_use]

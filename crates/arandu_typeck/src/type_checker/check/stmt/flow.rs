@@ -7,6 +7,122 @@ use super::super::super::types::{ArType, Primitive};
 use super::super::block::check_void_block;
 use super::super::condition::check_condition;
 
+fn format_simple_expr(pool: &AstPool, expr: arandu_parser::ast_pool::ExprId) -> Option<String> {
+    use arandu_parser::ast_pool::ExprKind;
+    match pool.expr(expr) {
+        ExprKind::Path { path } if !path.is_empty() => Some(path.join(".")),
+        ExprKind::Field { base, field } => {
+            Some(format!("{}.{field}", format_simple_expr(pool, *base)?))
+        }
+        ExprKind::Call { callee, args } if pool.expr_list(*args).is_empty() => {
+            Some(format!("{}()", format_simple_expr(pool, *callee)?))
+        }
+        ExprKind::Int { value } => Some(value.to_string()),
+        ExprKind::Float { value } => Some(value.to_string()),
+        ExprKind::Bool { value } => Some(if *value { "true" } else { "false" }.to_owned()),
+        ExprKind::Nil => Some("nil".to_owned()),
+        ExprKind::Unary {
+            op: arandu_parser::UnaryOp::Neg,
+            expr: inner,
+        } => match pool.expr(*inner) {
+            ExprKind::Int { value } => Some(format!("-{value}")),
+            ExprKind::Float { value } => Some(format!("-{value}")),
+            _ => None,
+        },
+        ExprKind::Group { expr: inner } => format_simple_expr(pool, *inner),
+        _ => None,
+    }
+}
+
+fn extract_expr_facts(
+    pool: &AstPool,
+    expr: arandu_parser::ast_pool::ExprId,
+    negated: bool,
+    out: &mut Vec<smol_str::SmolStr>,
+) {
+    use arandu_parser::ast_pool::ExprKind;
+    use arandu_parser::{BinaryOp, UnaryOp};
+    match pool.expr(expr) {
+        ExprKind::Group { expr: inner } => extract_expr_facts(pool, *inner, negated, out),
+        ExprKind::Unary {
+            op: UnaryOp::Not,
+            expr: inner,
+        } => extract_expr_facts(pool, *inner, !negated, out),
+        ExprKind::Binary {
+            op: BinaryOp::And,
+            left,
+            right,
+        } if !negated => {
+            extract_expr_facts(pool, *left, false, out);
+            extract_expr_facts(pool, *right, false, out);
+        }
+        ExprKind::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } if negated => {
+            extract_expr_facts(pool, *left, true, out);
+            extract_expr_facts(pool, *right, true, out);
+        }
+        ExprKind::Binary { op, left, right } => {
+            let symbol = match (op, negated) {
+                (BinaryOp::Lt, false) | (BinaryOp::GtEqual, true) => "<",
+                (BinaryOp::LtEqual, false) | (BinaryOp::Gt, true) => "<=",
+                (BinaryOp::Gt, false) | (BinaryOp::LtEqual, true) => ">",
+                (BinaryOp::GtEqual, false) | (BinaryOp::Lt, true) => ">=",
+                (BinaryOp::Equal, false) | (BinaryOp::NotEqual, true) => "==",
+                (BinaryOp::NotEqual, false) | (BinaryOp::Equal, true) => "!=",
+                _ => return,
+            };
+            if let (Some(lhs), Some(rhs)) = (
+                format_simple_expr(pool, *left),
+                format_simple_expr(pool, *right),
+            ) {
+                out.push(smol_str::SmolStr::from(format!("{lhs} {symbol} {rhs}")));
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(in crate::type_checker) fn extract_condition_facts(
+    pool: &AstPool,
+    condition: &arandu_parser::Condition,
+    negated: bool,
+) -> Vec<smol_str::SmolStr> {
+    let mut out = Vec::new();
+    match condition {
+        arandu_parser::Condition::Expr { expr, .. } => {
+            extract_expr_facts(pool, *expr, negated, &mut out);
+        }
+        arandu_parser::Condition::And { conditions, .. } if !negated => {
+            for child in conditions {
+                out.extend(extract_condition_facts(pool, child, false));
+            }
+        }
+        arandu_parser::Condition::Is { expr, pattern, .. } if !negated => {
+            if let Some(lhs) = format_simple_expr(pool, *expr) {
+                match pool.pattern(*pattern) {
+                    arandu_parser::Pattern::Bind { name, .. } => {
+                        out.push(smol_str::SmolStr::from(format!("{lhs} is {name}")));
+                    }
+                    arandu_parser::Pattern::Enum {
+                        type_name, variant, ..
+                    } => {
+                        out.push(smol_str::SmolStr::from(format!(
+                            "{lhs} is {}.{variant}",
+                            type_name.path.join(".")
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 pub(super) fn check_if_stmt(
     checker: &mut TypeChecker<'_>,
     pool: &AstPool,
@@ -15,9 +131,18 @@ pub(super) fn check_if_stmt(
     else_block: Option<&arandu_parser::Block>,
 ) {
     check_condition(checker, condition);
+    let saved = checker.active_flow_facts.len();
+    checker
+        .active_flow_facts
+        .extend(extract_condition_facts(pool, condition, false));
     check_void_block(checker, pool, then_block);
+    checker.active_flow_facts.truncate(saved);
     if let Some(eb) = else_block {
+        checker
+            .active_flow_facts
+            .extend(extract_condition_facts(pool, condition, true));
         check_void_block(checker, pool, eb);
+        checker.active_flow_facts.truncate(saved);
     }
 }
 
@@ -29,9 +154,14 @@ pub(super) fn check_while_stmt(
     label: Option<smol_str::SmolStr>,
 ) {
     check_condition(checker, condition);
+    let saved = checker.active_flow_facts.len();
+    checker
+        .active_flow_facts
+        .extend(extract_condition_facts(pool, condition, false));
     checker.ctx.enter_loop_with_label(label);
     check_void_block(checker, pool, body);
     checker.ctx.exit_loop();
+    checker.active_flow_facts.truncate(saved);
 }
 
 pub(super) fn check_for_stmt(
@@ -133,6 +263,7 @@ pub(super) fn check_for_stmt(
             if let Some(init_stmt) = init {
                 check_simple_stmt(checker, pool, init_stmt);
             }
+            let mut c_style_facts = Vec::new();
             if let Some(cond_expr) = condition {
                 let cond_ty_id = super::super::super::synth::synth_expr(checker, *cond_expr);
                 let cond_ty = checker.resolve(cond_ty_id);
@@ -151,10 +282,18 @@ pub(super) fn check_for_stmt(
                         },
                     );
                 }
+                extract_expr_facts(pool, *cond_expr, false, &mut c_style_facts);
             }
             if let Some(step_stmt) = step {
                 check_simple_stmt(checker, pool, step_stmt);
             }
+            let saved = checker.active_flow_facts.len();
+            checker.active_flow_facts.extend(c_style_facts);
+            checker.ctx.enter_loop_with_label(label);
+            check_void_block(checker, pool, body);
+            checker.ctx.exit_loop();
+            checker.active_flow_facts.truncate(saved);
+            return;
         }
     }
     checker.ctx.enter_loop_with_label(label);

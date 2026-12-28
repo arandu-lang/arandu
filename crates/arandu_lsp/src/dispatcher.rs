@@ -58,6 +58,11 @@ pub(crate) enum JobResult {
         fingerprint: [u8; 32],
         diags: Vec<lsp_types::Diagnostic>,
     },
+    Verification {
+        doc_id: DocumentId,
+        revision: AnalysisRevision,
+        proven_bounds_checks: usize,
+    },
     JsonResponse {
         id: RequestId,
         revision: AnalysisRevision,
@@ -632,6 +637,7 @@ fn handle_job_result(
         | JobResult::Rejected { id } => Some(id),
         JobResult::WorkspaceReload(_)
         | JobResult::Diagnostics { .. }
+        | JobResult::Verification { .. }
         | JobResult::Failed { id: None, .. } => None,
     };
     if let Some(id) = terminal {
@@ -700,6 +706,18 @@ fn handle_job_result(
             state
                 .last_diag_fp
                 .insert(doc_id, (fingerprint, version, revision));
+        }
+        JobResult::Verification {
+            doc_id,
+            revision,
+            proven_bounds_checks,
+        } => {
+            if state.docs.get(doc_id).is_none() || revision != state.revision() {
+                return Ok(());
+            }
+            state
+                .last_verification
+                .insert(doc_id, (revision, proven_bounds_checks));
         }
         JobResult::JsonResponse {
             id,

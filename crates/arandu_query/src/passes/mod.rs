@@ -1,6 +1,6 @@
 use crate::ArandCompilerDb;
-use arandu_semantics::TypeCheckResult;
 use arandu_typeck::type_checker::TargetInfo;
+use arandu_typeck::TypeCheckResult;
 
 use std::sync::Arc;
 

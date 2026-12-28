@@ -15,8 +15,8 @@ use crate::bounds_check_elim::eliminate_bounds_checks_with_analyses_and_types;
 use crate::remarks::MetricValue;
 use crate::{
     dce::mark_sweep_dce_with_removable_calls, gvn::gvn_with_dominators_counted,
-    inst_simplify::inst_simplify, licm::licm_with_analyses,
-    loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt,
+    inst_simplify::inst_simplify, licm::licm_with_analyses_and_summaries,
+    loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt_with_summaries,
     partial_escape::run_partial_escape, sccp::sccp, simplify_cfg::simplify_cfg_with_interner,
     sroa::sroa,
 };
@@ -277,11 +277,12 @@ impl FunctionPass for MemoryOptPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<PassOutcome, Diagnostic> {
-        let (doms, alias, mssa) = resources.analyses.mem_opt_analyses(
+        let (doms, alias, mssa) = resources.analyses.mem_opt_analyses_with_summaries(
             func,
             resources.interner,
             resources.symbols,
             self.use_memory_ssa,
+            resources.call_summaries,
         );
         #[cfg(debug_assertions)]
         if let Some(m) = mssa
@@ -294,13 +295,14 @@ impl FunctionPass for MemoryOptPass {
                 span,
             ));
         }
-        let stats = run_memory_opt(
+        let stats = run_memory_opt_with_summaries(
             func,
             doms,
             alias,
             mssa,
             resources.interner,
             resources.symbols,
+            resources.call_summaries,
         );
         let total = stats.total_changes();
         if total > 0
@@ -476,12 +478,13 @@ impl FunctionPass for LicmPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<PassOutcome, Diagnostic> {
-        let hoisted = licm_with_analyses(
+        let hoisted = licm_with_analyses_and_summaries(
             func,
             resources.analyses,
             resources.interner,
             Some(resources.literal_pool),
             resources.symbols,
+            resources.call_summaries,
             resources.remarks.as_deref_mut(),
         );
         // LICM moves statements to existing preheaders without altering CFG edges.
@@ -517,6 +520,126 @@ impl FunctionPass for SimplifyCfgPass {
         resources: &mut PassResources<'_>,
     ) -> Result<bool, Diagnostic> {
         simplify_cfg_with_interner(func, resources.bump, resources.interner)
+    }
+}
+
+/// Counted-loop vectorizer targeting portable 128-bit vectors (`OPT.8`).
+struct LoopVectorizePass;
+
+impl FunctionPass for LoopVectorizePass {
+    fn name(&self) -> &'static str {
+        "loop_vectorize"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let (_, _, loops, alias) = resources.analyses.licm_analyses(func, resources.interner);
+        let stats = crate::loop_vectorize::run_loop_vectorize(
+            func,
+            loops,
+            alias,
+            resources.literal_pool,
+            resources.interner,
+            resources.symbols,
+            resources.call_summaries,
+        );
+        let total = stats.total_changes();
+        if total > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "loop_vectorize",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!(
+                    "vectorized {} loop(s) and {} reduction(s) ({} lanes)",
+                    stats.loops_vectorized, stats.reductions_vectorized, stats.lanes_vectorized
+                ),
+                None,
+                None,
+                smallvec![
+                    ("loops", MetricValue::Uint(stats.loops_vectorized as u64)),
+                    (
+                        "reductions",
+                        MetricValue::Uint(stats.reductions_vectorized as u64)
+                    ),
+                    ("lanes", MetricValue::Uint(stats.lanes_vectorized as u64)),
+                ],
+            );
+        }
+        Ok(outcome(total > 0, PreservedAnalyses::none()))
+    }
+}
+
+/// Basic-block Superword-Level Parallelism (SLP) vectorizer targeting portable 128-bit vectors.
+struct SlpVectorizePass;
+
+impl FunctionPass for SlpVectorizePass {
+    fn name(&self) -> &'static str {
+        "slp_vectorize"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let stats = crate::slp_vectorize::run_slp_vectorize(
+            func,
+            resources.literal_pool,
+            resources.interner,
+            resources.symbols,
+            resources.call_summaries,
+        );
+        let total = stats.total_changes();
+        if total > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "slp_vectorize",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!(
+                    "vectorized {} bundle(s) and {} reduction(s) ({} lanes)",
+                    stats.bundles_vectorized, stats.reductions_vectorized, stats.lanes_vectorized
+                ),
+                None,
+                None,
+                smallvec![
+                    (
+                        "bundles",
+                        MetricValue::Uint(stats.bundles_vectorized as u64)
+                    ),
+                    (
+                        "reductions",
+                        MetricValue::Uint(stats.reductions_vectorized as u64)
+                    ),
+                    ("lanes", MetricValue::Uint(stats.lanes_vectorized as u64)),
+                ],
+            );
+        }
+        Ok(outcome(total > 0, PreservedAnalyses::cfg_only()))
     }
 }
 
@@ -592,6 +715,8 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
             }),
             Box::new(LicmPass),
             Box::new(BoundsCheckElimPass),
+            Box::new(LoopVectorizePass),
+            Box::new(SlpVectorizePass),
             Box::new(LoopDeletionPass),
             Box::new(MarkSweepDcePass),
             Box::new(TailMergePass),

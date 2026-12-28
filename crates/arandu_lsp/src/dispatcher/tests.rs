@@ -636,3 +636,28 @@ fn shutdown_disconnects_result_backpressure_before_joining_workers() {
     assert_eq!(response.id, RequestId::from(2));
     assert!(response.response_result.is_ok());
 }
+
+#[test]
+fn spawn_verification_records_bounds_proofs_under_verification_key() {
+    let (connection, _client) = Connection::memory();
+    let mut state = ServerState::new();
+    let uri = parse_uri("file:///verify.aru").expect("URI");
+    let doc_id = state.open_or_commit(&uri, "func pick(a: [4]int): int { return a[1] }\n".into());
+    let revision = state.revision();
+    let pool = WorkerPool::new(1).expect("worker");
+    let (job_tx, job_rx) = unbounded();
+
+    crate::diagnostics::spawn_verification(&state, &pool, &job_tx, uri, doc_id);
+    let job = job_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("verification job result");
+    assert!(matches!(job, JobResult::Verification { .. }));
+    handle_job_result(&connection, &mut state, &pool, &job_tx, job)
+        .expect("deliver verification result");
+    let (recorded_rev, _proven) = state
+        .last_verification
+        .get(&doc_id)
+        .copied()
+        .expect("recorded verification");
+    assert_eq!(recorded_rev, revision);
+}

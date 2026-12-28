@@ -1846,3 +1846,296 @@ func main(): int {
         assert_eq!(rc, 0);
     }
 }
+
+#[test]
+fn contract_violation_trap_emits_named_helper_and_message() {
+    use arandu_middle::amir::{
+        AmirBasicBlock, AmirFunc, AmirProgram, AmirStmtTable, AmirTerminator, BlockId, TrapKind,
+    };
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
+    use arandu_middle::types::ArType;
+
+    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let main_sym = SymbolId::new(999, 1);
+    symbols.imported_symbols_mut().insert(
+        main_sym,
+        Symbol {
+            id: main_sym,
+            name: "main".into(),
+            kind: SymbolKind::Func,
+            span: arandu_base::Span::new(0, 0, 0),
+            scope: ScopeId(0),
+            visibility: arandu_middle::Visibility::Public,
+            lang_item: None,
+        },
+    );
+    let info = arandu_semantics::TypeInfo::new();
+    let void_ty = info.type_interner.intern(ArType::Void);
+    let blocks = vec![AmirBasicBlock {
+        id: BlockId(0),
+        params: DenseRange::empty(),
+        statements: DenseRange::empty(),
+        terminator: AmirTerminator::Trap(TrapKind::ContractViolation),
+    }];
+    let cfg = arandu_middle::cfg::compute_cfg_edges(&blocks);
+    let func = AmirFunc {
+        symbol: main_sym,
+        return_type: void_ty,
+        receiver: None,
+        params: Vec::new(),
+        locals: Vec::new(),
+        temps: Vec::new(),
+        blocks,
+        block_params: Vec::new(),
+        stmts: AmirStmtTable::default(),
+        cfg,
+    };
+    let program = AmirProgram {
+        funcs: vec![func],
+        literal_pool: Default::default(),
+        extern_funcs: Default::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+    let ir = arandu_backend_llvm::emit_llvm_ir(&program, &symbols, &info)
+        .expect("contract violation trap must emit LLVM IR");
+    assert!(
+        ir.contains("__arandu_trap_ContractViolation"),
+        "expected trap helper in LLVM IR:\n{ir}"
+    );
+    assert!(
+        ir.contains("panic: contract violation\\0A"),
+        "expected contract violation message in LLVM IR:\n{ir}"
+    );
+}
+
+#[test]
+fn task_arena_fast_state_uses_memory_none_without_coroutines() {
+    use arandu_middle::amir::{
+        AmirBasicBlock, AmirFunc, AmirProgram, AmirRvalue, AmirStmt, AmirStmtTable, AmirTemp,
+        AmirTerminator, BlockId, TempId,
+    };
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
+    use arandu_middle::types::ArType;
+
+    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let fn_sym = SymbolId::new(999, 1);
+    symbols.imported_symbols_mut().insert(
+        fn_sym,
+        Symbol {
+            id: fn_sym,
+            name: "sync_alloc".into(),
+            kind: SymbolKind::Func,
+            span: arandu_base::Span::new(0, 0, 0),
+            scope: ScopeId(0),
+            visibility: arandu_middle::Visibility::Public,
+            lang_item: None,
+        },
+    );
+    let info = arandu_semantics::TypeInfo::new();
+    let void_ty = info.type_interner.intern(ArType::Void);
+    let ptr_ty = info.type_interner.intern(ArType::Ptr(void_ty));
+    let mut stmts = AmirStmtTable::default();
+    stmts.push(AmirStmt::Assign {
+        lhs: TempId(0),
+        rhs: AmirRvalue::ArenaAlloc {
+            size: 16,
+            align: 8,
+            payload_ty: void_ty,
+        },
+    });
+    let blocks = vec![AmirBasicBlock {
+        id: BlockId(0),
+        params: DenseRange::empty(),
+        statements: DenseRange::new(0, 1),
+        terminator: AmirTerminator::Return,
+    }];
+    let cfg = arandu_middle::cfg::compute_cfg_edges(&blocks);
+    let func = AmirFunc {
+        symbol: fn_sym,
+        return_type: void_ty,
+        receiver: None,
+        params: Vec::new(),
+        locals: Vec::new(),
+        temps: vec![AmirTemp {
+            id: TempId(0),
+            ty: ptr_ty,
+            is_copy: true,
+            is_nullable: false,
+            span: arandu_base::Span::new(0, 0, 0),
+        }],
+        blocks,
+        block_params: Vec::new(),
+        stmts,
+        cfg,
+    };
+    let program = AmirProgram {
+        funcs: vec![func],
+        literal_pool: Default::default(),
+        extern_funcs: Default::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+    let ir = emit_llvm_ir(&program, &symbols, &info).expect("sync ArenaAlloc must emit LLVM IR");
+    verify(&ir);
+    assert!(
+        ir.contains("declare ptr @ar_task_arena_fast_state() nounwind willreturn memory(none)"),
+        "expected memory(none) without coroutines:\n{ir}"
+    );
+}
+
+#[test]
+fn task_arena_fast_state_uses_inaccessiblemem_read_with_coroutines() {
+    use arandu_middle::amir::{
+        AmirBasicBlock, AmirConstant, AmirFunc, AmirOperand, AmirProgram, AmirRvalue, AmirStmt,
+        AmirStmtTable, AmirTemp, AmirTerminator, BlockId, TempId,
+    };
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
+    use arandu_middle::types::ArType;
+
+    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let sync_sym = SymbolId::new(999, 1);
+    let coro_sym = SymbolId::new(999, 2);
+    for (sym, name) in [(sync_sym, "sync_alloc"), (coro_sym, "coro_alloc")] {
+        symbols.imported_symbols_mut().insert(
+            sym,
+            Symbol {
+                id: sym,
+                name: name.into(),
+                kind: SymbolKind::Func,
+                span: arandu_base::Span::new(0, 0, 0),
+                scope: ScopeId(0),
+                visibility: arandu_middle::Visibility::Public,
+                lang_item: None,
+            },
+        );
+    }
+    let info = arandu_semantics::TypeInfo::new();
+    let void_ty = info.type_interner.intern(ArType::Void);
+    let ptr_ty = info.type_interner.intern(ArType::Ptr(void_ty));
+
+    let mut sync_stmts = AmirStmtTable::default();
+    sync_stmts.push(AmirStmt::Assign {
+        lhs: TempId(0),
+        rhs: AmirRvalue::ArenaAlloc {
+            size: 16,
+            align: 8,
+            payload_ty: void_ty,
+        },
+    });
+    let sync_blocks = vec![AmirBasicBlock {
+        id: BlockId(0),
+        params: DenseRange::empty(),
+        statements: DenseRange::new(0, 1),
+        terminator: AmirTerminator::Return,
+    }];
+    let sync_cfg = arandu_middle::cfg::compute_cfg_edges(&sync_blocks);
+    let sync_func = AmirFunc {
+        symbol: sync_sym,
+        return_type: void_ty,
+        receiver: None,
+        params: Vec::new(),
+        locals: Vec::new(),
+        temps: vec![AmirTemp {
+            id: TempId(0),
+            ty: ptr_ty,
+            is_copy: true,
+            is_nullable: false,
+            span: arandu_base::Span::new(0, 0, 0),
+        }],
+        blocks: sync_blocks,
+        block_params: Vec::new(),
+        stmts: sync_stmts,
+        cfg: sync_cfg,
+    };
+
+    let mut coro_stmts = AmirStmtTable::default();
+    coro_stmts.push(AmirStmt::Assign {
+        lhs: TempId(0),
+        rhs: AmirRvalue::ArenaAlloc {
+            size: 16,
+            align: 8,
+            payload_ty: void_ty,
+        },
+    });
+    let coro_blocks = vec![
+        AmirBasicBlock {
+            id: BlockId(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::new(0, 1),
+            terminator: AmirTerminator::Suspend {
+                future: AmirOperand::Constant(AmirConstant::Nil),
+                resume: BlockId(1),
+                args: Vec::new(),
+            },
+        },
+        AmirBasicBlock {
+            id: BlockId(1),
+            params: DenseRange::empty(),
+            statements: DenseRange::empty(),
+            terminator: AmirTerminator::Return,
+        },
+    ];
+    let coro_cfg = arandu_middle::cfg::compute_cfg_edges(&coro_blocks);
+    let coro_func = AmirFunc {
+        symbol: coro_sym,
+        return_type: void_ty,
+        receiver: None,
+        params: Vec::new(),
+        locals: Vec::new(),
+        temps: vec![AmirTemp {
+            id: TempId(0),
+            ty: ptr_ty,
+            is_copy: true,
+            is_nullable: false,
+            span: arandu_base::Span::new(0, 0, 0),
+        }],
+        blocks: coro_blocks,
+        block_params: Vec::new(),
+        stmts: coro_stmts,
+        cfg: coro_cfg,
+    };
+
+    let program = AmirProgram {
+        funcs: vec![sync_func, coro_func],
+        literal_pool: Default::default(),
+        extern_funcs: Default::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+    let ir = emit_llvm_ir(&program, &symbols, &info).expect("coro ArenaAlloc must emit LLVM IR");
+    verify(&ir);
+    assert!(
+        ir.contains(
+            "declare ptr @ar_task_arena_fast_state() nounwind willreturn memory(inaccessiblemem: read)"
+        ),
+        "expected memory(inaccessiblemem: read) when module has coroutines:\n{ir}"
+    );
+    assert!(
+        !ir.contains("declare ptr @ar_task_arena_fast_state() nounwind willreturn memory(none)"),
+        "must not emit memory(none) when module has coroutines:\n{ir}"
+    );
+    let coro_body = ir
+        .match_indices("define ")
+        .find_map(|(idx, _)| {
+            let tail = &ir[idx..];
+            let header = tail.lines().next()?;
+            header.contains("coro_alloc").then_some(tail)
+        })
+        .unwrap_or_else(|| panic!("coro_alloc definition not found in:\n{ir}"));
+    let coro_body = coro_body.split_once('}').expect("coro_alloc end").0;
+    assert!(
+        coro_body.contains("call ptr @ar_task_arena_alloc("),
+        "suspending function must call @ar_task_arena_alloc directly:\n{coro_body}"
+    );
+    assert!(
+        !coro_body.contains("@ar_task_arena_fast_state"),
+        "suspending function must not call @ar_task_arena_fast_state:\n{coro_body}"
+    );
+}

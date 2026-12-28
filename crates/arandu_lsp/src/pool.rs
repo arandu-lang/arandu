@@ -16,6 +16,8 @@ type JobFn = Box<dyn FnOnce(CancellationToken) + Send + 'static>;
 pub enum JobKey {
     Request(RequestId),
     Diagnostics(DocumentId),
+    /// Background verification job key for Layer-1 bounds proofs (and future Layer-2 SMT).
+    Verification(DocumentId),
     WorkspaceReload,
 }
 
@@ -322,7 +324,12 @@ impl WorkerPool {
             state
                 .active
                 .keys()
-                .filter(|key| matches!(key, JobKey::Request(_) | JobKey::Diagnostics(_)))
+                .filter(|key| {
+                    matches!(
+                        key,
+                        JobKey::Request(_) | JobKey::Diagnostics(_) | JobKey::Verification(_)
+                    )
+                })
                 .cloned()
                 .collect()
         };
@@ -494,6 +501,40 @@ mod tests {
         assert!(first.is_cancelled());
         release_tx.send(()).expect("release worker");
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(2));
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn verification_job_key_coalesces_and_cancels_in_background() {
+        let pool = WorkerPool::with_capacity(1, 4).expect("test worker must start");
+        let (release_tx, release_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        pool.spawn(Priority::Interactive, None, move |_| {
+            release_rx.recv().expect("release blocker");
+        })
+        .expect("blocker must queue");
+
+        let mut db = arandu_query::DatabaseImpl::new();
+        let file = db.new_file("verify.aru".into(), "func main() {}\n".into());
+        let mut docs = arandu_query::DocumentStore::default();
+        let doc_id = docs.open(std::path::PathBuf::from("verify.aru"), file);
+        let key = JobKey::Verification(doc_id);
+        let first = pool
+            .spawn(Priority::Background, Some(key.clone()), {
+                let tx = tx.clone();
+                move |_| tx.send(1).expect("record stale verification")
+            })
+            .expect("first verification job must queue");
+        let second = pool
+            .spawn(Priority::Background, Some(key.clone()), move |_| {
+                tx.send(2).expect("record replacement verification")
+            })
+            .expect("replacement verification job must queue");
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+        pool.cancel_analysis();
+        assert!(second.is_cancelled());
+        release_tx.send(()).expect("release worker");
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
     }
 

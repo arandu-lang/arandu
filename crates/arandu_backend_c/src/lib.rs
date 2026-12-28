@@ -70,6 +70,19 @@ pub fn emit_c_with_style(
     data_layout: DataLayout,
     style: CStyle,
 ) -> Result<String, Diagnostic> {
+    emit_c_with_style_and_alias_metadata(program, symbols, types, data_layout, style, None)
+}
+
+/// Emit a full C translation unit with explicit [`CStyle`] and optional
+/// interprocedural alias/memory metadata (`AR_CONST`, `AR_PURE`, `AR_RESTRICT`).
+pub fn emit_c_with_style_and_alias_metadata(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    types: &dyn CodegenTypeContext,
+    data_layout: DataLayout,
+    style: CStyle,
+    alias_metadata: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+) -> Result<String, Diagnostic> {
     let interner = types.type_interner();
     if let Some(issue) = arandu_middle::validate_amir_program(program, symbols, interner)
         .into_iter()
@@ -78,10 +91,13 @@ pub fn emit_c_with_style(
         return Err(issue);
     }
     let engine = LayoutEngine::from_data_layout(data_layout);
-    CEmitter::new(program, symbols, &engine, types, interner)
+    let mut emitter = CEmitter::new(program, symbols, &engine, types, interner)
         .with_type_context(types)
-        .with_style(style)
-        .emit()
+        .with_style(style);
+    if let Some(meta) = alias_metadata {
+        emitter = emitter.with_alias_metadata(meta);
+    }
+    emitter.emit()
 }
 
 /// [`CodegenBackend`] adapter around [`emit_c`].

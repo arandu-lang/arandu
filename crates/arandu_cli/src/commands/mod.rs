@@ -12,6 +12,7 @@ mod llvm_product;
 pub mod opt_test;
 pub mod project;
 pub mod run;
+pub mod semver_check;
 pub mod test;
 
 use std::env;
@@ -29,6 +30,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "check",
     "test",
     "opt-test",
+    "semver-check",
     "bench",
     "doc",
     "new",
@@ -83,6 +85,7 @@ const GLOBAL_COMPLETION_FLAGS: &[&str] = &[
     "-q",
     "--quiet",
     "--watch",
+    "--machine",
     "--explain",
     "-Werror",
     "--warnings-as-errors",
@@ -115,7 +118,7 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
         Some("__daemon-stop") => return crate::daemon::stop(&raw_args),
         _ => {}
     }
-    let inv = args::parse_invocation(raw_args.clone());
+    let mut inv = args::parse_invocation(raw_args.clone());
 
     // Initialise global perf flags (written once, read-only afterwards).
     arandu_base::init_z_flags(&inv.z_flags);
@@ -187,6 +190,7 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                 "--warnings-as-errors",
                 "--watch",
                 "--no-daemon",
+                "--machine",
             ],
         ));
     }
@@ -220,6 +224,11 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
     }
     if inv.project_flags.accept_lock && command != "update" {
         fail_usage("--accept is valid only with 'arandu update'");
+    }
+    if inv.machine {
+        crate::machine::begin(command);
+        inv.quiet = true;
+        inv.project_flags.quiet = true;
     }
 
     // ── Project / environment commands (no mandatory .aru path) ──────────
@@ -343,6 +352,45 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                 inv.backend,
             );
         }
+        "semver-check" => {
+            let mut start = None;
+            let mut baseline = None;
+            let mut write_baseline = None;
+            let mut arguments = inv.args[2..].iter();
+            while let Some(arg) = arguments.next() {
+                if arg == "--baseline" {
+                    baseline = arguments.next().map(PathBuf::from);
+                    if baseline.is_none() {
+                        fail_usage("--baseline requires a snapshot JSON path");
+                    }
+                } else if arg == "--write-baseline" {
+                    write_baseline = arguments.next().map(PathBuf::from);
+                    if write_baseline.is_none() {
+                        fail_usage("--write-baseline requires a snapshot JSON path");
+                    }
+                } else if arg.starts_with('-') {
+                    fail_usage(unknown_option_error(
+                        arg,
+                        Some("semver-check"),
+                        &["--baseline", "--write-baseline"],
+                    ));
+                } else if start.is_some() {
+                    fail_usage(
+                        "usage: arandu semver-check [package-path] [--baseline FILE] [--write-baseline FILE]",
+                    );
+                } else {
+                    start = Some(PathBuf::from(arg));
+                }
+            }
+            let start =
+                start.unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            return semver_check::cmd_semver_check(
+                &start,
+                &inv.project_flags,
+                baseline.as_deref(),
+                write_baseline.as_deref(),
+            );
+        }
         "test" => {
             test_runner::install_ctrlc_handler();
             if crate::daemon::eligible_test(&inv) {
@@ -373,6 +421,7 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                 &parsed.runner,
                 inv.data_layout,
                 parsed.doc_tests,
+                parsed.no_cache,
             );
         }
         "bench" => {
@@ -597,6 +646,22 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
             } else {
                 if inv.parallel {
                     fail_usage("--parallel is supported only for 'arandu check'");
+                }
+                if crate::daemon::eligible_run(&inv) {
+                    if let Some(result) = crate::daemon::try_run(
+                        &raw_args,
+                        inv.project_flags.color.should_color_stderr(),
+                        inv.project_flags.verbose,
+                    ) {
+                        return result;
+                    }
+                    if crate::daemon::required() {
+                        return Err(crate::cli_error::CliFailure::operational(
+                            "run through the project daemon",
+                            None,
+                            "ARANDU_DAEMON=require and the daemon could not serve this run",
+                        ));
+                    }
                 }
                 return run::cmd_project_run(
                     &start,

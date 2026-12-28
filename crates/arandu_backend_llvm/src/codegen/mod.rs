@@ -101,6 +101,7 @@ pub(super) struct ModuleEmitter<'a> {
     tbaa_nodes: RefCell<BTreeMap<Cow<'static, str>, usize>>,
     trap_helpers: RefCell<BTreeMap<String, arandu_middle::amir::TrapKind>>,
     alias_metadata: Option<&'a ProgramAliasMetadata>,
+    has_coroutines: bool,
 }
 
 pub(super) struct FuncEmitter<'a, 'm> {

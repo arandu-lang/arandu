@@ -9,6 +9,7 @@ use arandu_parser::ast_pool::AstPool;
 use super::super::TypeChecker;
 use super::block::check_void_block;
 
+pub(in crate::type_checker) use flow::extract_condition_facts;
 use flow::{
     check_defer_stmt, check_for_stmt, check_free_stmt, check_if_stmt, check_loop_control_stmt,
     check_while_stmt,

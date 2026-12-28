@@ -262,3 +262,25 @@ pub unsafe extern "C" fn ar_rt_condvar_notify_one(key: *const u8) {
 pub unsafe extern "C" fn ar_rt_condvar_notify_all(key: *const u8) {
     notify_monitor(key, true);
 }
+
+/// Safe internal wrapper over the 64-bucket `ParkingLot` for Rust-owned
+/// atomic sequence words. Callers must update `word` before notifying.
+pub(crate) fn wait_on_monitor_atomic(
+    word: &AtomicUsize,
+    seq: usize,
+    timeout: Option<std::time::Duration>,
+) -> i32 {
+    // SAFETY: a live Rust reference is non-null, aligned to `AtomicUsize`, and
+    // remains valid for the duration of this call.
+    unsafe { wait_on_monitor(std::ptr::from_ref(word).cast::<u8>(), seq, timeout) }
+}
+
+/// Safe internal wrapper waking the oldest waiter on `word`.
+pub(crate) fn notify_one_atomic(word: &AtomicUsize) {
+    notify_monitor(std::ptr::from_ref(word).cast::<u8>(), false);
+}
+
+/// Safe internal wrapper waking all waiters on `word`.
+pub(crate) fn notify_all_atomic(word: &AtomicUsize) {
+    notify_monitor(std::ptr::from_ref(word).cast::<u8>(), true);
+}

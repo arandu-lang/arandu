@@ -170,7 +170,9 @@ pub fn cmd_inspect(start: &Path, flags: &ProjectFlags, verify: bool) -> CliResul
 pub fn cmd_cache(args: &[String], project_flags: &ProjectFlags) -> CliResult {
     use arandu_package::cache;
     if args.len() < 3 {
-        fail_usage("usage: arandu cache <dir|inspect|verify|verify-tree|prune> [options]");
+        fail_usage(
+            "usage: arandu cache <dir|inspect|verify|verify-tree|prune|cas-inspect|cas-prune> [options]",
+        );
     }
     let layout = cache::resolve_cache_layout(project_flags.cache_dir.as_deref())
         .unwrap_or_else(|error| fail_usage(format!("error: {error}")));
@@ -179,6 +181,43 @@ pub fn cmd_cache(args: &[String], project_flags: &ProjectFlags) -> CliResult {
             fail_usage("usage: arandu cache dir [--cache-dir=<absolute-dir>]");
         }
         println!("{}", layout.root().display());
+        return Ok(CliSuccess::Done);
+    }
+    if args[2] == "cas-inspect" {
+        let cas = crate::incremental::cas::GlobalCas::at_layout(&layout);
+        let report = cas.inspect().unwrap_or_else(|error| {
+            fail_operational("inspect global CAS", None, error.to_string())
+        });
+        println!(
+            "entries={} bytes={} invalid={}",
+            report.entries, report.bytes, report.invalid
+        );
+        return Ok(CliSuccess::Done);
+    }
+    if args[2] == "cas-prune" {
+        let mut max_bytes: u64 = 500 * 1024 * 1024;
+        let mut dry_run = false;
+        for arg in &args[3..] {
+            if arg == "--dry-run" {
+                dry_run = true;
+            } else if let Some(val) = arg.strip_prefix("--max-bytes=") {
+                max_bytes = val.parse::<u64>().unwrap_or_else(|error| {
+                    fail_usage(format!("error: invalid --max-bytes value: {error}"))
+                });
+            } else {
+                fail_usage(
+                    "usage: arandu cache cas-prune [--max-bytes=<bytes>] [--dry-run] [--cache-dir=<absolute-dir>]",
+                );
+            }
+        }
+        let cas = crate::incremental::cas::GlobalCas::at_layout(&layout);
+        let report = cas
+            .prune(max_bytes, dry_run)
+            .unwrap_or_else(|error| fail_operational("prune global CAS", None, error.to_string()));
+        println!(
+            "removed={} bytes={} dry_run={}",
+            report.removed, report.bytes, report.dry_run
+        );
         return Ok(CliSuccess::Done);
     }
     let allow_dry_run = args[2] == "prune";
@@ -242,7 +281,9 @@ pub fn cmd_cache(args: &[String], project_flags: &ProjectFlags) -> CliResult {
             );
             Ok(CliSuccess::Done)
         }
-        _ => fail_usage("usage: arandu cache <dir|inspect|verify|verify-tree|prune> [options]"),
+        _ => fail_usage(
+            "usage: arandu cache <dir|inspect|verify|verify-tree|prune|cas-inspect|cas-prune> [options]",
+        ),
     }
 }
 

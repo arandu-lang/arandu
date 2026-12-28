@@ -122,9 +122,9 @@ pub fn local_symbols(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<Resol
         }
         Err(_) => ResolutionResult {
             is_cycle_fallback: false,
-            symbols: Arc::new(arandu_semantics::SymbolTable::default()),
-            resolved: Arc::new(arandu_semantics::ResolvedNames::default()),
-            docs: arandu_semantics::DocCommentMap::default(),
+            symbols: Arc::new(arandu_middle::SymbolTable::default()),
+            resolved: Arc::new(arandu_resolve::ResolvedNames::default()),
+            docs: arandu_middle::DocCommentMap::default(),
             diagnostics: vec![],
         },
     };

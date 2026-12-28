@@ -101,7 +101,7 @@ pub fn cmd_project_run(
         );
     }
 
-    use arandu_semantics::CodegenBackend;
+    use arandu_codegen::CodegenBackend;
     let output = {
         let backend = match arandu_backend_cranelift::CraneliftBackend::try_new() {
             Ok(b) => b,
@@ -129,14 +129,14 @@ pub fn cmd_project_run(
 }
 
 pub(super) fn execute_jit_main(
-    output: &impl arandu_semantics::CompiledCode,
-    amir: &arandu_semantics::amir::AmirProgram,
-    type_check: &arandu_semantics::TypeCheckResult,
+    output: &impl arandu_codegen::CompiledCode,
+    amir: &arandu_middle::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
     context_path: PathBuf,
     program_args: &[String],
     action: &'static str,
 ) -> Result<CliSuccess, CliFailure> {
-    use arandu_semantics::CompiledCode;
+    use arandu_codegen::CompiledCode;
 
     let mut has_main = false;
     let mut main_is_void = false;
@@ -146,7 +146,7 @@ pub(super) fn execute_jit_main(
             has_main = true;
             main_is_void = matches!(
                 type_check.type_info.type_interner.resolve(f.return_type),
-                arandu_semantics::types::ArType::Void
+                arandu_middle::types::ArType::Void
             );
             break;
         }
@@ -191,8 +191,8 @@ pub(super) fn execute_jit_main(
 }
 
 pub(super) fn execute_llvm_main(
-    amir: &arandu_semantics::amir::AmirProgram,
-    type_check: &arandu_semantics::TypeCheckResult,
+    amir: &arandu_middle::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
     context_path: PathBuf,
     cpu_config: &arandu_codegen::TargetCpuConfig,
     program_args: &[String],

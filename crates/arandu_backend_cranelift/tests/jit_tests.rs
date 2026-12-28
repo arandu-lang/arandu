@@ -3162,3 +3162,128 @@ fn cranelift_executes_inlined_multi_return_enum_struct_after_o1() {
     // i=0 => 3 + 4 = 7; i=1..9 => sum((i+3) + (i-3)) = sum(2i) = 2*(45) = 90 => total 97
     assert_eq!(observed, 97);
 }
+
+#[test]
+fn jit_slp_f32x4_matches_o0_and_o2() {
+    let src = r#"
+func vec4_poly(x0: f32, x1: f32, x2: f32, x3: f32, s: f32, t: f32, u: f32, v: f32): f32 {
+    let a0 = x0 * s + t
+    let a1 = x1 * s + t
+    let a2 = x2 * s + t
+    let a3 = x3 * s + t
+    let b0 = a0 * u + v
+    let b1 = a1 * u + v
+    let b2 = a2 * u + v
+    let b3 = a3 * u + v
+    let c0 = b0 * s + t
+    let c1 = b1 * s + t
+    let c2 = b2 * s + t
+    let c3 = b3 * s + t
+    return (c0 + c1) + (c2 + c3)
+}
+
+func main_slp(): i32 {
+    let mut i: i32 = 0
+    let mut acc: f32 = 0.0
+    while i < 4 {
+        let f: f32 = i as f32
+        acc = acc + vec4_poly(f, f + 1.0, f + 2.0, f + 3.0, 2.0, 1.0, 1.5, 0.5)
+        i = i + 1
+    }
+    return acc as i32
+}
+"#;
+    let run_at = |level: arandu_mir::OptLevel| -> (i32, bool) {
+        let (mut amir, symbols, info) = compile_src(src);
+        arandu_mir::optimize_amir_checked_with_level(
+            &mut amir,
+            &symbols,
+            &info.type_interner,
+            level,
+        )
+        .expect("optimize");
+        let vectorized = amir.funcs.iter().any(|f| {
+            f.stmts.payloads.iter().any(|s| {
+                matches!(
+                    s,
+                    arandu_semantics::amir::AmirStmt::Assign {
+                        rhs: arandu_semantics::amir::AmirRvalue::VectorOp { .. },
+                        ..
+                    }
+                )
+            })
+        });
+        let module = backend_for_test().compile(&amir, &symbols, &info).unwrap();
+        let f: unsafe extern "C" fn() -> i32 = unsafe { module.get_fn("main_slp").unwrap() };
+        (unsafe { f() }, vectorized)
+    };
+
+    let (o0_val, o0_vec) = run_at(arandu_mir::OptLevel::O0);
+    let (o2_val, o2_vec) = run_at(arandu_mir::OptLevel::O2);
+    assert!(!o0_vec);
+    assert!(o2_vec, "expected SlpVectorizePass to emit VectorOp at O2");
+    assert_eq!(o2_val, o0_val);
+}
+
+#[test]
+fn jit_loop_vectorize_i32x4_reduction_matches_o0_and_o2() {
+    let src = r#"
+extern "arandu-intrinsic" {
+    func sliceLen<T>(source: []T): usize
+}
+
+func sum_slice(a: []i32): i32 {
+    let mut i: usize = 0 as usize
+    let mut acc: i32 = 0
+    while i < unsafe { sliceLen<i32>(a) } {
+        acc = acc + a[i]
+        i = i + (1 as usize)
+    }
+    return acc
+}
+
+func sum_first_n(n: i32): i32 {
+    let arr: [16]i32 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    let s: []i32 = arr[0..n]
+    return sum_slice(s)
+}
+"#;
+    let run_at = |level: arandu_mir::OptLevel| -> (Vec<i32>, bool) {
+        let (mut amir, symbols, info) = compile_src(src);
+        arandu_mir::optimize_amir_checked_with_level(
+            &mut amir,
+            &symbols,
+            &info.type_interner,
+            level,
+        )
+        .expect("optimize");
+        let vectorized = amir.funcs.iter().any(|f| {
+            f.stmts.payloads.iter().any(|s| {
+                matches!(
+                    s,
+                    arandu_semantics::amir::AmirStmt::Assign {
+                        rhs: arandu_semantics::amir::AmirRvalue::VectorReduce { .. },
+                        ..
+                    }
+                )
+            })
+        });
+        let module = backend_for_test().compile(&amir, &symbols, &info).unwrap();
+        let f: unsafe extern "C" fn(i32) -> i32 = unsafe { module.get_fn("sum_first_n").unwrap() };
+        let outs = [0, 1, 3, 4, 5, 11, 16]
+            .into_iter()
+            .map(|n| unsafe { f(n) })
+            .collect();
+        (outs, vectorized)
+    };
+
+    let (o0_vals, o0_vec) = run_at(arandu_mir::OptLevel::O0);
+    let (o2_vals, o2_vec) = run_at(arandu_mir::OptLevel::O2);
+    assert!(!o0_vec);
+    assert!(
+        o2_vec,
+        "expected LoopVectorizePass to emit VectorReduce at O2"
+    );
+    assert_eq!(o0_vals, vec![0, 1, 6, 10, 15, 66, 136]);
+    assert_eq!(o2_vals, o0_vals);
+}

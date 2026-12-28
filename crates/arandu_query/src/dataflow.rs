@@ -9,6 +9,7 @@ use crate::{ArandCompilerDb, SourceFile};
 use arandu_middle::amir::{AmirFunc, BlockId};
 use arandu_middle::{Diagnostic, SymbolId};
 mod ide;
+pub use ide::verify_file_bounds_checks;
 
 /// Compact, hash-stable summary of block-local dataflow.
 ///
@@ -179,7 +180,7 @@ pub fn file_func_symbols(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<V
     let declarations = crate::passes::declaration_signatures(db, file);
     let parsed = crate::passes::parse(db, file);
     let mut ids = match &**parsed {
-        Ok(program) => arandu_semantics::free_func_symbols(program, &declarations.resolved)
+        Ok(program) => arandu_typeck::free_func_symbols(program, &declarations.resolved)
             .into_iter()
             .filter(|symbol| !declarations.type_info.generic_params.contains_key(symbol))
             .collect::<Vec<_>>(),
@@ -505,12 +506,12 @@ fn validate_attributes(
     program: &arandu_parser::Program,
     resolved: &arandu_resolve::ResolvedNames,
     item_sym: SymbolId,
-    signatures: &arandu_semantics::TypeCheckResult,
+    signatures: &arandu_typeck::TypeCheckResult,
 ) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     for decl_id in &program.decls {
         let decl = program.pool.decl(*decl_id);
-        let matches = arandu_semantics::primary_def_key(decl)
+        let matches = arandu_typeck::primary_def_key(decl)
             .is_some_and(|key| resolved.definitions.get(&key) == Some(&item_sym))
             || matches!(
                 decl,

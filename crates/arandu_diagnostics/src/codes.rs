@@ -12,6 +12,7 @@ use std::fmt;
 /// | `O`    | Ownership / move checker |
 /// | `W`    | Warnings / linting |
 /// | `U`    | Unimplemented / future features |
+/// | `V`    | Verification / contracts |
 /// | `ICE`  | Internal compiler error |
 ///
 /// **Single source of truth** for which codes exist: this enum (plus
@@ -204,6 +205,24 @@ pub enum DiagCode {
     // ── Unimplemented (U) ──
     U001FeatureNotSupported,
 
+    // ── Verification & Contracts (V) ──
+    /// A call site failed to prove the callee's `requires` precondition.
+    V001PreconditionNotProven,
+    /// A function return path failed to prove its `ensures` postcondition.
+    V002PostconditionNotProven,
+    /// A loop `invariant` clause was not established upon loop entry.
+    V003LoopInvariantNotEstablished,
+    /// A loop `invariant` clause was not preserved across a loop iteration.
+    V004LoopInvariantNotPreserved,
+    /// A static assertion, `prove` obligation, or AoRTE check failed.
+    V005StaticAssertionFailed,
+    /// A contract expression violated purity or allocation restrictions.
+    V006ImpureContractExpression,
+    /// Executable runtime code attempted to read a `ghost` or `@Spec` value.
+    V007GhostValueInRuntime,
+    /// The verification solver hit its resource limit (`rlimit`/fuel).
+    V008SolverResourceLimit,
+
     // ── Internal Compiler Errors (ICE) ──
     ICELX001,
     ICEP001,
@@ -341,6 +360,14 @@ impl DiagCode {
             W009CapturedCopyNeverRead,
             W010LargeImplicitCopy,
             U001FeatureNotSupported,
+            V001PreconditionNotProven,
+            V002PostconditionNotProven,
+            V003LoopInvariantNotEstablished,
+            V004LoopInvariantNotPreserved,
+            V005StaticAssertionFailed,
+            V006ImpureContractExpression,
+            V007GhostValueInRuntime,
+            V008SolverResourceLimit,
             ICELX001,
             ICEP001,
             ICEN001,
@@ -530,6 +557,14 @@ impl DiagCode {
             DiagCode::W009CapturedCopyNeverRead => "W009",
             DiagCode::W010LargeImplicitCopy => "W010",
             DiagCode::U001FeatureNotSupported => "U001",
+            DiagCode::V001PreconditionNotProven => "V001",
+            DiagCode::V002PostconditionNotProven => "V002",
+            DiagCode::V003LoopInvariantNotEstablished => "V003",
+            DiagCode::V004LoopInvariantNotPreserved => "V004",
+            DiagCode::V005StaticAssertionFailed => "V005",
+            DiagCode::V006ImpureContractExpression => "V006",
+            DiagCode::V007GhostValueInRuntime => "V007",
+            DiagCode::V008SolverResourceLimit => "V008",
             DiagCode::ICELX001 => "ICE-LX-001",
             DiagCode::ICEP001 => "ICE-P-001",
             DiagCode::ICEN001 => "ICE-N-001",

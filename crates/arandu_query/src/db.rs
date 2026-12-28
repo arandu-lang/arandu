@@ -57,8 +57,16 @@ pub trait ArandCompilerDb: salsa::Database {
             .expect("target_config requires DatabaseImpl")
             .target_config()
     }
+
+    /// Salsa input controlling memory fallback policy (`--no-generational-fallback`).
+    fn memory_policy_config(&self) -> MemoryPolicyConfig {
+        self.as_db_impl()
+            .expect("memory_policy_config requires DatabaseImpl")
+            .memory_policy_config()
+    }
 }
 
+pub use arandu_middle::db::MemoryPolicyConfig;
 pub use arandu_middle::db::SourceFile;
 pub use arandu_middle::db::TargetConfig;
 
@@ -87,6 +95,7 @@ pub struct DatabaseImpl {
     package_modules: Arc<RwLock<Option<PackageModuleMap>>>,
     /// Compilation target Salsa input (default: host layout). See [`Self::set_target_config`].
     target_config: Arc<RwLock<Option<TargetConfig>>>,
+    memory_policy_config: Arc<RwLock<Option<MemoryPolicyConfig>>>,
     ctfe_config: Arc<RwLock<Option<crate::ctfe::CtfeConfig>>>,
     /// Stable Salsa input bumped on every resolution-config change so queries
     /// that ran before configuration invalidate. See [`ResolutionEpoch`].
@@ -111,6 +120,7 @@ impl Clone for DatabaseImpl {
             module_roots: Arc::clone(&self.module_roots),
             package_modules: Arc::clone(&self.package_modules),
             target_config: Arc::clone(&self.target_config),
+            memory_policy_config: Arc::clone(&self.memory_policy_config),
             ctfe_config: Arc::clone(&self.ctfe_config),
             resolution_epoch: Arc::clone(&self.resolution_epoch),
             #[cfg(test)]
@@ -158,12 +168,16 @@ impl DatabaseImpl {
             module_roots: Arc::new(RwLock::new(None)),
             package_modules: Arc::new(RwLock::new(None)),
             target_config: Arc::new(RwLock::new(None)),
+            memory_policy_config: Arc::new(RwLock::new(None)),
             ctfe_config: Arc::new(RwLock::new(None)),
             resolution_epoch: Arc::new(RwLock::new(None)),
             #[cfg(test)]
             fingerprint_scope: crate::fingerprint::oracle::next_scope(),
         };
         db.set_target_config(DataLayout::host());
+        db.set_no_generational_fallback(
+            arandu_base::NO_GENERATIONAL_FALLBACK.load(std::sync::atomic::Ordering::Relaxed),
+        );
         db.set_ctfe_limits(crate::ctfe::CtfeLimits::default());
         db.ensure_resolution_epoch();
         db
@@ -185,12 +199,16 @@ impl DatabaseImpl {
             module_roots: Arc::new(RwLock::new(None)),
             package_modules: Arc::new(RwLock::new(None)),
             target_config: Arc::new(RwLock::new(None)),
+            memory_policy_config: Arc::new(RwLock::new(None)),
             ctfe_config: Arc::new(RwLock::new(None)),
             resolution_epoch: Arc::new(RwLock::new(None)),
             #[cfg(test)]
             fingerprint_scope: crate::fingerprint::oracle::next_scope(),
         };
         db.set_target_config(DataLayout::host());
+        db.set_no_generational_fallback(
+            arandu_base::NO_GENERATIONAL_FALLBACK.load(std::sync::atomic::Ordering::Relaxed),
+        );
         db.set_ctfe_limits(crate::ctfe::CtfeLimits::default());
         db.ensure_resolution_epoch();
         (db, log)
@@ -367,6 +385,38 @@ impl DatabaseImpl {
                 *slot = Some(input);
             }
         }
+    }
+
+    /// Set whether implicit generational fallback (`O004`) is promoted to an error.
+    /// Changing this invalidates tracked escape/diagnostic queries on a warm database.
+    pub fn set_no_generational_fallback(&mut self, no_fallback: bool) {
+        let existing = *self
+            .memory_policy_config
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        match existing {
+            Some(input) => {
+                input.set_no_generational_fallback(self).to(no_fallback);
+            }
+            None => {
+                let input = MemoryPolicyConfig::new(self, no_fallback);
+                *self
+                    .memory_policy_config
+                    .write()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(input);
+            }
+        }
+    }
+
+    /// Registered Salsa input for memory fallback policy.
+    #[must_use]
+    pub fn memory_policy_config(&self) -> MemoryPolicyConfig {
+        *self
+            .memory_policy_config
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .expect("MemoryPolicyConfig input is initialized by DatabaseImpl::new/with_rebuild_log")
     }
 
     /// Change public CTFE policy before querying (drop snapshots before writes).

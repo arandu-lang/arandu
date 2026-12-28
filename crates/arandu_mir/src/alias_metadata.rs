@@ -40,6 +40,20 @@ pub fn compute_program_alias_metadata_with_types(
     interner: &TypeInterner,
     types: Option<&dyn StructLayoutProvider>,
 ) -> ProgramAliasMetadata {
+    compute_program_alias_metadata_with_seed(program, symbols, interner, types, &BTreeMap::new())
+}
+
+/// Like [`compute_program_alias_metadata_with_types`], additionally seeding
+/// `known_attrs` with previously computed per-instance summaries (e.g. from
+/// Salsa `instance_opt_summary`) for external/pre-summarized callees.
+#[must_use]
+pub fn compute_program_alias_metadata_with_seed(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    types: Option<&dyn StructLayoutProvider>,
+    seed_attrs: &BTreeMap<SymbolId, FuncMemoryAttrs>,
+) -> ProgramAliasMetadata {
     use std::collections::BTreeSet;
 
     let mut funcs_by_sym: BTreeMap<SymbolId, &AmirFunc> = BTreeMap::new();
@@ -119,7 +133,7 @@ pub fn compute_program_alias_metadata_with_types(
 
     // Process SCCs bottom-up (callees before callers); functions in cycles stay conservative
     // because intra-SCC peers are not in `known_attrs` yet.
-    let mut known_attrs: BTreeMap<SymbolId, FuncMemoryAttrs> = BTreeMap::new();
+    let mut known_attrs: BTreeMap<SymbolId, FuncMemoryAttrs> = seed_attrs.clone();
     let mut funcs = BTreeMap::new();
     for component in sccs_top_down.into_iter().rev() {
         let mut scc_results = Vec::with_capacity(component.len());
@@ -142,6 +156,27 @@ pub fn compute_program_alias_metadata_with_types(
     }
 
     ProgramAliasMetadata { funcs }
+}
+
+/// Computes whole-function memory attributes for a single AMIR function without
+/// requiring a whole-program call graph (used by per-instance Salsa summaries).
+#[must_use]
+pub fn compute_single_func_memory_attrs(
+    func: &AmirFunc,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    types: Option<&dyn StructLayoutProvider>,
+    literal_pool: &AmirLiteralPool,
+) -> FuncMemoryAttrs {
+    compute_func_alias_metadata(
+        func,
+        symbols,
+        interner,
+        types,
+        literal_pool,
+        &BTreeMap::new(),
+    )
+    .memory_attrs
 }
 
 fn operand_mentions_holder(

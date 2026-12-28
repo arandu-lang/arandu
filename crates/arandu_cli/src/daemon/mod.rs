@@ -12,7 +12,7 @@ mod endpoint;
 mod protocol;
 #[cfg(any(unix, windows))]
 mod server;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod test_server;
 
 use crate::args::CliInvocation;
@@ -50,6 +50,30 @@ pub fn eligible(invocation: &CliInvocation) -> bool {
         && invocation.z_flags.is_empty()
         && !invocation.watch
         && !invocation.no_daemon
+        && !invocation.machine
+        && match requested.as_deref() {
+            Some("0") => false,
+            Some("1" | "require") => true,
+            _ => default,
+        }
+}
+
+/// Whether this invocation may go through the warm build daemon to run a
+/// project binary: `arandu run` on Unix or Windows with the default Cranelift
+/// backend, without `-Z` switches, `--watch`, `--no-daemon`, or `--machine`.
+pub fn eligible_run(invocation: &CliInvocation) -> bool {
+    let requested = std::env::var("ARANDU_DAEMON").ok();
+    let default = std::env::var_os("CI").is_none_or(|value| value.is_empty());
+    cfg!(any(unix, windows))
+        && invocation
+            .args
+            .get(1)
+            .is_some_and(|command| command == "run")
+        && invocation.backend != crate::args::RunBackend::Llvm
+        && invocation.z_flags.is_empty()
+        && !invocation.watch
+        && !invocation.no_daemon
+        && !invocation.machine
         && match requested.as_deref() {
             Some("0") => false,
             Some("1" | "require") => true,
@@ -58,12 +82,16 @@ pub fn eligible(invocation: &CliInvocation) -> bool {
 }
 
 /// Whether this invocation may go through the warm test daemon: `arandu test`
-/// on Unix, without `-Z` switches, `--watch`, `--no-daemon`, `--doc`, or
-/// `--harness-child`, respecting `ARANDU_DAEMON` / `CI`.
+/// on Unix or Windows, without `-Z` switches, `--watch`, `--no-daemon`, `--doc`,
+/// or `--harness-child`, respecting `ARANDU_DAEMON` / `CI`.
 pub fn eligible_test(invocation: &CliInvocation) -> bool {
     let requested = std::env::var("ARANDU_DAEMON").ok();
-    let default = std::env::var_os("CI").is_none_or(|value| value.is_empty());
-    cfg!(unix)
+    let ci = std::env::var_os("CI").is_some_and(|value| !value.is_empty());
+    eligible_test_with_env(invocation, requested.as_deref(), ci)
+}
+
+fn eligible_test_with_env(invocation: &CliInvocation, requested: Option<&str>, ci: bool) -> bool {
+    cfg!(any(unix, windows))
         && invocation
             .args
             .get(1)
@@ -71,15 +99,16 @@ pub fn eligible_test(invocation: &CliInvocation) -> bool {
         && invocation.z_flags.is_empty()
         && !invocation.watch
         && !invocation.no_daemon
+        && !invocation.machine
         && !invocation
             .args
             .iter()
             .skip(2)
             .any(|arg| matches!(arg.as_str(), "--doc" | "--harness-child"))
-        && match requested.as_deref() {
+        && match requested {
             Some("0") => false,
             Some("1" | "require") => true,
-            _ => default,
+            _ => !ci,
         }
 }
 
@@ -191,10 +220,35 @@ pub fn try_build(raw_args: &[String], color: bool, verbose: bool) -> Option<CliR
     }
 }
 
+/// Runs a project via the warm build daemon (building in-daemon and executing
+/// the resulting native binary as a child process). `None` falls back to batch.
+pub fn try_run(raw_args: &[String], color: bool, verbose: bool) -> Option<CliResult> {
+    #[cfg(any(unix, windows))]
+    {
+        let result = client::run(raw_args, color);
+        if verbose {
+            eprintln!(
+                "{}",
+                if result.is_some() {
+                    "[daemon] built and ran via the project daemon"
+                } else {
+                    "[daemon] unavailable for this run; running in this process"
+                }
+            );
+        }
+        result
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (raw_args, color, verbose);
+        None
+    }
+}
+
 /// Runs `arandu test` through the warm project test daemon, starting one when
 /// none serves it. `None` falls back to batch execution.
 pub fn try_test(raw_args: &[String], color: bool, verbose: bool) -> Option<CliResult> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let result = client::test(raw_args, color);
         if verbose {
@@ -209,7 +263,7 @@ pub fn try_test(raw_args: &[String], color: bool, verbose: bool) -> Option<CliRe
         }
         result
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (raw_args, color, verbose);
         None
@@ -233,15 +287,15 @@ pub fn serve(args: &[String]) -> CliResult {
 
 /// `arandu __test-daemon <root> <socket>`: serves `arandu test` of `root` until idle.
 pub fn serve_test(args: &[String]) -> CliResult {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         test_server::serve(args)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = args;
         Err(crate::cli_error::CliFailure::usage(
-            "the warm test daemon runs on Unix only",
+            "the warm test daemon runs on Unix and Windows only",
         ))
     }
 }
@@ -280,8 +334,32 @@ mod client {
     #[derive(Clone, Copy)]
     enum ServiceKind {
         Build,
-        #[cfg(unix)]
+        /// Shares the wire protocol, identity check, and Unix/Windows transport
+        /// with `Build`, while keeping a separate single-threaded process
+        /// (`__test-daemon`) so Copy-on-Write `fork()` in `run_cases_fast_unix`
+        /// remains POSIX-safe on Unix.
         Test,
+    }
+
+    impl ServiceKind {
+        fn socket_path(self, root: &Path) -> std::io::Result<PathBuf> {
+            match self {
+                Self::Build => endpoint::socket_path(root),
+                Self::Test => endpoint::test_socket_path(root),
+            }
+        }
+
+        fn spawn(
+            self,
+            executable: &Path,
+            root: &Path,
+            socket: &Path,
+        ) -> std::io::Result<endpoint::SpawnedDaemon> {
+            match self {
+                Self::Build => endpoint::spawn_daemon(executable, root, socket),
+                Self::Test => endpoint::spawn_test_daemon(executable, root, socket),
+            }
+        }
     }
 
     fn project_root(cwd: &Path, args: &[String]) -> Option<PathBuf> {
@@ -294,7 +372,6 @@ mod client {
         std::fs::canonicalize(discovery.path.parent()?).ok()
     }
 
-    #[cfg(unix)]
     fn test_project_root(cwd: &Path, args: &[String]) -> Option<PathBuf> {
         let inv = crate::args::parse_invocation(args.to_vec());
         let parsed = crate::commands::test::parse_test_args(&inv, cwd).ok()?;
@@ -302,12 +379,11 @@ mod client {
         std::fs::canonicalize(discovery.path.parent()?).ok()
     }
 
-    #[cfg(unix)]
     pub(super) fn test(raw_args: &[String], color: bool) -> Option<CliResult> {
         let identity = super::identity().ok()?;
         let cwd = std::env::current_dir().ok()?;
         let root = test_project_root(&cwd, raw_args)?;
-        let socket = endpoint::test_socket_path(&root).ok()?;
+        let socket = ServiceKind::Test.socket_path(&root).ok()?;
         let request = Request::Test {
             identity,
             cwd,
@@ -320,11 +396,28 @@ mod client {
         send_request(&root, &socket, &request, ServiceKind::Test, SILENCE)
     }
 
+    pub(super) fn run(raw_args: &[String], color: bool) -> Option<CliResult> {
+        let identity = super::identity().ok()?;
+        let cwd = std::env::current_dir().ok()?;
+        let root = project_root(&cwd, raw_args)?;
+        let socket = ServiceKind::Build.socket_path(&root).ok()?;
+        let request = Request::Run {
+            identity,
+            cwd,
+            args: raw_args.to_vec(),
+            style: RenderStyle {
+                color,
+                width: terminal_width(),
+            },
+        };
+        send_request(&root, &socket, &request, ServiceKind::Build, SILENCE)
+    }
+
     pub(super) fn build(raw_args: &[String], color: bool) -> Option<CliResult> {
         let identity = super::identity().ok()?;
         let cwd = std::env::current_dir().ok()?;
         let root = project_root(&cwd, raw_args)?;
-        let socket = endpoint::socket_path(&root).ok()?;
+        let socket = ServiceKind::Build.socket_path(&root).ok()?;
         let request = Request::Build {
             identity,
             cwd,
@@ -399,7 +492,6 @@ mod client {
             };
             if !accepted {
                 accepted = true;
-                #[cfg(unix)]
                 if matches!(kind, ServiceKind::Test) {
                     // Single-threaded test compilation is fork-safe and may take
                     // longer than `SILENCE` on large projects (especially in debug
@@ -407,8 +499,6 @@ mod client {
                     // the daemon crashes instead of spuriously restarting tests.
                     let _ = stream.set_read_timeout(None);
                 }
-                #[cfg(not(unix))]
-                let _ = kind;
             }
             match response {
                 Response::Heartbeat => {}
@@ -437,11 +527,7 @@ mod client {
             return Some(stream);
         }
         let executable = std::env::current_exe().ok()?;
-        let mut child = match kind {
-            ServiceKind::Build => endpoint::spawn_daemon(&executable, root, socket).ok()?,
-            #[cfg(unix)]
-            ServiceKind::Test => endpoint::spawn_test_daemon(&executable, root, socket).ok()?,
-        };
+        let mut child = kind.spawn(&executable, root, socket).ok()?;
         let deadline = Instant::now() + SPAWN_WAIT;
         while Instant::now() < deadline {
             if let Ok(stream) = endpoint::connect(socket) {
@@ -505,30 +591,83 @@ mod client {
         let Ok(identity) = super::identity() else {
             return Ok(CliSuccess::Done);
         };
-        if let Ok(socket) = endpoint::socket_path(&root)
-            && let Ok(mut stream) = endpoint::connect(&socket)
-            && endpoint::peer_is_owner(&stream)
-        {
-            let _ = write_frame(
-                &mut stream,
-                &Request::Shutdown {
-                    identity: identity.clone(),
-                },
-            );
-            // The daemon closes the connection once it has stopped listening.
-            let _ = stream.set_read_timeout(Some(SPAWN_WAIT));
-            let _ = read_frame::<Response>(&mut stream);
-        }
-        #[cfg(unix)]
-        if let Ok(socket) = endpoint::test_socket_path(&root)
-            && let Ok(mut stream) = endpoint::connect(&socket)
-            && endpoint::peer_is_owner(&stream)
-        {
-            let _ = write_frame(&mut stream, &Request::Shutdown { identity });
-            let _ = stream.set_read_timeout(Some(SPAWN_WAIT));
-            let _ = read_frame::<Response>(&mut stream);
+        for kind in [ServiceKind::Build, ServiceKind::Test] {
+            if let Ok(socket) = kind.socket_path(&root)
+                && let Ok(mut stream) = endpoint::connect(&socket)
+                && endpoint::peer_is_owner(&stream)
+            {
+                let _ = write_frame(
+                    &mut stream,
+                    &Request::Shutdown {
+                        identity: identity.clone(),
+                    },
+                );
+                // The daemon closes the connection once it has stopped listening.
+                let _ = stream.set_read_timeout(Some(SPAWN_WAIT));
+                let _ = read_frame::<Response>(&mut stream);
+            }
         }
         Ok(CliSuccess::Done)
+    }
+
+    #[cfg(test)]
+    mod common_tests {
+        use super::*;
+
+        #[test]
+        fn build_and_test_socket_paths_are_distinct() {
+            let root = std::env::temp_dir();
+            let build = ServiceKind::Build.socket_path(&root).expect("build socket");
+            let test = ServiceKind::Test.socket_path(&root).expect("test socket");
+            assert_ne!(build, test);
+        }
+
+        #[test]
+        fn eligible_test_accepts_normal_and_rejects_excluded_flags() {
+            let mk = |args: &[&str]| {
+                crate::args::parse_invocation(args.iter().map(|s| (*s).to_string()))
+            };
+            assert!(super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                None,
+                true
+            ));
+            assert!(super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                Some("1"),
+                true
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test"]),
+                Some("0"),
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--doc"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--no-daemon"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--watch"]),
+                None,
+                false
+            ));
+            assert!(!super::super::eligible_test_with_env(
+                &mk(&["arandu", "test", "--harness-child"]),
+                None,
+                false
+            ));
+        }
     }
 
     #[cfg(all(test, unix))]
@@ -597,6 +736,37 @@ mod client {
                 matches!(result, Some(Exchange::Done(Err(_)))),
                 "lost daemon after output must error instead of returning None (silent restart)"
             );
+        }
+
+        #[test]
+        fn eligible_run_respects_flags_and_backend() {
+            let base = crate::args::parse_invocation(vec!["arandu".into(), "run".into()]);
+            assert_eq!(
+                super::super::eligible_run(&base),
+                std::env::var("ARANDU_DAEMON").ok().as_deref() == Some("1")
+                    || std::env::var("ARANDU_DAEMON").ok().as_deref() == Some("require")
+                    || (std::env::var("ARANDU_DAEMON").ok().as_deref() != Some("0")
+                        && std::env::var_os("CI").is_none_or(|v| v.is_empty()))
+            );
+            let no_daemon = crate::args::parse_invocation(vec![
+                "arandu".into(),
+                "run".into(),
+                "--no-daemon".into(),
+            ]);
+            assert!(!super::super::eligible_run(&no_daemon));
+            let machine = crate::args::parse_invocation(vec![
+                "arandu".into(),
+                "run".into(),
+                "--machine".into(),
+            ]);
+            assert!(!super::super::eligible_run(&machine));
+            let llvm = crate::args::parse_invocation(vec![
+                "arandu".into(),
+                "run".into(),
+                "-b".into(),
+                "llvm".into(),
+            ]);
+            assert!(!super::super::eligible_run(&llvm));
         }
     }
 }

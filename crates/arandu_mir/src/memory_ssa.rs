@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use crate::SymbolTable;
 use crate::alias_analysis::PlaceAliasAnalysis;
 use crate::amir::{AmirFunc, AmirPlace, BlockId, Dominators, InstrId};
-use crate::memory_effects::stmt_memory_effects;
+use crate::memory_effects::stmt_memory_effects_with_summaries;
 
 /// Bounded step budget for clobber queries across Def chains and Phis.
 const MAX_CLOBBER_WALK_STEPS: usize = 64;
@@ -83,6 +83,18 @@ impl MemorySsa {
     /// Constructs a validated virtual `MemorySSA` graph over `func`.
     #[must_use]
     pub fn build(func: &AmirFunc, doms: &Dominators, symbols: Option<&SymbolTable>) -> Self {
+        Self::build_with_summaries(func, doms, symbols, None)
+    }
+
+    /// Constructs a validated virtual `MemorySSA` graph using interprocedural
+    /// alias/memory summaries for direct user calls.
+    #[must_use]
+    pub fn build_with_summaries(
+        func: &AmirFunc,
+        doms: &Dominators,
+        symbols: Option<&SymbolTable>,
+        summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+    ) -> Self {
         let n_blocks = func.blocks.len();
         let mut nodes = vec![MemoryNode::LiveOnEntry];
         let mut block_phis = vec![None; n_blocks];
@@ -107,9 +119,11 @@ impl MemorySsa {
             if doms.immediate_dominator(bid).is_none() {
                 continue;
             }
-            let has_write = func
-                .block_stmts(bid)
-                .any(|stmt| stmt_memory_effects(stmt, symbols).global.writes());
+            let has_write = func.block_stmts(bid).any(|stmt| {
+                stmt_memory_effects_with_summaries(stmt, symbols, summaries)
+                    .global
+                    .writes()
+            });
             if has_write {
                 *def_flag = true;
                 worklist.push(bid);
@@ -176,7 +190,11 @@ impl MemorySsa {
                     }
 
                     for stmt_id in func.block_stmt_ids(bid) {
-                        let eff = stmt_memory_effects(func.stmt(stmt_id), symbols);
+                        let eff = stmt_memory_effects_with_summaries(
+                            func.stmt(stmt_id),
+                            symbols,
+                            summaries,
+                        );
                         if eff.global.reads() {
                             stmt_use.insert(stmt_id, cur_ver);
                             uses.push(MemoryUse {
@@ -252,6 +270,20 @@ impl MemorySsa {
         alias: &PlaceAliasAnalysis,
         symbols: Option<&SymbolTable>,
     ) -> ClobberResult {
+        self.find_clobbering_def_with_summaries(func, start, place, alias, symbols, None)
+    }
+
+    /// Like [`Self::find_clobbering_def`], refining user calls via `summaries`.
+    #[must_use]
+    pub fn find_clobbering_def_with_summaries(
+        &self,
+        func: &AmirFunc,
+        start: MemoryVersionId,
+        place: &AmirPlace,
+        alias: &PlaceAliasAnalysis,
+        symbols: Option<&SymbolTable>,
+        summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+    ) -> ClobberResult {
         let mut cur = start;
         let mut visited: SmallVec<[MemoryVersionId; 8]> = SmallVec::new();
 
@@ -272,11 +304,12 @@ impl MemorySsa {
                     stmt,
                     clobbers_prev,
                 } => {
-                    let mod_ref = crate::memory_effects::stmt_mod_ref_place(
+                    let mod_ref = crate::memory_effects::stmt_mod_ref_place_with_summaries(
                         func.stmt(*stmt),
                         place,
                         alias,
                         symbols,
+                        summaries,
                     );
                     if mod_ref.writes() {
                         return ClobberResult::Def {

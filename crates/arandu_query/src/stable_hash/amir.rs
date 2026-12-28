@@ -1,6 +1,6 @@
 //! AMIR program, function, and CTFE hashes.
 
-use arandu_semantics::amir::AmirProgram;
+use arandu_middle::amir::AmirProgram;
 use blake3::Hasher;
 
 use super::nodes::{

@@ -66,6 +66,20 @@ pub fn return_is_dual_locus_carrier(
     type_is_borrow_carrier(func.return_type, interner, type_info)
 }
 
+/// Returns `true` if `func` contains any `TaskArena` operation
+/// (`ArenaAlloc`, `ArenaCheckpoint`, or `ArenaRewind`).
+#[must_use]
+pub fn func_uses_task_arena(func: &AmirFunc) -> bool {
+    func.stmts.payloads.iter().any(|stmt| match stmt {
+        AmirStmt::ArenaRewind(_) => true,
+        AmirStmt::Assign { rhs, .. } => matches!(
+            rhs,
+            AmirRvalue::ArenaAlloc { .. } | AmirRvalue::ArenaCheckpoint
+        ),
+        _ => false,
+    })
+}
+
 /// Returns `true` if `local` in `func` has already been promoted to `TaskArena`
 /// by an earlier invocation of [`apply_dual_locus_promotion`].
 #[must_use]

@@ -163,7 +163,7 @@ pub fn rename_occurrences(
 fn semantic_symbol_at(
     db: &dyn ArandCompilerDb,
     source: SourceFile,
-    checked: &arandu_semantics::TypeCheckResult,
+    checked: &arandu_typeck::TypeCheckResult,
     offset: u32,
 ) -> Option<SymbolId> {
     occurrence_at(&checked.resolved.definitions, offset)
@@ -187,7 +187,7 @@ fn occurrence_at(
 fn expression_symbol_at(
     db: &dyn ArandCompilerDb,
     source: SourceFile,
-    checked: &arandu_semantics::TypeCheckResult,
+    checked: &arandu_typeck::TypeCheckResult,
     offset: u32,
 ) -> Option<SymbolId> {
     let program = passes::parse(db, source);

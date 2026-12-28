@@ -1,8 +1,6 @@
-use crate::NO_GENERATIONAL_FALLBACK;
 use crate::Span;
 use crate::amir::{BlockId, LocalId};
 use arandu_middle::types::ReturnBorrowSummary;
-use std::sync::atomic::Ordering;
 
 /// How a reference escapes the current function's static window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +45,7 @@ impl Default for EscapeCheckOptions {
 
 impl EscapeCheckOptions {
     #[must_use]
-    pub fn effective_no_fallback(&self) -> bool {
-        self.no_fallback || NO_GENERATIONAL_FALLBACK.load(Ordering::Relaxed)
+    pub const fn effective_no_fallback(&self) -> bool {
+        self.no_fallback
     }
 }

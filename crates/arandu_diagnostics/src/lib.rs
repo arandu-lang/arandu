@@ -360,9 +360,19 @@ mod tests {
             (DiagCode::O001UseAfterMove, "O001"),
             (DiagCode::W001VariableAssignedNotUsed, "W001"),
             (DiagCode::U001FeatureNotSupported, "U001"),
+            (DiagCode::V001PreconditionNotProven, "V001"),
+            (DiagCode::V006ImpureContractExpression, "V006"),
             (DiagCode::ICELX001, "ICE-LX-001"),
         ] {
             assert_eq!(code.as_str(), *expected, "mismatch for {code:?}");
+        }
+        for code in [
+            "V001", "V002", "V003", "V004", "V005", "V006", "V007", "V008",
+        ] {
+            assert!(
+                crate::registry::get_explanation(code).is_some(),
+                "expected embedded doc explanation for {code}"
+            );
         }
     }
 

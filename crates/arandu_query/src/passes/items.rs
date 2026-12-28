@@ -102,11 +102,11 @@ pub fn item_ast_ids(db: &dyn ArandCompilerDb, file: SourceFile) -> Arc<BTreeMap<
 
     let mut ids = BTreeMap::new();
     program.for_each_decl_recursive(|_decl_id, decl| {
-        let Some(id) = positions.ast_id_containing(arandu_semantics::item_source_span(decl)) else {
+        let Some(id) = positions.ast_id_containing(arandu_typeck::item_source_span(decl)) else {
             return;
         };
         if let Some(symbol) =
-            arandu_semantics::primary_def_key(decl).and_then(|key| definitions.get(&key))
+            arandu_typeck::primary_def_key(decl).and_then(|key| definitions.get(&key))
         {
             ids.entry(*symbol).or_insert(id);
         }

@@ -2,7 +2,7 @@
 
 use arandu_middle::SymbolTable;
 use arandu_parser::{ParseError, ParseErrorCode, Program};
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use blake3::Hasher;
 
 use super::nodes::{hash_id, hash_span};
@@ -149,7 +149,7 @@ fn hash_typing(
     symbols: &SymbolTable,
     hash_table: bool,
     resolved: &arandu_resolve::ResolvedNames,
-    info: &arandu_semantics::TypeInfo,
+    info: &arandu_typeck::TypeInfo,
     diagnostics: &[arandu_middle::Diagnostic],
     include_spans: bool,
     body_from: Option<u32>,

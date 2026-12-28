@@ -1,7 +1,8 @@
 use crate::db::HashEq;
 use crate::{ArandCompilerDb, SourceFile};
+use arandu_middle::amir::AmirProgram;
 use arandu_middle::Diagnostic;
-use arandu_semantics::{amir::AmirProgram, TypeCheckResult};
+use arandu_typeck::TypeCheckResult;
 use salsa::Accumulator;
 
 /// AMIR plus the **post-monomorphize** [`TypeCheckResult`] used to build it.
@@ -66,7 +67,7 @@ fn link_imported_hir_modules(
     db: &dyn ArandCompilerDb,
     root: SourceFile,
     type_check_result: &mut TypeCheckResult,
-    hir: &mut arandu_semantics::hir::HirProgram,
+    hir: &mut arandu_middle::hir::HirProgram,
     fingerprint: &mut blake3::Hasher,
 ) {
     let mut visited = std::collections::HashSet::new();
@@ -312,7 +313,7 @@ pub fn borrow_interfaces(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<B
     let mut summaries = declarations.type_info.return_borrow_summaries.clone();
     let mut concrete = rustc_hash::FxHashMap::default();
     if let Ok(program) = &**parsed {
-        for symbol in arandu_semantics::free_func_symbols(program, &declarations.resolved) {
+        for symbol in arandu_typeck::free_func_symbols(program, &declarations.resolved) {
             db.unwind_if_revision_cancelled();
             // Uninstantiated templates retain declaration contracts only.
             // Their executable proof belongs to each concrete instance.

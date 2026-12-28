@@ -293,6 +293,8 @@ pub enum TrapKind {
     InvalidCast,
     /// A generational reference to a value already freed.
     GenerationalMismatch,
+    /// A runtime contract check (`requires`, `ensures`, `invariant`, `assert`) failed.
+    ContractViolation,
     /// An explicit `abort`.
     Abort,
 }
@@ -310,6 +312,7 @@ impl TrapKind {
             Self::LengthOverflow => "length overflow",
             Self::InvalidCast => "float value out of range of the integer type",
             Self::GenerationalMismatch => "use of a freed generational reference",
+            Self::ContractViolation => "contract violation",
             Self::Abort => "abort",
         }
     }
@@ -318,5 +321,18 @@ impl TrapKind {
     #[must_use]
     pub fn report(self) -> String {
         format!("panic: {}\n", self.message())
+    }
+}
+
+#[cfg(test)]
+mod trap_tests {
+    use super::TrapKind;
+
+    #[test]
+    fn contract_violation_trap_report() {
+        assert_eq!(
+            TrapKind::ContractViolation.report(),
+            "panic: contract violation\n"
+        );
     }
 }

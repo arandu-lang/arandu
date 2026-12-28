@@ -2,7 +2,7 @@
 use crate::emitter::CEmitter;
 use arandu_middle::amir::{AmirConstant, AmirOperand, AmirRvalue, AmirStmt};
 use arandu_middle::literal_pool::AmirLiteralEntry;
-use arandu_middle::ops::{BinaryOp, UnaryOp};
+use arandu_middle::ops::BinaryOp;
 use arandu_middle::types::{ArType, Primitive};
 
 #[derive(Default)]
@@ -34,6 +34,15 @@ impl CEmitter<'_> {
             if !self.live_functions.contains(&function.symbol) {
                 continue;
             }
+            let req = arandu_middle::runtime_requirements::analyze_func_runtime_requirements(
+                function,
+                self.symbols,
+                self.interner,
+            );
+            features.arena |= req.gen_arena;
+            features.task_arena |= req.task_arena;
+            features.coroutine |= req.coroutine;
+            features.cpu_features |= req.cpu_features;
             features.math |= function.temps.iter().any(|temp| {
                 matches!(
                     self.interner.resolve(temp.ty),
@@ -60,24 +69,8 @@ impl CEmitter<'_> {
                 );
             }
             for stmt in function.stmts.payloads.iter() {
-                if matches!(stmt, AmirStmt::ArenaRewind(_)) {
-                    features.task_arena = true;
-                }
                 if let AmirStmt::Assign { rhs, .. } = stmt {
                     match rhs {
-                        AmirRvalue::GenInsert { .. }
-                        | AmirRvalue::GenGet { .. }
-                        | AmirRvalue::GenSet { .. }
-                        | AmirRvalue::GenUpsert { .. }
-                        | AmirRvalue::GenRemove { .. } => features.arena = true,
-                        AmirRvalue::ArenaAlloc { .. } | AmirRvalue::ArenaCheckpoint => {
-                            features.task_arena = true;
-                        }
-                        AmirRvalue::StaticAddr(_) => {}
-                        AmirRvalue::CoroutineReady { .. } => features.coroutine = true,
-                        AmirRvalue::Unary {
-                            op: UnaryOp::Await, ..
-                        } => features.coroutine = true,
                         AmirRvalue::BlackBox { value_ty, .. } => {
                             let index = match self.interner.resolve(*value_ty) {
                                 ArType::FloatLiteral => Some(1),
@@ -151,7 +144,16 @@ impl CEmitter<'_> {
                         | AmirRvalue::VectorLoadUnaligned { .. }
                         | AmirRvalue::VectorShift { .. }
                         | AmirRvalue::VectorReduce { .. }
-                        | AmirRvalue::RelativeBorrow { .. } => {}
+                        | AmirRvalue::RelativeBorrow { .. }
+                        | AmirRvalue::GenInsert { .. }
+                        | AmirRvalue::GenGet { .. }
+                        | AmirRvalue::GenSet { .. }
+                        | AmirRvalue::GenUpsert { .. }
+                        | AmirRvalue::GenRemove { .. }
+                        | AmirRvalue::ArenaAlloc { .. }
+                        | AmirRvalue::ArenaCheckpoint
+                        | AmirRvalue::StaticAddr(_)
+                        | AmirRvalue::CoroutineReady { .. } => {}
                         AmirRvalue::VectorUnary { op, .. } => {
                             if matches!(op, arandu_middle::amir::VectorUnaryOp::Sqrt) {
                                 features.math = true;

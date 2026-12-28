@@ -291,18 +291,53 @@ impl<'a> CEmitter<'a> {
         )
     }
 
+    pub(super) fn c_function_memory_prefix(&self, func: &AmirFunc, ret_ty: &str) -> &'static str {
+        if ret_ty == "void" || self.symbols.is_exported(func.symbol) {
+            return "";
+        }
+        if self
+            .symbols
+            .try_get(func.symbol)
+            .is_some_and(|sym| self.symbols.host_func_name(sym) == "main")
+        {
+            return "";
+        }
+        let Some(meta) = self.alias_metadata.and_then(|m| m.for_func(func.symbol)) else {
+            return "";
+        };
+        if meta.memory_attrs.read_none {
+            "AR_CONST "
+        } else if meta.memory_attrs.read_only || meta.memory_attrs.arg_mem_read_only {
+            "AR_PURE "
+        } else {
+            ""
+        }
+    }
+
     pub(super) fn emit_func_decl(&mut self, func: &AmirFunc) {
         let name = self.c_function_name(func.symbol);
         let linkage = self.c_function_linkage(func.symbol);
         let cold = self.c_function_cold_prefix(func.symbol);
         let tf = self.c_function_target_feature_attr(func.symbol);
         let ret_ty = self.c_func_return_type(func);
-        let _ = write!(&mut self.output, "{tf}{linkage}{cold}{} {}(", ret_ty, name);
+        let mem = self.c_function_memory_prefix(func, &ret_ty);
+        let _ = write!(
+            &mut self.output,
+            "{tf}{linkage}{cold}{mem}{} {}(",
+            ret_ty, name
+        );
         self.emit_func_parameters(func);
         let _ = writeln!(&mut self.output, ");");
     }
 
     pub(super) fn emit_func_parameters(&mut self, func: &AmirFunc) {
+        let no_alias_params = if self.symbols.is_exported(func.symbol) {
+            None
+        } else {
+            self.alias_metadata
+                .and_then(|m| m.for_func(func.symbol))
+                .map(|m| m.memory_attrs.no_alias_params.as_slice())
+        };
         let mut emitted = false;
         for param in &func.params {
             let ty = self.temp_ty(func, *param);
@@ -313,11 +348,193 @@ impl<'a> CEmitter<'a> {
                 let _ = write!(&mut self.output, ", ");
             }
             let ty_str = self.format_type(&ty);
-            let _ = write!(&mut self.output, "{} p{}", ty_str, param.as_usize());
+            let restrict = if ty_str.ends_with('*')
+                && no_alias_params.is_some_and(|list| list.contains(param))
+            {
+                " AR_RESTRICT"
+            } else {
+                ""
+            };
+            let _ = write!(
+                &mut self.output,
+                "{}{} p{}",
+                ty_str,
+                restrict,
+                param.as_usize()
+            );
             emitted = true;
         }
         if !emitted {
             let _ = write!(&mut self.output, "void");
         }
+    }
+}
+
+#[cfg(test)]
+mod alias_attr_tests {
+    use super::*;
+    use arandu_middle::alias_metadata::{FuncAliasMetadata, FuncMemoryAttrs, ProgramAliasMetadata};
+    use arandu_middle::amir::{
+        AmirBasicBlock, AmirProgram, AmirStmtTable, AmirTemp, AmirTerminator, BlockId, TempId,
+    };
+    use arandu_middle::cfg::compute_cfg_edges;
+    use arandu_middle::layout::{DataLayout, DenseRange, LayoutEngine};
+    use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
+    use arandu_middle::types::{Primitive, TypeInterner};
+
+    struct EmptyProvider;
+    impl arandu_middle::layout::StructLayoutProvider for EmptyProvider {
+        fn get_struct_fields(&self, _: SymbolId) -> Option<&arandu_middle::layout::StructFields> {
+            None
+        }
+        fn get_generic_params(&self, _: SymbolId) -> Option<&[SymbolId]> {
+            None
+        }
+        fn get_enum_variants(
+            &self,
+            _: SymbolId,
+        ) -> Option<Vec<arandu_middle::layout::EnumPayloadShape>> {
+            None
+        }
+    }
+
+    #[test]
+    fn emits_ar_const_ar_pure_and_ar_restrict_and_skips_void_and_main() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let mut_ref_ty = interner.intern(ArType::RefMut(int_ty));
+        let void_ty = interner.intern(ArType::Void);
+
+        let mut symbols = arandu_middle::SymbolTable::new(0);
+        let mk_sym = |id: u32, name: &str| Symbol {
+            id: SymbolId::new(999, id),
+            name: name.into(),
+            kind: SymbolKind::Func,
+            span: arandu_middle::Span::new(0, 0, 0),
+            scope: ScopeId(0),
+            visibility: arandu_middle::Visibility::Public,
+            lang_item: None,
+        };
+        let s_const = SymbolId::new(999, 1);
+        let s_restrict = SymbolId::new(999, 2);
+        let s_void = SymbolId::new(999, 3);
+        let s_main = SymbolId::new(999, 4);
+        symbols
+            .imported_symbols_mut()
+            .insert(s_const, mk_sym(1, "pure_add"));
+        symbols
+            .imported_symbols_mut()
+            .insert(s_restrict, mk_sym(2, "bump_ref"));
+        symbols
+            .imported_symbols_mut()
+            .insert(s_void, mk_sym(3, "noop_void"));
+        symbols
+            .imported_symbols_mut()
+            .insert(s_main, mk_sym(4, "main"));
+
+        let mk_fn = |sym, ret_ty, params: Vec<TempId>, temps: Vec<AmirTemp>| {
+            let blocks = vec![AmirBasicBlock {
+                id: BlockId(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            }];
+            let cfg = compute_cfg_edges(&blocks);
+            AmirFunc {
+                symbol: sym,
+                return_type: ret_ty,
+                receiver: None,
+                params,
+                locals: Vec::new(),
+                temps,
+                blocks,
+                block_params: Vec::new(),
+                stmts: AmirStmtTable::default(),
+                cfg,
+            }
+        };
+
+        let p0 = TempId(0);
+        let program = AmirProgram {
+            funcs: vec![
+                mk_fn(s_const, int_ty, vec![], vec![]),
+                mk_fn(
+                    s_restrict,
+                    int_ty,
+                    vec![p0],
+                    vec![AmirTemp {
+                        id: p0,
+                        ty: mut_ref_ty,
+                        is_copy: true,
+                        is_nullable: false,
+                        span: arandu_middle::Span::new(0, 0, 0),
+                    }],
+                ),
+                mk_fn(s_void, void_ty, vec![], vec![]),
+                mk_fn(s_main, int_ty, vec![], vec![]),
+            ],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+
+        let mut meta = ProgramAliasMetadata::default();
+        meta.funcs.insert(
+            s_const,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    read_none: true,
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        meta.funcs.insert(
+            s_restrict,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    arg_mem_read_only: true,
+                    no_alias_params: vec![p0],
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        meta.funcs.insert(
+            s_void,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    read_none: true,
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        meta.funcs.insert(
+            s_main,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    read_none: true,
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+
+        let engine = LayoutEngine::from_data_layout(DataLayout::host());
+        let provider = EmptyProvider;
+        let c = CEmitter::new(&program, &symbols, &engine, &provider, &interner)
+            .with_alias_metadata(&meta)
+            .emit()
+            .expect("emit C with alias metadata");
+        assert!(c.contains("AR_CONST int32_t pure_add("), "{c}");
+        assert!(
+            c.contains("AR_PURE int32_t bump_ref(int32_t* AR_RESTRICT p0)"),
+            "{c}"
+        );
+        assert!(!c.contains("AR_CONST void noop_void"), "{c}");
+        assert!(!c.contains("AR_CONST int32_t main("), "{c}");
     }
 }

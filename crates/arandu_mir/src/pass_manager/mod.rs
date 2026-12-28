@@ -64,6 +64,8 @@ pub struct PassResources<'a> {
     /// Callees whose call DCE may drop when the result is unused. Empty when
     /// no symbol table is available.
     pub removable_callees: &'a rustc_hash::FxHashSet<crate::SymbolId>,
+    /// Optional interprocedural alias/memory summaries for direct user calls.
+    pub call_summaries: Option<&'a arandu_middle::alias_metadata::ProgramAliasMetadata>,
     /// Lazy per-function analysis cache surviving across fixpoint rounds via
     /// [`PreservedAnalyses`].
     pub analyses: &'a mut AnalysisManager,
@@ -90,10 +92,11 @@ pub(crate) fn func_remark_span(func: &AmirFunc) -> crate::Span {
         .unwrap_or_else(|| crate::Span::new(func.symbol.file_id, 0, 0))
 }
 
-/// Intrinsic callees of `func` that read no memory, cannot trap and return.
+/// Callees of `func` that read no memory, cannot trap and return.
 fn removable_callees(
     func: &AmirFunc,
     symbols: &SymbolTable,
+    call_summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
 ) -> rustc_hash::FxHashSet<crate::SymbolId> {
     let mut callees = rustc_hash::FxHashSet::default();
     for stmt in func.stmts.payloads.iter() {
@@ -104,14 +107,18 @@ fn removable_callees(
         else {
             continue;
         };
-        let removable = symbols.try_get(*symbol).is_some_and(|definition| {
-            definition.kind == crate::SymbolKind::ExternFunc
-                && arandu_middle::intrinsics::IntrinsicKind::from_declared_name(
-                    &definition.name,
-                    definition.lang_item,
-                )
-                .is_some_and(arandu_middle::intrinsics::IntrinsicKind::is_removable_when_unused)
-        });
+        let is_pure_summary = call_summaries
+            .and_then(|s| s.for_func(*symbol))
+            .is_some_and(|meta| meta.memory_attrs.read_none);
+        let removable = is_pure_summary
+            || symbols.try_get(*symbol).is_some_and(|definition| {
+                definition.kind == crate::SymbolKind::ExternFunc
+                    && arandu_middle::intrinsics::IntrinsicKind::from_declared_name(
+                        &definition.name,
+                        definition.lang_item,
+                    )
+                    .is_some_and(arandu_middle::intrinsics::IntrinsicKind::is_removable_when_unused)
+            });
         if removable {
             callees.insert(*symbol);
         }
@@ -129,7 +136,7 @@ fn removable_callees(
 ///   terminator-argument alignment and dense ids,
 /// * converge: repeated application reaches a fixed point. The manager
 ///   enforces a hard iteration bound regardless.
-pub trait FunctionPass {
+pub trait FunctionPass: Send + Sync {
     /// Stable identifier used by [`PassStats`] and pipeline debugging.
     fn name(&self) -> &'static str;
 
@@ -209,6 +216,7 @@ impl PassManager {
             None,
             &rustc_hash::FxHashSet::default(),
             None,
+            None,
             fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
             &mut |_, _| Ok(()),
         )
@@ -250,10 +258,33 @@ impl PassManager {
         types: Option<&dyn crate::layout::StructLayoutProvider>,
         remarks: Option<&mut RemarkCollector>,
     ) -> Result<PassStats, Diagnostic> {
+        self.run_function_checked_with_summaries(
+            func,
+            literal_pool,
+            symbols,
+            interner,
+            types,
+            None,
+            remarks,
+        )
+    }
+
+    /// Checked per-function optimization consuming interprocedural user-call summaries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_function_checked_with_summaries(
+        &self,
+        func: &mut AmirFunc,
+        literal_pool: &mut AmirLiteralPool,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        types: Option<&dyn crate::layout::StructLayoutProvider>,
+        call_summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
         if self.passes.is_empty() {
             return Ok(PassStats::default());
         }
-        let removable = removable_callees(func, symbols);
+        let removable = removable_callees(func, symbols, call_summaries);
         fixpoint::run_pipeline_to_fixpoint(
             &self.passes,
             func,
@@ -262,6 +293,7 @@ impl PassManager {
             types,
             Some(symbols),
             &removable,
+            call_summaries,
             remarks,
             fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
             &mut |func, pass| match crate::amir_validate::validate_amir_func(
@@ -311,6 +343,7 @@ impl PassManager {
                 None,
                 &rustc_hash::FxHashSet::default(),
                 None,
+                None,
                 fixpoint::DEFAULT_MAX_FIXPOINT_ITERATIONS,
                 &mut |_, _| Ok(()),
             )?;
@@ -347,21 +380,197 @@ impl PassManager {
         symbols: &SymbolTable,
         interner: &TypeInterner,
         types: Option<&dyn crate::layout::StructLayoutProvider>,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
+        self.run_program_checked_with_summaries(program, symbols, interner, types, None, remarks)
+    }
+
+    /// Checked program optimization consuming interprocedural user-call summaries.
+    ///
+    /// Runs deterministically in parallel across disjoint function chunks when
+    /// the program has enough functions and host cores, remapping any newly
+    /// interned literal-pool entries and merging stats/remarks in exact order.
+    pub fn run_program_checked_with_summaries(
+        &self,
+        program: &mut AmirProgram,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        types: Option<&dyn crate::layout::StructLayoutProvider>,
+        call_summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+        remarks: Option<&mut RemarkCollector>,
+    ) -> Result<PassStats, Diagnostic> {
+        const PARALLEL_FUNC_THRESHOLD: usize = 16;
+        const MAX_PARALLEL_WORKERS: usize = 8;
+
+        if self.passes.is_empty() {
+            return Ok(PassStats::default());
+        }
+        let workers = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1);
+        if program.funcs.len() < PARALLEL_FUNC_THRESHOLD || workers <= 1 {
+            return self.run_program_checked_with_summaries_seq(
+                program,
+                symbols,
+                interner,
+                types,
+                call_summaries,
+                remarks,
+            );
+        }
+
+        let num_chunks = workers
+            .min(MAX_PARALLEL_WORKERS)
+            .min(program.funcs.len().div_ceil(8))
+            .max(1);
+        if num_chunks <= 1 {
+            return self.run_program_checked_with_summaries_seq(
+                program,
+                symbols,
+                interner,
+                types,
+                call_summaries,
+                remarks,
+            );
+        }
+        let chunk_size = program.funcs.len().div_ceil(num_chunks);
+        let base_pool = program.literal_pool.clone();
+        let base_len = base_pool.entries.len();
+        let collect_remarks = remarks.is_some();
+
+        type ChunkOptResult =
+            Result<(PassStats, AmirLiteralPool, Option<RemarkCollector>), Diagnostic>;
+        let results: Vec<ChunkOptResult> = std::thread::scope(|scope| {
+            let handles: Vec<_> = program
+                .funcs
+                .chunks_mut(chunk_size)
+                .map(|chunk| {
+                    let base_pool = &base_pool;
+                    scope.spawn(move || {
+                        let mut local_pool = base_pool.clone();
+                        let mut local_remarks = collect_remarks.then(RemarkCollector::new);
+                        let mut local_stats = PassStats::default();
+                        for func in chunk.iter_mut() {
+                            let stats = self.run_function_checked_with_summaries(
+                                func,
+                                &mut local_pool,
+                                symbols,
+                                interner,
+                                types,
+                                call_summaries,
+                                local_remarks.as_mut(),
+                            )?;
+                            local_stats.merge(stats);
+                        }
+                        Ok((local_stats, local_pool, local_remarks))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        Err(Diagnostic::ice(
+                            crate::DiagCode::ICEO001,
+                            "parallel AMIR optimization worker panicked",
+                            crate::Span::new(0, 0, 0),
+                        ))
+                    })
+                })
+                .collect()
+        });
+
+        let mut total = PassStats::default();
+        let mut remarks_out = remarks;
+        let mut first_err: Option<Diagnostic> = None;
+        for (chunk, result) in program.funcs.chunks_mut(chunk_size).zip(results) {
+            let (stats, local_pool, local_remarks) = match result {
+                Ok(ok) => ok,
+                Err(diag) => {
+                    if first_err.is_none() {
+                        first_err = Some(diag);
+                    }
+                    continue;
+                }
+            };
+            if local_pool.entries.len() > base_len {
+                let mut remap = Vec::with_capacity(local_pool.entries.len() - base_len);
+                let mut needs_remap = false;
+                for (offset, entry) in local_pool.entries[base_len..].iter().enumerate() {
+                    let mapped = program.literal_pool.intern(entry.clone());
+                    if mapped.0 as usize != base_len + offset {
+                        needs_remap = true;
+                    }
+                    remap.push(mapped);
+                }
+                if needs_remap {
+                    for func in chunk.iter_mut() {
+                        remap_func_literals(func, base_len, &remap);
+                    }
+                }
+            }
+            total.merge(stats);
+            if let (Some(dst), Some(src)) = (remarks_out.as_deref_mut(), local_remarks) {
+                for r in src.remarks() {
+                    dst.push(r.clone());
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(total)
+    }
+
+    fn run_program_checked_with_summaries_seq(
+        &self,
+        program: &mut AmirProgram,
+        symbols: &SymbolTable,
+        interner: &TypeInterner,
+        types: Option<&dyn crate::layout::StructLayoutProvider>,
+        call_summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
         mut remarks: Option<&mut RemarkCollector>,
     ) -> Result<PassStats, Diagnostic> {
         let mut total = PassStats::default();
         for func in &mut program.funcs {
-            let stats = self.run_function_checked_with_context(
+            let stats = self.run_function_checked_with_summaries(
                 func,
                 &mut program.literal_pool,
                 symbols,
                 interner,
                 types,
+                call_summaries,
                 remarks.as_deref_mut(),
             )?;
             total.merge(stats);
         }
         Ok(total)
+    }
+}
+
+fn remap_func_literals(
+    func: &mut AmirFunc,
+    base_len: usize,
+    remap: &[arandu_middle::literal_pool::LiteralId],
+) {
+    let mut remap_op = |op: &mut arandu_middle::amir::AmirOperand| {
+        if let arandu_middle::amir::AmirOperand::Constant(arandu_middle::amir::AmirConstant::Pool(
+            id,
+        )) = op
+            && id.0 as usize >= base_len
+            && let Some(&mapped) = remap.get(id.0 as usize - base_len)
+        {
+            *id = mapped;
+        }
+    };
+    for stmt in func.stmts.payloads.iter_mut() {
+        arandu_middle::amir::visit::for_each_stmt_operand_mut(stmt, &mut remap_op);
+    }
+    for block in &mut func.blocks {
+        arandu_middle::amir::visit::for_each_terminator_operand_mut(
+            &mut block.terminator,
+            &mut remap_op,
+        );
     }
 }
 
@@ -644,6 +853,8 @@ mod tests {
                 "memory_opt",
                 "licm",
                 "bounds_check_elim",
+                "loop_vectorize",
+                "slp_vectorize",
                 "loop_deletion",
                 "mark_sweep_dce",
                 "tail_merge",
@@ -869,5 +1080,127 @@ mod tests {
             loop_stats.hits >= 2,
             "expected cached LoopForest hits, got {loop_stats:?}"
         );
+    }
+
+    #[test]
+    fn parallel_program_optimization_is_bit_identical_to_sequential() {
+        let interner = crate::types::TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let mut symbols = SymbolTable::new(0);
+        let scope = symbols.global_scope();
+        let mut pool = AmirLiteralPool::default();
+        let c1 = pool.intern_int("7");
+        let c2 = pool.intern_int("5");
+        let mut funcs = Vec::new();
+        for i in 0..24u32 {
+            let sym = symbols
+                .define(
+                    scope,
+                    &format!("par_fn_{i}"),
+                    crate::SymbolKind::Func,
+                    crate::Span::new(0, i, i + 1),
+                )
+                .expect("define synthetic func");
+            let t0 = TempId::from_usize(0);
+            let t1 = TempId::from_usize(1);
+            let temps = vec![
+                AmirTemp {
+                    id: t0,
+                    ty: int_ty,
+                    is_copy: true,
+                    is_nullable: false,
+                    span: crate::Span::new(0, i, i + 1),
+                },
+                AmirTemp {
+                    id: t1,
+                    ty: int_ty,
+                    is_copy: true,
+                    is_nullable: false,
+                    span: crate::Span::new(0, i, i + 1),
+                },
+            ];
+            let mut stmts = AmirStmtTable::new();
+            let _ = stmts.push(AmirStmt::Assign {
+                lhs: t0,
+                rhs: AmirRvalue::Binary {
+                    op: crate::ops::BinaryOp::Add,
+                    left: AmirOperand::Constant(AmirConstant::Pool(c1)),
+                    right: AmirOperand::Constant(AmirConstant::Pool(c2)),
+                },
+            });
+            let _ = stmts.push(AmirStmt::Assign {
+                lhs: t1,
+                rhs: AmirRvalue::Binary {
+                    op: crate::ops::BinaryOp::Mul,
+                    left: AmirOperand::Copy(t0),
+                    right: AmirOperand::Constant(AmirConstant::Pool(c1)),
+                },
+            });
+            let blocks = vec![AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                statements: DenseRange::new(0, stmts.len()),
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            }];
+            let cfg = compute_cfg_edges(&blocks);
+            funcs.push(AmirFunc {
+                symbol: sym,
+                return_type: int_ty,
+                receiver: None,
+                params: Vec::new(),
+                locals: Vec::new(),
+                temps,
+                blocks,
+                block_params: Vec::new(),
+                stmts,
+                cfg,
+            });
+        }
+        let mut seq_prog = AmirProgram {
+            funcs: funcs.clone(),
+            literal_pool: pool.clone(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let mut par_prog = AmirProgram {
+            funcs,
+            literal_pool: pool,
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let pm = PassManager::for_level(OptLevel::O2);
+        let mut seq_remarks = RemarkCollector::new();
+        let mut par_remarks = RemarkCollector::new();
+        let seq_stats = pm
+            .run_program_checked_with_summaries_seq(
+                &mut seq_prog,
+                &symbols,
+                &interner,
+                None,
+                None,
+                Some(&mut seq_remarks),
+            )
+            .expect("seq opt");
+        let par_stats = pm
+            .run_program_checked_with_summaries(
+                &mut par_prog,
+                &symbols,
+                &interner,
+                None,
+                None,
+                Some(&mut par_remarks),
+            )
+            .expect("par opt");
+        assert_eq!(seq_stats.total_changes(), par_stats.total_changes());
+        assert_eq!(seq_remarks.remarks().len(), par_remarks.remarks().len());
+        assert_eq!(seq_prog.funcs.len(), par_prog.funcs.len());
+        assert_eq!(seq_prog.literal_pool.entries, par_prog.literal_pool.entries);
+        for (s, p) in seq_prog.funcs.iter().zip(par_prog.funcs.iter()) {
+            assert_eq!(format!("{s:?}"), format!("{p:?}"));
+        }
     }
 }

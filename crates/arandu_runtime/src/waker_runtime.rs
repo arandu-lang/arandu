@@ -1,13 +1,19 @@
-//! SL_R — host Waker / Context for cooperative wake (no OS thread park yet).
+//! SL_R — host Waker / Context for cooperative wake.
 //!
-//! Wakers are explicit handles (like SyncExecutor). `wake` sets a flag;
-//! `wait` blocks on a local Condvar until set or timeout.
+//! Wakers are explicit handles (like SyncExecutor). `wake` sets a ready bit
+//! and bumps a sequence counter in a single `AtomicUsize`; `wait` spins down
+//! to the fast path and parks on the shared `ParkingLot` monitor table
+//! (`rt_runtime::thread`) without allocating a per-waker `Condvar`.
 
-use std::sync::{Arc, Condvar, Mutex as StdMutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+const READY_BIT: usize = 1;
+const SEQ_STEP: usize = 2;
+
 struct WakerSlot {
-    state: Arc<(StdMutex<bool>, Condvar)>,
+    state: Arc<AtomicUsize>,
 }
 
 struct WakerEntry {
@@ -50,11 +56,11 @@ fn bump_waker_generation(generation: u32) -> u32 {
 
 fn fresh_slot() -> WakerSlot {
     WakerSlot {
-        state: Arc::new((StdMutex::new(false), Condvar::new())),
+        state: Arc::new(AtomicUsize::new(0)),
     }
 }
 
-fn waker_state(id: i64) -> Option<Arc<(StdMutex<bool>, Condvar)>> {
+fn waker_state(id: i64) -> Option<Arc<AtomicUsize>> {
     let (index, generation) = unpack_waker(id)?;
     let table = lock();
     let entry = table.entries.get(index)?;
@@ -62,6 +68,24 @@ fn waker_state(id: i64) -> Option<Arc<(StdMutex<bool>, Condvar)>> {
         return None;
     }
     entry.slot.as_ref().map(|slot| Arc::clone(&slot.state))
+}
+
+fn try_consume_ready(state: &AtomicUsize) -> Result<(), usize> {
+    let mut cur = state.load(Ordering::Acquire);
+    loop {
+        if cur & READY_BIT == 0 {
+            return Err(cur);
+        }
+        match state.compare_exchange_weak(
+            cur,
+            cur & !READY_BIT,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(observed) => cur = observed,
+        }
+    }
 }
 
 /// Create a waker. Returns id >= 0.
@@ -99,14 +123,10 @@ pub unsafe extern "C" fn ar_rt_waker_wake(id: i64) {
     let Some(state) = waker_state(id) else {
         return;
     };
-    {
-        let (lock, cvar) = &*state;
-        {
-            let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
-            *woken = true;
-        }
-        cvar.notify_one();
-    }
+    let _ = state.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        Some(cur.wrapping_add(SEQ_STEP) | READY_BIT)
+    });
+    crate::rt_runtime::notify_one_atomic(&state);
 }
 
 /// Wait until woken or `timeout_ms` elapses (-1 = forever).
@@ -123,11 +143,7 @@ pub unsafe extern "C" fn ar_rt_waker_wait(id: i64, timeout_ms: i64) -> i64 {
         return -1;
     };
 
-    let (lock, cvar) = &*state;
-    let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
-
-    if *woken {
-        *woken = false;
+    if try_consume_ready(&state).is_ok() {
         return 1;
     }
 
@@ -136,30 +152,31 @@ pub unsafe extern "C" fn ar_rt_waker_wait(id: i64, timeout_ms: i64) -> i64 {
     }
 
     if timeout_ms < 0 {
-        while !*woken {
-            woken = cvar.wait(woken).unwrap_or_else(|e| e.into_inner());
+        loop {
+            match try_consume_ready(&state) {
+                Ok(()) => return 1,
+                Err(seq) => {
+                    let _ = crate::rt_runtime::wait_on_monitor_atomic(&state, seq, None);
+                }
+            }
         }
-        *woken = false;
-        return 1;
     }
 
     let timeout = Duration::from_millis(timeout_ms as u64);
     let start = Instant::now();
-    while !*woken {
-        let elapsed = start.elapsed();
-        if elapsed >= timeout {
-            return 0;
-        }
-        let (new_woken, wait_result) = cvar
-            .wait_timeout(woken, timeout - elapsed)
-            .unwrap_or_else(|e| e.into_inner());
-        woken = new_woken;
-        if wait_result.timed_out() && !*woken {
-            return 0;
+    loop {
+        match try_consume_ready(&state) {
+            Ok(()) => return 1,
+            Err(seq) => {
+                let elapsed = start.elapsed();
+                if elapsed >= timeout {
+                    return 0;
+                }
+                let _ =
+                    crate::rt_runtime::wait_on_monitor_atomic(&state, seq, Some(timeout - elapsed));
+            }
         }
     }
-    *woken = false;
-    1
 }
 
 /// Destroy a waker handle.
@@ -211,6 +228,39 @@ mod tests {
             ar_rt_waker_wake(second);
             assert_eq!(ar_rt_waker_wait(second, 0), 1);
             ar_rt_waker_destroy(second);
+        }
+    }
+
+    #[test]
+    fn wait_timeout_expires_when_unwoken() {
+        unsafe {
+            let w = ar_rt_waker_create();
+            assert_eq!(ar_rt_waker_wait(w, 20), 0);
+            ar_rt_waker_destroy(w);
+        }
+    }
+
+    #[test]
+    fn wait_before_wake_unblocks_via_parking_lot() {
+        unsafe {
+            let w = ar_rt_waker_create();
+            let waiter = std::thread::spawn(move || ar_rt_waker_wait(w, 2_000));
+            std::thread::sleep(Duration::from_millis(20));
+            ar_rt_waker_wake(w);
+            assert_eq!(waiter.join().expect("waiter thread"), 1);
+            ar_rt_waker_destroy(w);
+        }
+    }
+
+    #[test]
+    fn idempotent_multiple_wakes_coalesce() {
+        unsafe {
+            let w = ar_rt_waker_create();
+            ar_rt_waker_wake(w);
+            ar_rt_waker_wake(w);
+            assert_eq!(ar_rt_waker_wait(w, 0), 1);
+            assert_eq!(ar_rt_waker_wait(w, 0), 0);
+            ar_rt_waker_destroy(w);
         }
     }
 }

@@ -49,6 +49,10 @@ pub(crate) struct PendingHole {
     pub reason: Option<smol_str::SmolStr>,
     /// The scope the hole was written in; its locals are candidate fills.
     pub scope: Option<crate::ScopeId>,
+    /// Declared `@Effects(...)` active at the hole's enclosing function.
+    pub declared_effects: Option<arandu_middle::EffectFlags>,
+    /// Active dominating guard/flow facts at the hole site.
+    pub flow_facts: Vec<smol_str::SmolStr>,
 }
 
 /// Inference state of the body being checked.
@@ -416,6 +420,18 @@ impl TypeChecker<'_> {
             });
             if let Some(reason) = &hole.reason {
                 diagnostic = diagnostic.with_note(format!("todo: {reason}"));
+            }
+            if let Some(flags) = hole.declared_effects
+                && !flags.is_empty()
+            {
+                diagnostic = diagnostic.with_note(format!(
+                    "active effect constraints: @Effects({})",
+                    flags.to_names().join(", ")
+                ));
+            }
+            if !hole.flow_facts.is_empty() {
+                diagnostic = diagnostic
+                    .with_note(format!("active flow facts: {}", hole.flow_facts.join(", ")));
             }
             if known && !self.type_info.is_copy(goal) {
                 diagnostic = diagnostic.with_note(format!(

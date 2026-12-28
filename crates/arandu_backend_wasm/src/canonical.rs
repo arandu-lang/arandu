@@ -57,7 +57,7 @@ use wasm_encoder::{
 // the order in which `WasmModuleBuilder::build` appends globals).
 use crate::memory::{
     CELL_ALIGNMENT, CELL_GENERATION_OFFSET, CELL_HEADER_SIZE, CELL_MAGIC, GLOBAL_FREE_LIST_HEAD,
-    GLOBAL_HEAP_PTR,
+    GLOBAL_HEAP_PTR, GLOBAL_TASK_ARENA_END, GLOBAL_TASK_ARENA_PTR,
 };
 const MEMORY_IDX: u32 = 0;
 
@@ -506,6 +506,88 @@ impl CabiSupport {
             export_name: Some(format!("cabi_post_return_{fn_name}")),
             ty: (result_types, vec![]),
             extra_locals: Vec::new(),
+            body,
+        });
+    }
+
+    /// Add the internal Dual-Locus linear `TaskArena` bump allocator
+    /// `__arandu_task_arena_alloc(size: i32, align: i32) -> i32`.
+    ///
+    /// Allocates strictly within the disjoint `[stack_base, heap_base)` region
+    /// backed by `GLOBAL_TASK_ARENA_PTR` / `GLOBAL_TASK_ARENA_END` so
+    /// `ArenaRewind` never reclaims heap allocations. Falls back to
+    /// `alloc_func_idx` on overflow or exhaustion.
+    pub fn add_task_arena_alloc(&mut self, alloc_func_idx: u32) {
+        // Params: 0 = size, 1 = align.
+        // Extra locals: 2 = cur, 3 = aligned, 4 = next, 5 = mask.
+        let body = vec![
+            // size = max(size, 1)
+            Instruction::LocalGet(0),
+            Instruction::I32Const(1),
+            Instruction::I32LtS,
+            Instruction::If(BlockType::Empty),
+            Instruction::I32Const(1),
+            Instruction::LocalSet(0),
+            Instruction::End,
+            // mask = max(align, 1) - 1
+            Instruction::LocalGet(1),
+            Instruction::I32Const(1),
+            Instruction::I32LeS,
+            Instruction::If(BlockType::Empty),
+            Instruction::I32Const(0),
+            Instruction::LocalSet(5),
+            Instruction::Else,
+            Instruction::LocalGet(1),
+            Instruction::I32Const(1),
+            Instruction::I32Sub,
+            Instruction::LocalSet(5),
+            Instruction::End,
+            // cur = __task_arena_ptr
+            Instruction::GlobalGet(GLOBAL_TASK_ARENA_PTR),
+            Instruction::LocalTee(2),
+            // bumped = cur + mask; overflow => fallback to heap allocator
+            Instruction::LocalGet(5),
+            Instruction::I32Add,
+            Instruction::LocalTee(3),
+            Instruction::LocalGet(2),
+            Instruction::I32LtU,
+            Instruction::If(BlockType::Empty),
+            Instruction::LocalGet(0),
+            Instruction::Call(alloc_func_idx),
+            Instruction::Return,
+            Instruction::End,
+            // aligned = bumped & ~mask
+            Instruction::LocalGet(3),
+            Instruction::LocalGet(5),
+            Instruction::I32Const(-1),
+            Instruction::I32Xor,
+            Instruction::I32And,
+            Instruction::LocalTee(3),
+            // next = aligned + size
+            Instruction::LocalGet(0),
+            Instruction::I32Add,
+            Instruction::LocalTee(4),
+            // overflow OR next > __task_arena_end => fallback to heap allocator
+            Instruction::LocalGet(3),
+            Instruction::I32LtU,
+            Instruction::LocalGet(4),
+            Instruction::GlobalGet(GLOBAL_TASK_ARENA_END),
+            Instruction::I32GtU,
+            Instruction::I32Or,
+            Instruction::If(BlockType::Empty),
+            Instruction::LocalGet(0),
+            Instruction::Call(alloc_func_idx),
+            Instruction::Return,
+            Instruction::End,
+            // __task_arena_ptr = next; return aligned
+            Instruction::LocalGet(4),
+            Instruction::GlobalSet(GLOBAL_TASK_ARENA_PTR),
+            Instruction::LocalGet(3),
+        ];
+        self.funcs.push(CabiFunc {
+            export_name: None,
+            ty: (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
+            extra_locals: vec![(4, ValType::I32)],
             body,
         });
     }

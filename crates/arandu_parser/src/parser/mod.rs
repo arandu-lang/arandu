@@ -60,24 +60,6 @@ pub fn parse_recovering_with_file_id(source: &str, file_id: u32) -> ParseOutput 
     crate::syntax::lower_syntax_to_program_recovering(&tree, file_id)
 }
 
-/// Recursive-descent parse from source: **lex once**, then [`parse_token_stream`].
-/// Prefer CST lower ([`crate::lower_syntax_to_program`]) which reuses the CST tokens.
-#[doc(hidden)]
-pub fn parse_tokens_to_program(source: &str, file_id: u32) -> ParseOutput {
-    let lexed = arandu_lexer::lex_recovering(source);
-    let lex_diags: Vec<ParseError> = lexed
-        .diagnostics
-        .into_iter()
-        .map(|err| ParseError::from_lex(err, file_id))
-        .collect();
-    parse_token_stream(
-        lexed.source,
-        std::sync::Arc::new(lexed.tokens),
-        file_id,
-        lex_diags,
-    )
-}
-
 /// RD lower from an **already-lexed** token stream (no lex). Used by CST-first lower.
 ///
 /// Takes [`std::sync::Arc`] so CST lower can share the token buffer without cloning.

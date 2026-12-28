@@ -321,8 +321,10 @@ func decorate(n: i64): i64 {
         "an exported path that needs the host runtime must fail: {stderr}"
     );
     assert!(
-        stderr.contains("T049") && stderr.contains("host runtime"),
-        "expected T049 naming the host runtime dependency: {stderr}"
+        stderr.contains("U001")
+            && stderr.contains("incompatible")
+            && stderr.contains("freestanding target"),
+        "expected U001 naming the freestanding runtime incompatibility: {stderr}"
     );
 
     fs::write(

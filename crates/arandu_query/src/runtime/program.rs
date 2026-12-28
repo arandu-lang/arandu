@@ -102,6 +102,20 @@ pub fn file_composed_units<'db>(
         if let Some((at, _)) = &record.placement {
             hash.update(&at.file_id.to_le_bytes());
             hash.update(&at.offset.to_le_bytes());
+            match &at.body_locals {
+                Some(bl) => {
+                    hash.update(&[1]);
+                    hash.update(&bl.file_id.to_le_bytes());
+                    hash.update(&bl.body_from.to_le_bytes());
+                    hash.update(&(bl.file_local_ids.len() as u64).to_le_bytes());
+                    for &fl in bl.file_local_ids.iter() {
+                        hash.update(&fl.to_le_bytes());
+                    }
+                }
+                None => {
+                    hash.update(&[0]);
+                }
+            }
         }
     }
     hash.update(diagnostics.stable_hash().as_bytes());
@@ -201,7 +215,7 @@ fn empty_program() -> AmirProgram {
 fn collect_statics(
     db: &dyn ArandCompilerDb,
     program: &AmirProgram,
-    checked: &arandu_semantics::TypeCheckResult,
+    checked: &arandu_typeck::TypeCheckResult,
     diagnostics: &mut Vec<Diagnostic>,
     fingerprint: &mut blake3::Hasher,
 ) -> Vec<arandu_middle::amir::AmirStatic> {

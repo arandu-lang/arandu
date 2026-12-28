@@ -210,7 +210,7 @@ pub fn run_exact_benchmark(
         ensure_host_jit_layout(data_layout)?;
         let backend = arandu_backend_cranelift::CraneliftBackend::try_new()
             .map_err(|diagnostic| CliFailure::diagnostics([diagnostic], Some(path.clone())))?;
-        let output = arandu_semantics::CodegenBackend::compile(
+        let output = arandu_codegen::CodegenBackend::compile(
             backend,
             &artifacts.amir,
             artifacts.type_check.symbols.as_ref(),
@@ -223,7 +223,7 @@ pub fn run_exact_benchmark(
         });
         unsafe {
             if let Some(benchmark_fn) = host_name.and_then(|name| {
-                arandu_semantics::CompiledCode::get_fn::<unsafe fn(*mut i64)>(&output, name)
+                arandu_codegen::CompiledCode::get_fn::<unsafe fn(*mut i64)>(&output, name)
             }) {
                 let mut handle = 1_i64;
                 benchmark_fn(&raw mut handle);

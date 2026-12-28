@@ -5,7 +5,7 @@
 //! `LoopInvariantPolicy`), compiles them at `O0` and `O2` using `RemarkCollector`,
 //! and verifies structural optimization invariants plus minimal AST shrinking.
 
-use arandu_middle::amir::{AmirFunc, AmirRvalue, AmirStmt};
+use arandu_middle::amir::{AmirFunc, AmirProjection, AmirRvalue, AmirStmt};
 use arandu_middle::remarks::RemarkCollector;
 use arandu_mir::{optimize_amir_checked_with_remarks, OptLevel};
 
@@ -19,14 +19,20 @@ pub enum OptFuzzPolicy {
     EscapePolicy,
     GenRefPolicy,
     LoopInvariantPolicy,
+    BoundsPolicy,
+    SlpPolicy,
+    LoopVecPolicy,
 }
 
 impl OptFuzzPolicy {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::InlinePolicy,
         Self::EscapePolicy,
         Self::GenRefPolicy,
         Self::LoopInvariantPolicy,
+        Self::BoundsPolicy,
+        Self::SlpPolicy,
+        Self::LoopVecPolicy,
     ];
 
     #[must_use]
@@ -36,6 +42,9 @@ impl OptFuzzPolicy {
             Self::EscapePolicy => "EscapePolicy",
             Self::GenRefPolicy => "GenRefPolicy",
             Self::LoopInvariantPolicy => "LoopInvariantPolicy",
+            Self::BoundsPolicy => "BoundsPolicy",
+            Self::SlpPolicy => "SlpPolicy",
+            Self::LoopVecPolicy => "LoopVecPolicy",
         }
     }
 }
@@ -46,6 +55,8 @@ pub struct OptMetrics {
     pub heap_allocs: usize,
     pub calls: usize,
     pub gen_ops: usize,
+    pub elided_bounds_checks: usize,
+    pub vector_ops: usize,
 }
 
 /// Result of verifying one metamorphic pair under a policy.
@@ -100,6 +111,33 @@ pub fn synthesize_metamorphic_pair(policy: OptFuzzPolicy, seed: u64) -> (String,
             );
             (baseline, variant)
         }
+        OptFuzzPolicy::BoundsPolicy => {
+            let baseline = format!(
+                "func sum_arr(xs: [8]int): int {{\n    let mut i: int = 0\n    let mut acc: int = 0\n    while i < 8 {{\n        acc = acc + xs[i]\n        i = i + 1\n    }}\n    return acc\n}}\n\nfunc main(): int {{\n    let arr: [8]int = [{a}, {b}, 1, 2, 3, 4, 5, 6]\n    return sum_arr(arr)\n}}\n"
+            );
+            let variant = format!(
+                "func sum_arr(xs: [8]int): int {{\n    let mut i: int = 0\n    let mut acc: int = 0\n    while i < 8 {{\n        if i >= 0 {{\n            acc = acc + xs[i]\n        }}\n        i = i + 1\n    }}\n    return acc\n}}\n\nfunc main(): int {{\n    let arr: [8]int = [{a}, {b}, 1, 2, 3, 4, 5, 6]\n    return sum_arr(arr)\n}}\n"
+            );
+            (baseline, variant)
+        }
+        OptFuzzPolicy::SlpPolicy => {
+            let baseline = format!(
+                "func vec4_poly(x0: f32, x1: f32, x2: f32, x3: f32, s: f32, t: f32, u: f32, v: f32): f32 {{\n    let a0 = x0 * s + t\n    let a1 = x1 * s + t\n    let a2 = x2 * s + t\n    let a3 = x3 * s + t\n    let b0 = a0 * u + v\n    let b1 = a1 * u + v\n    let b2 = a2 * u + v\n    let b3 = a3 * u + v\n    let c0 = b0 * s + t\n    let c1 = b1 * s + t\n    let c2 = b2 * s + t\n    let c3 = b3 * s + t\n    return (c0 + c1) + (c2 + c3)\n}}\n\nfunc main(): int {{\n    let mut i: int = 0\n    let mut acc: f32 = 0.0\n    while i < {n} {{\n        let f: f32 = i as f32\n        acc = acc + vec4_poly(f, f + 1.0, f + 2.0, f + 3.0, {a}.0, {b}.0, 1.5, 0.5)\n        i = i + 1\n    }}\n    return acc as int\n}}\n"
+            );
+            let variant = format!(
+                "func affine(x: f32, m: f32, k: f32): f32 {{\n    return x * m + k\n}}\n\nfunc vec4_poly(x0: f32, x1: f32, x2: f32, x3: f32, s: f32, t: f32, u: f32, v: f32): f32 {{\n    let a0 = affine(x0, s, t)\n    let a1 = affine(x1, s, t)\n    let a2 = affine(x2, s, t)\n    let a3 = affine(x3, s, t)\n    let b0 = affine(a0, u, v)\n    let b1 = affine(a1, u, v)\n    let b2 = affine(a2, u, v)\n    let b3 = affine(a3, u, v)\n    let c0 = affine(b0, s, t)\n    let c1 = affine(b1, s, t)\n    let c2 = affine(b2, s, t)\n    let c3 = affine(b3, s, t)\n    return (c0 + c1) + (c2 + c3)\n}}\n\nfunc main(): int {{\n    let mut i: int = 0\n    let mut acc: f32 = 0.0\n    while i < {n} {{\n        let f: f32 = i as f32\n        acc = acc + vec4_poly(f, f + 1.0, f + 2.0, f + 3.0, {a}.0, {b}.0, 1.5, 0.5)\n        i = i + 1\n    }}\n    return acc as int\n}}\n"
+            );
+            (baseline, variant)
+        }
+        OptFuzzPolicy::LoopVecPolicy => {
+            let baseline = format!(
+                "import std.core.slice as slice\n\nfunc sum_slice(a: []i32): i32 {{\n    let mut i: usize = 0 as usize\n    let mut acc: i32 = 0\n    while i < slice.len<i32>(a) {{\n        acc = acc + a[i]\n        i = i + (1 as usize)\n    }}\n    return acc\n}}\n\nfunc main(): int {{\n    let arr: [8]i32 = [{a}, {b}, 1, 2, 3, 4, 5, 6]\n    let s: []i32 = arr[0..8]\n    return sum_slice(s) as int\n}}\n"
+            );
+            let variant = format!(
+                "import std.core.slice as slice\n\nfunc sum_slice(a: []i32): i32 {{\n    let n: usize = slice.len<i32>(a)\n    let mut i: usize = 0 as usize\n    let mut acc: i32 = 0\n    while i < n {{\n        acc = acc + a[i]\n        i = i + (1 as usize)\n    }}\n    return acc\n}}\n\nfunc main(): int {{\n    let arr: [8]i32 = [{a}, {b}, 1, 2, 3, 4, 5, 6]\n    let s: []i32 = arr[0..8]\n    return sum_slice(s) as int\n}}\n"
+            );
+            (baseline, variant)
+        }
     }
 }
 
@@ -144,6 +182,32 @@ pub fn verify_policy_pair(policy: OptFuzzPolicy, seed: u64) -> Result<PolicyChec
             if !hoisted {
                 return Err(format!(
                     "LoopInvariantPolicy anomaly (seed={seed}): expected LICM remark on invariant loop"
+                ));
+            }
+        }
+        OptFuzzPolicy::BoundsPolicy => {
+            if base_o2.elided_bounds_checks == 0 || var_o2.elided_bounds_checks == 0 {
+                return Err(format!(
+                    "BoundsPolicy anomaly (seed={seed}): expected O2 bounds-check elision (baseline={}, variant={})",
+                    base_o2.elided_bounds_checks, var_o2.elided_bounds_checks
+                ));
+            }
+        }
+        OptFuzzPolicy::SlpPolicy => {
+            if base_o2.vector_ops == 0 || var_o2.vector_ops == 0 {
+                // Only assert clean O0/O2 compilation + sound vector ops when triggered;
+                // report anomaly if neither baseline nor variant vectorized or mismatched.
+                return Err(format!(
+                    "SlpPolicy anomaly (seed={seed}): expected SLP vector ops at O2 (baseline={}, variant={})",
+                    base_o2.vector_ops, var_o2.vector_ops
+                ));
+            }
+        }
+        OptFuzzPolicy::LoopVecPolicy => {
+            if base_o2.vector_ops == 0 || var_o2.vector_ops == 0 {
+                return Err(format!(
+                    "LoopVecPolicy anomaly (seed={seed}): expected loop vector ops at O2 (baseline={}, variant={})",
+                    base_o2.vector_ops, var_o2.vector_ops
                 ));
             }
         }
@@ -196,6 +260,28 @@ fn measure_metrics(funcs: &[AmirFunc]) -> OptMetrics {
                     AmirRvalue::Alloc(_) | AmirRvalue::ArenaAlloc { .. } => {
                         metrics.heap_allocs += 1;
                     }
+                    AmirRvalue::IndexAccess {
+                        in_bounds: true, ..
+                    } => {
+                        metrics.elided_bounds_checks += 1;
+                    }
+                    AmirRvalue::Load(place)
+                    | AmirRvalue::Borrow(place)
+                    | AmirRvalue::BorrowMut(place) => {
+                        metrics.elided_bounds_checks += place
+                            .projections
+                            .iter()
+                            .filter(|p| {
+                                matches!(
+                                    p,
+                                    AmirProjection::Index {
+                                        in_bounds: true,
+                                        ..
+                                    }
+                                )
+                            })
+                            .count();
+                    }
                     AmirRvalue::GenInsert { .. } => {
                         metrics.heap_allocs += 1;
                         metrics.gen_ops += 1;
@@ -206,8 +292,32 @@ fn measure_metrics(funcs: &[AmirFunc]) -> OptMetrics {
                     | AmirRvalue::GenRemove { .. } => {
                         metrics.gen_ops += 1;
                     }
+                    AmirRvalue::VectorOp { .. }
+                    | AmirRvalue::VectorUnary { .. }
+                    | AmirRvalue::VectorLoadUnaligned { .. }
+                    | AmirRvalue::VectorReduce { .. } => {
+                        metrics.vector_ops += 1;
+                    }
                     _ => {}
                 },
+                AmirStmt::VectorStoreUnaligned { .. } => {
+                    metrics.vector_ops += 1;
+                }
+                AmirStmt::Store { lhs, .. } => {
+                    metrics.elided_bounds_checks += lhs
+                        .projections
+                        .iter()
+                        .filter(|p| {
+                            matches!(
+                                p,
+                                AmirProjection::Index {
+                                    in_bounds: true,
+                                    ..
+                                }
+                            )
+                        })
+                        .count();
+                }
                 _ => {}
             }
         }

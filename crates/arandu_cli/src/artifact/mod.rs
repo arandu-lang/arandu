@@ -182,6 +182,12 @@ impl FileStat {
 }
 
 impl ArtifactIdentity {
+    /// Path of the published artifact file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The identity of `artifact` as it is now, just after its publication.
     #[must_use]
     pub fn of(artifact: &PublishedNativeArtifact) -> Option<Self> {

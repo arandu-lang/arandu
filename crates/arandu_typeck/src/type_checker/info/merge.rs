@@ -14,6 +14,28 @@ use super::{
 };
 use arandu_middle::types::TypeId;
 
+/// Maps item-relative body local IDs (`body_from + i`) back to their file's
+/// dense `SymbolId` (`file_local_ids[i]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyLocalPlacement {
+    pub file_id: u32,
+    pub body_from: u32,
+    pub file_local_ids: Arc<[u32]>,
+}
+
+impl BodyLocalPlacement {
+    #[must_use]
+    pub fn map_symbol(&self, sym: SymbolId) -> SymbolId {
+        if sym.file_id == self.file_id && !sym.is_synthetic() && sym.local_id.0 >= self.body_from {
+            let rel = (sym.local_id.0 - self.body_from) as usize;
+            if let Some(&file_local) = self.file_local_ids.get(rel) {
+                return SymbolId::new(self.file_id, file_local);
+            }
+        }
+        sym
+    }
+}
+
 /// Where an item-local typing shard sits in its file (RFC 0042): its
 /// expression IDs start at `exprs` in the file arena and its spans in
 /// `file_id` at `offset`. The default places a shard already in file
@@ -26,6 +48,8 @@ pub struct ItemPlacement {
     /// Other items whose AST the shard's program appends after its own: the
     /// field defaults it lowers.
     pub segments: Arc<[PlacedSegment]>,
+    /// Remaps item-relative body local symbols back to file-wide `SymbolId`s.
+    pub body_locals: Option<BodyLocalPlacement>,
 }
 
 /// One appended item of a local program and where it sits in its file.
@@ -79,6 +103,16 @@ impl ItemPlacement {
     #[must_use]
     pub fn expr(&self, expr: ExprId) -> ExprId {
         ExprId::new(expr.as_usize() + self.exprs as usize)
+    }
+
+    /// Maps an item-relative symbol ID back to file coordinates when `body_locals`
+    /// is attached; leaves all other symbols unchanged.
+    #[must_use]
+    pub fn symbol(&self, sym: SymbolId) -> SymbolId {
+        match &self.body_locals {
+            Some(body_locals) => body_locals.map_symbol(sym),
+            None => sym,
+        }
     }
 
     /// File arena slot of a local expression; `None` when it belongs to an
@@ -170,13 +204,26 @@ impl TypeInfo {
         for recipe in self.derived_methods.values_mut() {
             recipe.span = at.span(recipe.span);
         }
+        if at.body_locals.is_some() {
+            self.decl_types = std::mem::take(&mut self.decl_types)
+                .into_iter()
+                .map(|(sym, ty)| (at.symbol(sym), ty))
+                .collect();
+            self.closure_temporaries = std::mem::take(&mut self.closure_temporaries)
+                .into_iter()
+                .map(|(span, mut temp)| {
+                    temp.local = at.symbol(temp.local);
+                    (span, temp)
+                })
+                .collect();
+        }
     }
 
     /// Merge an item shard recorded in item-local coordinates, placing its
     /// expression tables and spans at `at`. Thread captures are never item
     /// local: their recipes and synthetic names carry file positions.
     pub fn merge_item_from(&mut self, item: &TypeInfo, at: &ItemPlacement) {
-        self.merge_context(item, |symbol| symbol, false, true, at);
+        self.merge_context(item, |symbol| at.symbol(symbol), false, true, at);
     }
     /// Compose units from one revision without cloning their interners or
     /// translating identical source-owned headers for every body. Only

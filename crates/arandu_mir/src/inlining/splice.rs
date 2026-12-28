@@ -91,16 +91,16 @@ pub fn splice_calls(caller: &mut AmirFunc, sites: &[CallSite<'_>]) -> usize {
         });
 
     // 1. Validate sites and group them by block in statement order. A callee
-    // that suspends cannot be spliced into straight-line code.
+    // that suspends cannot be spliced into straight-line code, and a callee
+    // that touches the thread-local TaskArena cannot be spliced into a caller
+    // that suspends across worker threads.
+    let caller_has_suspend = super::cost::func_has_suspend(caller);
     let mut per_block: Vec<Vec<(usize, &CallSite<'_>)>> = vec![Vec::new(); block_count];
     for site in sites {
         if site.callee.params.len() != site.args.len()
             || site.bid.as_usize() >= block_count
-            || site
-                .callee
-                .blocks
-                .iter()
-                .any(|block| matches!(block.terminator, AmirTerminator::Suspend { .. }))
+            || super::cost::func_has_suspend(site.callee)
+            || (caller_has_suspend && super::cost::func_uses_task_arena_ops(site.callee))
         {
             continue;
         }

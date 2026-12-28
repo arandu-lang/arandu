@@ -1,7 +1,7 @@
 use crate::db::{FingerprintEq, HashEq};
 use crate::{ArandCompilerDb, SourceFile};
 use arandu_parser::Program;
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use salsa::Accumulator;
 
 use std::sync::Arc;
@@ -64,7 +64,7 @@ pub fn item_source_input(
     let mut may_have_comptime = false;
     let mut selected = None;
     program.for_each_decl_recursive(|decl_id, decl| {
-        let matches = match arandu_semantics::primary_def_key(decl) {
+        let matches = match arandu_typeck::primary_def_key(decl) {
             Some(key) => resolved.resolved.definitions.get(&key) == Some(&item_sym),
             None => false,
         } || matches!(
@@ -80,7 +80,7 @@ pub fn item_source_input(
         }
     });
     if let Some((decl_id, decl)) = selected {
-        let span = arandu_semantics::item_source_span(decl);
+        let span = arandu_typeck::item_source_span(decl);
         item_start = span.start;
         // Floor/ceil to char boundaries — spans can land mid-UTF-8 sequence
         // (e.g. multi-byte comment characters adjacent to an item).
@@ -312,10 +312,10 @@ pub(crate) fn item_source_spans(
     let signatures = super::signatures::declaration_signatures(db, file);
     let mut item_spans = rustc_hash::FxHashMap::default();
     program.for_each_decl_recursive(|_, declaration| {
-        if let Some(&owner) = arandu_semantics::primary_def_key(declaration)
+        if let Some(&owner) = arandu_typeck::primary_def_key(declaration)
             .and_then(|key| signatures.resolved.definitions.get(&key))
         {
-            item_spans.insert(owner, arandu_semantics::item_source_span(declaration));
+            item_spans.insert(owner, arandu_typeck::item_source_span(declaration));
         }
     });
     Arc::new(item_spans)
@@ -348,7 +348,7 @@ pub(super) fn compose_items(
         return HashEq::from_arc(Arc::clone(&signatures.value));
     };
 
-    let item_syms = arandu_semantics::body_item_symbols(program, signatures.resolved.as_ref());
+    let item_syms = arandu_typeck::body_item_symbols(program, signatures.resolved.as_ref());
 
     // O(1) Arc share until the first body merge; avoid deep-cloning TypeInfo up front.
     let mut merged_info = Arc::clone(&signatures.type_info);
@@ -450,7 +450,7 @@ pub(super) fn compose_items(
     }
 
     // Residual for decls without primary keys (normally empty).
-    let residual = arandu_semantics::check_non_func_bodies_only(
+    let residual = arandu_typeck::check_non_func_bodies_only(
         signatures,
         program,
         super::database_target_info(db),
@@ -554,11 +554,11 @@ pub fn ide_type_check(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<Type
 
     // Mirror `file_typeck_view` without per-item memos: this is a transient
     // fallback for malformed buffers, not the incremental hot path.
-    let item_syms = arandu_semantics::body_item_symbols(&program, signatures.resolved.as_ref());
+    let item_syms = arandu_typeck::body_item_symbols(&program, signatures.resolved.as_ref());
     let mut merged_info = Arc::clone(&signatures.type_info);
     let mut diagnostics = signatures.diagnostics.clone();
     for &item_sym in &item_syms {
-        let item = arandu_semantics::check_item_body_only(
+        let item = arandu_typeck::check_item_body_only(
             &signatures,
             &program,
             item_sym,
@@ -568,7 +568,7 @@ pub fn ide_type_check(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<Type
         diagnostics.extend(item.diagnostics);
     }
 
-    let residual = arandu_semantics::check_non_func_bodies_only(
+    let residual = arandu_typeck::check_non_func_bodies_only(
         &signatures,
         &program,
         super::database_target_info(db),

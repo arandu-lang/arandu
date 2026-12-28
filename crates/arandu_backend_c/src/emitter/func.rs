@@ -39,7 +39,12 @@ impl<'a> CEmitter<'a> {
         let cold = self.c_function_cold_prefix(func.symbol);
         let tf = self.c_function_target_feature_attr(func.symbol);
         let ret_ty = self.c_func_return_type(func);
-        let _ = write!(&mut self.output, "{tf}{linkage}{cold}{} {}(", ret_ty, name);
+        let mem = self.c_function_memory_prefix(func, &ret_ty);
+        let _ = write!(
+            &mut self.output,
+            "{tf}{linkage}{cold}{mem}{} {}(",
+            ret_ty, name
+        );
         self.emit_func_parameters(func);
         let _ = writeln!(&mut self.output, ") {{");
         if !self.static_relocations.is_empty()

@@ -26,6 +26,7 @@ pub use thread::{
     ar_rt_condvar_wait_timeout, ar_rt_thread_current_id, ar_rt_thread_park,
     ar_rt_thread_park_timeout, ar_rt_thread_sleep_ms, ar_rt_thread_unpark, ar_rt_thread_yield,
 };
+pub(crate) use thread::{notify_all_atomic, notify_one_atomic, wait_on_monitor_atomic};
 
 #[cfg(test)]
 use entropy::fill_entropy_with;

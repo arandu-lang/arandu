@@ -17,7 +17,10 @@ mod program;
 mod shape;
 mod slice;
 mod sym_surface;
-pub use contracts::{instance_contracts, runtime_unit, InstanceContracts};
+pub use contracts::{
+    collect_program_opt_summaries, instance_contracts, instance_opt_summary, runtime_unit,
+    InstanceContracts, InstanceOptSummary,
+};
 pub use program::{file_composed_units, runtime_program, FileComposedArtifacts, RuntimeProgram};
 pub use sym_surface::{symbol_surface, SymbolSurface};
 
@@ -60,7 +63,7 @@ pub struct InstanceHir {
 #[derive(Debug)]
 pub struct RuntimeUnit {
     pub result: Result<arandu_semantics::FunctionUnit, Vec<Diagnostic>>,
-    pub context: std::sync::Arc<arandu_semantics::TypeCheckResult>,
+    pub context: std::sync::Arc<arandu_typeck::TypeCheckResult>,
     /// Identity of the [`InstanceHir`] that built `context`. The fingerprint
     /// uses it instead of rehashing the declaration closure in `context`.
     context_identity: blake3::Hash,
@@ -232,7 +235,7 @@ fn instance_hir_cycle<'db>(
         arandu_middle::Span::new(key.definition.file_id, 0, 0),
     )
     .with_primary_label("cyclic compile-time dependency")];
-    let mut checked = arandu_semantics::TypeCheckResult::empty();
+    let mut checked = arandu_typeck::TypeCheckResult::empty();
     checked.diagnostics = diagnostics.clone();
     FingerprintEq::exact(InstanceHir {
         artifacts: PreparedHir {
@@ -684,11 +687,11 @@ pub fn function_hir(
     let mut checked = (**item).clone();
     let mut span = None;
     source.program.for_each_decl_recursive(|_, declaration| {
-        if arandu_semantics::primary_def_key(declaration)
+        if arandu_typeck::primary_def_key(declaration)
             .and_then(|key| checked.resolved.definitions.get(&key))
             == Some(&symbol)
         {
-            span = Some(arandu_semantics::item_source_span(declaration));
+            span = Some(arandu_typeck::item_source_span(declaration));
         }
     });
     checked.diagnostics.extend(
@@ -755,13 +758,32 @@ pub(crate) fn place_unit(
     // The unit context names this file's symbols without their positions.
     let mut context = unit.context.as_ref().clone();
     context.symbols = std::sync::Arc::new(context.symbols.map_spans(|symbol| {
+        if let Some(bl) = &at.body_locals {
+            if symbol.id.file_id == bl.file_id
+                && !symbol.id.is_synthetic()
+                && symbol.id.local_id.0 >= bl.body_from
+            {
+                let rel = (symbol.id.local_id.0 - bl.body_from) as usize;
+                if let Some(&file_local) = bl.file_local_ids.get(rel) {
+                    return declared
+                        .try_get(SymbolId::new(bl.file_id, file_local))
+                        .map_or_else(|| at.span(symbol.span), |d| d.span);
+                }
+                return at.span(symbol.span);
+            }
+        }
         declared
             .try_get(symbol.id)
             .map_or_else(|| at.span(symbol.span), |declared| declared.span)
     }));
     context.diagnostics = place_diagnostics(&at, &context.diagnostics);
     // The composed file view merges the unit's expression tables.
-    context.type_info_mut().place_at(&at);
+    context
+        .type_info_mut()
+        .place_at(&arandu_typeck::type_checker::info::ItemPlacement {
+            body_locals: None,
+            ..at.clone()
+        });
     placed.context = std::sync::Arc::new(context);
     placed.local = false;
     placed.analysis_function = unit
@@ -879,6 +901,20 @@ pub(crate) fn placed_unit_body<'db>(
             identity.update(&value.to_le_bytes());
         }
         identity.update(&[u8::from(segment.exprs.is_some())]);
+    }
+    match &at.body_locals {
+        Some(body_locals) => {
+            identity.update(&[1]);
+            identity.update(&body_locals.file_id.to_le_bytes());
+            identity.update(&body_locals.body_from.to_le_bytes());
+            identity.update(&(body_locals.file_local_ids.len() as u64).to_le_bytes());
+            for &fl in body_locals.file_local_ids.iter() {
+                identity.update(&fl.to_le_bytes());
+            }
+        }
+        None => {
+            identity.update(&[0]);
+        }
     }
     Some((
         FingerprintEq::by_fingerprint(db, "placed_unit_body", placed, identity.finalize()),
@@ -1004,7 +1040,7 @@ mod tests {
         let Ok(program) = &**parsed else {
             panic!("valid source");
         };
-        let definition = arandu_semantics::body_item_symbols(program, &declarations.resolved)
+        let definition = arandu_typeck::body_item_symbols(program, &declarations.resolved)
             .into_iter()
             .find(|id| declarations.symbols.get(*id).name == name)
             .unwrap_or_else(|| panic!("function `{name}`"));

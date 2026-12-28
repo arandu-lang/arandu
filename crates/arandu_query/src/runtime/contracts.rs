@@ -257,6 +257,7 @@ pub fn runtime_unit<'db>(
                 .cloned()
                 .collect::<FxHashMap<_, _>>();
             let local = local_contracts(raw, &summaries);
+            unit.no_fallback |= *db.memory_policy_config().no_generational_fallback(db);
             let validation = arandu_semantics::finalize_function_unit(unit, &raw.context, &local);
             analysis_function = Some(std::sync::Arc::clone(&unit.function));
             match validation {
@@ -278,4 +279,112 @@ pub fn runtime_unit<'db>(
         local: raw.local,
     }
     .into_query_output(db, "runtime_unit")
+}
+
+/// Hash-stable per-instance optimization summary combining alias/memory
+/// attributes (`RFC 0031`) and AMIR runtime requirements (`RFC 0027`).
+///
+/// Computed from [`runtime_unit`] so editing a function body without changing
+/// its memory or runtime effects hits Salsa early cutoff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceOptSummary {
+    pub memory_attrs: arandu_middle::alias_metadata::FuncMemoryAttrs,
+    pub runtime_requirements: arandu_middle::runtime_requirements::RuntimeRequirements,
+}
+
+impl StableHash for InstanceOptSummary {
+    fn stable_hash(&self) -> blake3::Hash {
+        let mut h = blake3::Hasher::new();
+        h.update(b"InstanceOptSummary/v1");
+        let m = &self.memory_attrs;
+        h.update(&[
+            u8::from(m.read_none),
+            u8::from(m.read_only),
+            u8::from(m.arg_mem_read_only),
+            u8::from(m.arg_mem_read_write),
+        ]);
+        h.update(&(m.no_alias_params.len() as u64).to_le_bytes());
+        for p in &m.no_alias_params {
+            h.update(&(p.as_usize() as u64).to_le_bytes());
+        }
+        h.update(&(m.read_only_params.len() as u64).to_le_bytes());
+        for p in &m.read_only_params {
+            h.update(&(p.as_usize() as u64).to_le_bytes());
+        }
+        let r = &self.runtime_requirements;
+        h.update(&[
+            u8::from(r.task_arena),
+            u8::from(r.gen_arena),
+            u8::from(r.heap),
+            u8::from(r.coroutine),
+            u8::from(r.threads),
+            u8::from(r.host_io),
+            u8::from(r.cpu_features),
+            u8::from(r.string_ops),
+            u8::from(r.math_float),
+        ]);
+        h.finalize()
+    }
+}
+
+/// Tracked, hash-stable optimization summary for a validated runtime instance.
+#[salsa::tracked]
+#[tracing::instrument(
+    level = "trace",
+    target = "arandu_query",
+    skip(db),
+    fields(query = "instance_opt_summary")
+)]
+pub fn instance_opt_summary<'db>(
+    db: &'db dyn ArandCompilerDb,
+    instance: Instance<'db>,
+) -> Option<HashEq<InstanceOptSummary>> {
+    let unit = runtime_unit(db, instance);
+    let func_unit = unit.result.as_ref().ok()?;
+    let symbols = &*unit.context.symbols;
+    let type_info = &*unit.context.type_info;
+    let interner = &type_info.type_interner;
+    let memory_attrs = arandu_mir::alias_metadata::compute_single_func_memory_attrs(
+        &func_unit.function,
+        symbols,
+        interner,
+        Some(type_info),
+        &func_unit.literals,
+    );
+    let runtime_requirements =
+        arandu_middle::runtime_requirements::analyze_func_runtime_requirements(
+            &func_unit.function,
+            symbols,
+            interner,
+        );
+    Some(HashEq::new(InstanceOptSummary {
+        memory_attrs,
+        runtime_requirements,
+    }))
+}
+
+/// Collects Salsa-cached [`instance_opt_summary`] entries across `instances`,
+/// returning seeded per-symbol memory attributes and the union of all runtime
+/// requirements.
+#[must_use]
+pub fn collect_program_opt_summaries(
+    db: &dyn ArandCompilerDb,
+    instances: &[(SymbolId, FunctionInstance)],
+) -> (
+    std::collections::BTreeMap<SymbolId, arandu_middle::alias_metadata::FuncMemoryAttrs>,
+    arandu_middle::runtime_requirements::RuntimeRequirements,
+) {
+    let mut attrs = std::collections::BTreeMap::new();
+    let mut requirements = arandu_middle::runtime_requirements::RuntimeRequirements::default();
+    for (sym, key) in instances {
+        let Some(file) = db.source_file_by_id(key.definition.file_id) else {
+            continue;
+        };
+        let instance = Instance::new(db, file, key.clone());
+        if let Some(summary) = instance_opt_summary(db, instance).as_ref() {
+            attrs.insert(*sym, summary.memory_attrs.clone());
+            requirements = requirements.union(summary.runtime_requirements);
+        }
+    }
+    (attrs, requirements)
 }

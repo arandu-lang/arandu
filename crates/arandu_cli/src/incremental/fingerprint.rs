@@ -105,6 +105,9 @@ impl CompilerArtifactFingerprints {
             CompilerArtifactKind::Air => &self.air,
             CompilerArtifactKind::Amir => &self.amir,
             CompilerArtifactKind::Ameta => &self.ameta,
+            CompilerArtifactKind::Proof
+            | CompilerArtifactKind::CguObject
+            | CompilerArtifactKind::TestResult => "",
         }
     }
 }

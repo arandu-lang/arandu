@@ -21,7 +21,7 @@ fn declaration_matches(
     resolved: &arandu_resolve::ResolvedNames,
     item_sym: SymbolId,
 ) -> bool {
-    arandu_semantics::primary_def_key(decl)
+    arandu_typeck::primary_def_key(decl)
         .is_some_and(|key| resolved.definitions.get(&key) == Some(&item_sym))
         || matches!(
             decl,
@@ -76,7 +76,7 @@ pub fn file_test_manifest(db: &dyn ArandCompilerDb, file: SourceFile) -> Arc<Vec
         return Arc::new(Vec::new());
     };
     let signatures = module_signatures(db, file);
-    let symbols = arandu_semantics::body_item_symbols(program, signatures.resolved.as_ref());
+    let symbols = arandu_typeck::body_item_symbols(program, signatures.resolved.as_ref());
     let mut cases = symbols
         .into_iter()
         .filter_map(|symbol| item_test_case(db, file, symbol).clone())
@@ -135,7 +135,7 @@ pub fn file_benchmark_manifest(
         return Arc::new(Vec::new());
     };
     let signatures = module_signatures(db, file);
-    let symbols = arandu_semantics::body_item_symbols(program, signatures.resolved.as_ref());
+    let symbols = arandu_typeck::body_item_symbols(program, signatures.resolved.as_ref());
     let mut cases = symbols
         .into_iter()
         .filter_map(|symbol| item_benchmark_case(db, file, symbol).clone())

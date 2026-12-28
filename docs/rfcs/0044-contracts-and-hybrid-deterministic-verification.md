@@ -6,7 +6,7 @@
 - **Data de Início:** 2026-12-21
 - **Status:** `Draft`
 - **Área Principal:** `Frontend` / `Middle-end` / `Incrementalidade` / `Tooling`
-- **Relaciona-se com:** RFCs 0005 (Salsa), 0007 (Modelo Semântico de Memória), 0013 (CTFE/`comptime`), 0019 (Cache Compartilhado), 0022 (`AranduSmith`), 0024 (Atributos Unificados), 0025 (`OptFuzz`), 0028 (eBPF), 0033 (Otimização Cooperativa AMIR), 0035 (Efeitos e Capacidades), 0036 (*Typed Holes*), 0039 (`ParkingLot`), 0041 (Harness v2 / SARIF), 0042 (`AstId` e Spans Relativos) e 0043 (Dual-Locus)
+- **Relaciona-se com:** RFCs 0005 (Salsa), 0007 (Modelo Semântico de Memória), 0013 (CTFE/`comptime`), 0019 (Cache Compartilhado), 0022 (`AranduSmith`), 0024 (Atributos Unificados), 0025 (`OptFuzz`), 0028 (eBPF), 0033 (Otimização Cooperativa AMIR), 0035 (Efeitos e Capacidades), 0036 (*Typed Holes*), 0039 (`ParkingLot`), 0041 (Harness v2 / SARIF), 0042 (`AstId` e Spans Relativos), 0043 (Dual-Locus) e 0045 (Verificador Linear OSSA e Projeções Seguras)
 - **PR da RFC:** Pendente
 - **Issue de Acompanhamento:** Pendente
 
@@ -14,9 +14,11 @@
 
 ## Fronteira de implementação e evidência
 
-- **Revisão base:** `21c9faf4` (2026-12-21).
-- **Status de implementação:** `Draft` — proposta arquitetural sem implementação de sintaxe de contratos, `arandu_verify`, `arandu_smt_driver`, códigos `V001..V008` ou `arandu semver-check`.
+- **Revisão base:** `e857ec5e` (2026-12-27, onda `v0.5.0-w1`).
+- **Status de implementação:** `Draft` — alvo da onda `0.5.0`. Os alicerces da Fase 0, os códigos `DiagCode` `V001..V008` (`docs/errors/V001..V008.md` e emissão `V006` em `contract_purity`) e convergências puxadas da `0.6.x` já estão entregues nesta árvore (`TrapKind::ContractViolation`, `contract_purity`, `CanonicalItemId`, `CompilerArtifactKind::Proof`, `BoundsWitness`, `OptFuzzPolicy::BoundsPolicy`, `JobKey::Verification`, `RuntimeRequirements`, `MemoryPolicyConfig`); sintaxe de contratos, `arandu_verify`, `arandu_smt_driver` e `arandu semver-check` permanecem pendentes.
 - **Precursores já existentes na árvore atual (inspecionados nesta revisão):**
+  - Verificadores lineares de ownership OSSA da [RFC 0045](0045-ossa-linear-ownership-verifier-and-safe-projection-semantics.md) entregues em `v0.5.0-w1`: `OSSA-COPY`, `OSSA-MEM`, `OSSA-EQ`, `OSSA-DEF`, `OSSA-LINEAR` inter-blocos (`crates/arandu_middle/src/amir_validate.rs`) e `OSSA-CONSERVE` (`crates/arandu_mir/src/verify.rs`), além do gerador/oráculo diferencial não-`Copy` (`crates/arandu_fuzz_support/src/smith/noncopy.rs`).
+  - Alicerces da onda `0.5.0`: `TrapKind::ContractViolation` nos 4 backends/CTFE (`crates/arandu_middle/src/amir/stmt.rs`), verificador estrito `check_contract_purity` (`crates/arandu_mir/src/contract_purity.rs`), `CanonicalItemId` (`crates/arandu_middle/src/canonical_id.rs`), `CompilerArtifactKind::Proof` (`crates/arandu_query/src/artifact_cache.rs`), *witness replay* `BoundsWitness`/`verify_bounds_witness` (`crates/arandu_mir/src/bounds_check_elim.rs`), `OptFuzzPolicy::BoundsPolicy` (`crates/arandu_fuzz_support/src/opt_fuzz.rs`), `JobKey::Verification` (`crates/arandu_lsp/src/pool.rs`), `RuntimeRequirements` (`crates/arandu_mir/src/runtime_requirements.rs`) e `MemoryPolicyConfig` `#[salsa::input]` (`crates/arandu_middle/src/db.rs`).
   - Motor forward dataflow com análise de intervalos (`ValueRangeInfo`, `BranchRefiningDataflowAnalysis`, widening após `WIDEN_AFTER = 4`) em `crates/arandu_mir/src/dataflow.rs`.
   - Pass `BoundsCheckElimPass` (`OPT.4`, `GuardFact`) em `crates/arandu_mir/src/bounds_check_elim.rs` e pipeline em `crates/arandu_mir/src/pass_manager/pipeline.rs`.
   - Campo `in_bounds: bool` em `AmirProjection::Index` e `AmirRvalue::IndexAccess` (`crates/arandu_middle/src/amir/value.rs`), já consumido pelos 4 backends (Cranelift incluindo hash de CGU, C, LLVM e Wasm).
@@ -86,7 +88,8 @@ A inspeção direta do repositório do **Rattle** (research preview publicado em
 
 ### 2.3 Por que o Arandu está em posição privilegiada
 A arquitetura atual do Arandu já resolve os pré-requisitos mais caros de um verificador prático:
-- **Ownership/OSSA + Dual-Locus (RFC 0007 / 0043):** elimina ~80% do trabalho de *framing* de memória; o verificador raciocina apenas sobre **valores** em código seguro (lição de Verus, Prusti, Creusot e Rattle).
+- **Ownership/OSSA + Dual-Locus (RFC 0007 / 0043 / 0045):** elimina ~80% do trabalho de *framing* de memória; com os verificadores OSSA da RFC 0045 já ativos em `v0.5.0-w1`, o verificador raciocina apenas sobre **valores** em código seguro (lição de Verus, Prusti, Creusot e Rattle).
+- **CTFE / `comptime` (RFC 0013) como irmão concreto:** `comptime` e contratos compartilham a mesma espinha dorsal (AMIR, pureza via `ctfe/vm/admission.rs`, queries Salsa sem I/O, orçamento explícito e `TargetConfig`). A diferença é o domínio de avaliação: `comptime` avalia **um ponto concreto** conhecido em compilação; a verificação híbrida estende isso para o domínio **simbólico** (Camada 1 por intervalos/relações, Camada 2 para todos os valores via `QF_BV`/`QF_LIA`), enquanto a Camada 0 cobre cada execução real em runtime.
 - **AMIR unificada com `in_bounds: bool`:** uma única elisão provada na AMIR beneficia simultaneamente Cranelift, C, Wasm e LLVM.
 - **Salsa + `AstId` + `ARANCAS` (RFC 0005 / 0042):** fornece *early-cutoff* por item e cache endereçado por conteúdo para resultados de verificação.
 - **`AranduSmith` e `OptFuzz` (RFC 0022 / 0025):** oferecem oráculos contínuos para auditar a *soundness* do próprio provador.
@@ -239,16 +242,21 @@ V001 (https://github.com/arandu-lang/arandu/blob/main/docs/errors/V001.md)
   - Locais/blocos `ghost` no corpo são resolvidos em `bodies.rs` com barreira estática impedindo leitura por código executável (`V007`).
 
 - **Inferência de Tipos e Pureza Real (`arandu_typeck`):**
-  - **Pré-requisito obrigatório:** hoje, `EffectFlags::PURE` (`crates/arandu_middle/src/effects.rs`) não impede mutação via `mut ref`, `static mut` ou não-determinismo, e `crates/arandu_typeck/src/type_checker/check/func.rs` só valida efeitos em funções anotadas com `@Effects(...)`. Expressões de contrato **não** podem confiar apenas nessa flag.
-  - Criar um verificador dedicado de pureza para contratos reutilizando as regras reais de admissão da VM CTFE (`crates/arandu_mir/src/ctfe/vm/admission.rs`), barrando `mut ref`, `static mut`, FFI, alocação heap observável e chamadas não-puras (`V006`).
+  - **Pré-requisito obrigatório:** hoje, `EffectFlags::PURE` (`crates/arandu_middle/src/effects.rs`) não impede mutação via `mut ref`, `static mut` ou não-determinismo, e `crates/arandu_typeck/src/type_checker/check/func.rs` só valida efeitos em funções anotadas com `@Effects(...)` (agora também checando contradições via `EffectFlags::contradictions()`). Expressões de contrato **não** podem confiar apenas nessa flag.
+  - **Separação explícita `CtfeAdmission` vs `ContractPurity` (`V006`):** a auditoria mostrou que `crates/arandu_mir/src/ctfe/vm/admission.rs` (`CtfeAdmission`, RFC 0013) admite `ArenaAlloc`, `ArenaCheckpoint`, `ArenaRewind`, `Store` e `BorrowMut` local dentro da arena virtual da VM. Portanto, a pureza de contratos usa o verificador dedicado **`ContractPurity`** (`crates/arandu_mir/src/contract_purity.rs`), que barra promoção `TaskArena`, heap, mutação de parâmetros/memória externa, `static mut`, `GenRef`, `Suspend` e chamadas estrangeiras/impuras.
   - Exportar metadados de contrato em `TypeInfo::importable_view` e fechá-los em `close_over` (`crates/arandu_typeck/src/type_checker/info/importable.rs`).
 
 - **HIR / AMIR e Paridade Multi-Backend (`arandu_middle`, `arandu_mir`, backends):**
   - Adicionar `TrapKind::ContractViolation` em `crates/arandu_middle/src/amir/stmt.rs` (preservando o contrato de trap estático uniforme nos backends).
   - Introduzir instruções/terminadores temporários `Assume(cond)` / `Assert(cond, TrapKind)` e marcação de código `ghost` **antes** da elisão; atualizar obrigatoriamente os visitors compartilhados (`crates/arandu_middle/src/amir/visit.rs`), o validador (`crates/arandu_middle/src/amir_validate.rs`), o verificador SSA (`crates/arandu_mir/src/verify.rs`) e `crates/arandu_query/src/stable_hash/nodes/`.
   - Semear fatos de `requires`, tipos de intervalo e `ensures` de *callees* em `ValueRangeInfo` (`crates/arandu_mir/src/dataflow.rs`) e estender `GuardFact` em `crates/arandu_mir/src/bounds_check_elim.rs` com *Difference Logic* (ABCD sobre SSA) e domínio octogonal opcional para laços.
+  - **Verificador de certificado *zero-search* (*witness replay*):** inspirado em `compiler/prove/witness.blood` (Blood), separar o algoritmo de busca no domínio abstrato de um checador linear pequeno, sem alocação e sem recursão que valida o caminho/certificado antes de aceitar qualquer elisão (`in_bounds = true`). Isso reduz o TCB da elisão de checagens para poucas dezenas de linhas auditáveis.
   - Quando uma obrigação é provada, a AMIR marca `in_bounds = true` (já existente em `crates/arandu_middle/src/amir/value.rs` e consumido por Cranelift — inclusive hash de CGU —, C, LLVM e Wasm; padrão análogo pode ser estendido para divisão/cast/null checks). Em seguida, `Assume` e código `ghost` são apagados (`Nop` + DCE) **antes** do codegen.
-  - **Paridade `O0`/`O1`/`O2` e CTFE:** otimizações só removem checagens provadamente redundantes; a semântica observável de traps permanece idêntica em CTFE e em todos os níveis de otimização.
+  - **Fronteira com Dual-Locus (`TaskArena`) e `GenRef` (RFC 0043 / [GenRef Gold](../arandu-genref-gold-rfc-v0.1.md)):**
+    - `Assume`/`Assert`/`ghost` **não** podem disparar análise de escape, promoção espúria `Stack -> TaskArena` nem alterar *live-ranges* de `OSSA-LINEAR`/`OSSA-CONSERVE`; após o apagamento, nenhuma alocação ou checkpoint de `TaskArena` pode restar órfão.
+    - Promoção implícita para `TaskArena` conta como efeito físico de alocação: o verificador de pureza (`V006`) deve barrá-la em expressões de contrato, e futuras garantias `@NoAlloc`/`@MaxStack` devem contabilizá-la.
+    - `GenRef` (`{ arena, arena_generation, slot, slot_generation }`) permanece opaco e *process-local*: **não** entra em `arandu_verify`, `QF_BV`/SMT-LIB2, `ARANCAS` nem avaliação `comptime`. Contratos de índice/capacidade em `std.alloc.gen_arena.GenArena<T>` permanecem separados da garantia de geração do handle opaco do compilador.
+  - **Paridade `O0`/`O1`/`O2` e CTFE:** otimizações só removem checagens provadamente redundantes; a semântica observável de traps permanece idêntica em CTFE e em todos os níveis de otimização (incluindo `wasm32`, que na onda `0.5.0` ganhou região `TaskArena` disjunta e `ArenaRewind` funcional).
 
 ### 4.2 Aritmética *Wrapping* e Soundness de Bitvectors
 Conforme documentado em `crates/arandu_mir/src/bounds_check_elim.rs`, as operações inteiras `+`, `-` e `*` fazem *wrapping* no Arandu. Traduzir inteiros de máquina diretamente para `QF_LIA` (inteiros matemáticos sem overflow) seria **unsound**. Portanto:
@@ -256,17 +264,24 @@ Conforme documentado em `crates/arandu_mir/src/bounds_check_elim.rs`, as operaç
 - `QF_LIA` só é usado quando o subconjunto for acompanhado de obrigações explícitas de ausência de overflow, ou para um eventual tipo `ghost int` matemático exclusivo de especificações.
 
 ### 4.3 Salsa, *Early-Cutoff* e Cache Persistente por VC (`ARANCAS`)
-- **`item_contract_surface(db, file, item_sym) -> HashEq<ContractSurface>`:** extrai e normaliza apenas os `requires`/`ensures`/invariantes de tipo da superfície pública (sem spans absolutos, usando `SymbolId` e tipos canônicos de `declaration_signatures`). Seu hash entra em `declaration_surface_hash` (`crates/arandu_query/src/stable_hash/typeck.rs`). **Editar o corpo de `f()` nunca altera `item_contract_surface(f)`, preservando *early-cutoff* total nos chamadores.**
+- **`item_contract_surface(db, file, item_sym) -> HashEq<ContractSurface>`:** extrai e normaliza apenas os `requires`/`ensures`/invariantes de tipo da superfície pública (sem spans absolutos, usando `SymbolId` intra-sessão e tipos canônicos de `declaration_signatures`). Seu hash entra em `declaration_surface_hash` (`crates/arandu_query/src/stable_hash/typeck.rs`). **Editar o corpo de `f()` nunca altera `item_contract_surface(f)`, preservando *early-cutoff* total nos chamadores.**
 - **`item_verification_obligations(db, file, item_sym) -> HashEq<VerificationObligations>`:** query Salsa **pura** (zero I/O, respeitando `QueryCancellationToken`). Depende apenas da AMIR/HIR do próprio item, de `item_contract_surface` dos *callees* (nunca de seus corpos), de `TargetConfig` e de `VerifyConfig` (`#[salsa::input]`, análogo a `CtfeConfig`). Executa a Camada 1 (`arandu_verify`) e devolve (a) fatos provados para elisão na AMIR e (b) VCs residuais serializadas em SMT-LIB2 canônico.
+- **Reaproveitamento com `comptime` (RFC 0013):** quando uma chamada possui argumentos inteiramente conhecidos em `comptime`, o compilador pode avaliar `requires` **concretamente** pela VM CTFE (sob `fuel`, reusando `ctfe/vm/admission.rs`) antes mesmo de gerar uma VC simbólica. Argumentos de runtime seguem o fluxo simbólico (Camadas 1 e 2) ou o fallback gradual (Camada 0).
+- **Identidade persistente alinhada à RFC 0013:** conforme decisão registrada em 2026-11-07 na [RFC 0013](0013-deterministic-ctfe-and-comptime-metaprogramming.md), `SymbolId` é denso por arquivo e `FileId` varia entre builds quentes e frios. Portanto, `FileId` e `SymbolId` brutos **não** devem vazar para chaves persistentes nem para o texto SMT-LIB2 cacheado; símbolos em VCs devem usar **índices canônicos locais por ordem de travessia** e, quando referenciarem itens externos, **caminhos canônicos de definição + argumentos canônicos + fingerprint da forma pública**.
 - **Cache persistente fora do Salsa (`ARANCAS`):** reutiliza `crates/arandu_query/src/artifact_cache.rs` com um novo `CompilerArtifactKind::Proof`. A chave é `BLAKE3(canonical_vc_smt2 || target_config || solver_id_version || rlimit)`. Por ser endereçado por **VC individual** (Leino & Wüstholz, *CAV 2015*), adicionar um `assert` no meio de uma função não invalida VCs irmãs inalteradas. A leitura e publicação em disco pertencem exclusivamente ao driver (`arandu_cli` / worker do `arandu_lsp`).
 
 ### 4.4 Protocolo de Determinismo SMT (Anti-*Mariposa*)
 Para eliminar a instabilidade empírica de solvers SMT documentada em *Mariposa* (Zhou et al., *FMCAD 2023*):
 - **Proibido *wall-clock timeout*:** usar exclusivamente limites determinísticos de recursos (`rlimit` no Z3 / step limit no cvc5).
 - **Seeds fixas e versão pinada:** `smt.random_seed=0`, `sat.random_seed=0` e versão exata do solver embutida na chave do `ARANCAS`.
-- **Serialização 100% canônica:** símbolos nomeados por `SymbolId`/índice SSA e coleções ordenadas (`BTreeMap`/`BTreeSet`, jamais `HashMap`). Renomear variáveis locais ou reordenar declarações não relacionadas gera exatamente o mesmo SMT-LIB2.
+- **Serialização 100% canônica:** símbolos nomeados por índice canônico local da VC / ordem de travessia SSA e caminhos canônicos de definição (jamais `FileId`/`SymbolId` bruto no artefato persistente, alinhado à decisão de identidade da RFC 0013), com coleções ordenadas (`BTreeMap`/`BTreeSet`, jamais `HashMap`). Renomear variáveis locais ou reordenar declarações não relacionadas gera exatamente o mesmo SMT-LIB2.
 - **Fragmento decidível sem quantificadores por padrão (`QF_BV` + `QF_LIA`):** previne *matching loops* e *proof brittleness* (lição de Flux e Liquid Haskell).
 - **Isolamento de contexto por VC:** cada consulta recebe apenas os fatos relevantes do caminho/função (nunca o módulo inteiro — lição de Verus, *SOSP 2024*).
+- **Rota `bit-blast + SAT` e certificados verificáveis na Camada 2 (lição de Lean 4 `bv_decide`):**
+  - Para VCs puramente em `QF_BV` (parsers, máscaras, aritmética *wrapping* em `u8..u64`), o `arandu_smt_driver` pode oferecer uma rota determinística por *bit-blasting* + solver SAT (estilo `bv_decide` do Lean 4) em paralelo ao caminho SMT geral (`z3`/`cvc5`), reduzindo variância de heurísticas E-matching/SMT.
+  - **Retirada do solver externo do TCB:** estendendo o padrão `BoundsWitness`/`verify_bounds_witness` da Camada 1 para a Camada 2, o veredito passa a distinguir `Valid { certified: bool }`. Quando disponível, o solver emite certificado verificável (**LRAT** para a rota SAT/`QF_BV`, **Alethe** para SMT geral) validado por um checador linear pequeno, sem busca e sem recursão antes de aceitar `certified = true` no `ARANCAS`.
+  - **`VerifyConfig` / política de certificação:** módulos comuns podem aceitar `certified = false` (rápido, ainda auditado pelo *Soundness Oracle*), enquanto perfis críticos (`@Verify(Platinum)`, kernel, criptografia) podem exigir `certified = true` — mantendo o `rlimit` determinístico e sem transformar o Arandu em um assistente de provas dependentes.
+  - **Seleção explícita de estratégia para VCs difíceis (`V008`):** sem introduzir uma linguagem de táticas, o usuário pode desambiguar uma VC residual com `assert` intermediários ou atributo local de estratégia (ex.: `bv` vs. `smt`), evitando provar o módulo inteiro.
 
 ### 4.5 Família de Diagnósticos `V001..V008`
 Exige entrada em `DiagCode` (`crates/arandu_diagnostics/src/codes.rs`), mapeamento, catálogo em `docs/diagnostics/SPEC.md`, atualização do `AGENTS.md` e documentação em inglês em `docs/errors/V*.md` (bijeção obrigatória verificada por `xtask check-diag-docs`):
@@ -298,9 +313,13 @@ Contraexemplos do SMT são anexados como `notes` e `labels` estruturados no `Dia
 - **`arandu_verify` (puro):** adicionado a `PURE_CRATES` e `PHASE_CRATES` em `xtask/src/architecture.rs`. Depende apenas de `arandu_base`, `arandu_diagnostics`, `arandu_middle` e `arandu_mir`. **Não** entra como dependência de `arandu_mir` nem de backends (mantendo o grafo transitivo dos backends enxuto).
 - **`arandu_smt_driver` (infraestrutura/driver):** adicionado a `DOWNSTREAM_CRATES`, consumido apenas por `arandu_cli` e `arandu_lsp`. Invoca binário externo opcional (`z3`/`cvc5`) via SMT-LIB2 stdin/stdout. Benefícios: zero dependências C++/CMake no build padrão, compatibilidade integral com `arandu_web` (Wasm) e respeito estrito a `deny.toml` (que permite apenas `MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception` e `Zlib` — evitando problemas de licença caso `cvc5`/`BSD-3-Clause` fosse linkado como crate).
 
-### 4.9 Casos Limítrofes e Recuperação
+### 4.9 Casos Limítrofes, Contratos Enganosos e Recuperação
 - Contratos sintaticamente inválidos, impuros (`V006`) ou com acesso `ghost` indevido (`V007`) recuperam com diagnóstico sem `panic!`/`unwrap`.
 - `Unknown` por `rlimit` (`V008`) nunca causa UB nem impede fallback em modo gradual; em `@Verify(Silver)`/`@Verify(Gold)` estrito, falha deterministicamente até que o usuário forneça invariante/asserção auxiliar.
+- **Prevenção de contratos enganosos (lição direta de `rattle/docs/THREAT_MODEL_DETAILS.md#contracts-that-mislead`):**
+  - Rejeitar semanticamente no `typeck` (não por heurística textual) qualquer uso de `.new` dentro de `requires` ou `invariant`, evitando pré-condições vacuamente falsas ou incoerentes.
+  - Garantir que padrões em `match` dentro de contratos resolvam por `SymbolId` canônico e nunca transformem constantes ou variantes desconhecidas em *bindings* silenciosos.
+  - Proibir qualquer dependência implícita de ordem de imports/módulos na leitura de contratos: toda referência em contrato resolve por `SymbolId` único.
 
 ---
 
@@ -311,7 +330,7 @@ Contraexemplos do SMT são anexados como `notes` e `labels` estruturados no `Dia
 - **Execução Salsa exclusiva em `arandu_query`:** `arandu_verify` é biblioteca pura; `arandu_smt_driver` roda fora de queries *tracked*.
 - **Queries puras, determinísticas e sem I/O:** nenhum `std::process::Command` ou `fs::read` entra em queries Salsa; cache persistente `ARANCAS` é lido/publicado apenas pelo driver.
 - **Early-cutoff de `exported_symbols` / `item_contract_surface`:** editar o corpo de uma função não invalida a verificação de nenhum importador enquanto sua superfície de contrato não mudar.
-- **`SymbolId` composto e `FileId` monotônico:** símbolos em contratos e nomes SMT-LIB2 derivam de `SymbolId` estável; spans absolutos ficam fora do hash de superfície.
+- **`SymbolId` composto e `FileId` monotônico:** resolução e queries Salsa intra-sessão usam `SymbolId` estável; artefatos persistentes (`ARANCAS`/SMT-LIB2) normalizam símbolos para índices canônicos locais da VC e caminhos canônicos de definição (nunca `FileId`/`SymbolId` bruto entre builds quentes e frios, como estabelecido pela RFC 0013). Spans absolutos ficam fora do hash de superfície.
 - **Dominância SSA/OSSA e layout dependente de `TargetInfo`:** `Assume`/`Assert` respeitam visitors compartilhados; `QF_BV` usa larguras de `DataLayout`/`TargetInfo`, jamais assumindo `int` ou ponteiro do host.
 
 ### 5.2 Custos e Riscos Conhecidos
@@ -322,6 +341,10 @@ Contraexemplos do SMT são anexados como `notes` e `labels` estruturados no `Dia
 | **Unsoundness por aritmética *wrapping*** | `crates/arandu_mir/src/bounds_check_elim.rs` | Modelagem `QF_BV` para inteiros de máquina; `ghost int` separado. |
 | **`EffectFlags::PURE` insuficiente hoje** | `crates/arandu_typeck/src/type_checker/check/func.rs` | Verificador real de pureza reutilizando `ctfe/vm/admission.rs`. |
 | **Cache stale gerando falsas provas** | Rattle/AnTT (21/31 bugs de `⊥` via cache) | `ARANCAS` imutável endereçado por conteúdo (`BLAKE3` da VC + versão do solver + `rlimit` + `TargetConfig`). |
+| **Bug de *soundness* no solver externo (Z3/cvc5)** | Bugs históricos em solvers SMT; TCB externo amplo | *Soundness Oracle* no `AranduSmith` + suporte incremental a certificados **LRAT** (`QF_BV`/SAT) e **Alethe** (SMT) com checador linear *zero-search* (`Valid { certified: bool }`). |
+| **Deriva de chave `ARANCAS` entre builds quentes/frios** | Decisão de identidade da RFC 0013 (`TypeDesc`, 2026-11-07) | Não vazar `FileId`/`SymbolId` bruto no SMT-LIB2; usar índices canônicos locais por travessia e caminhos canônicos. |
+| **Promoção espúria `Stack -> TaskArena` por `ghost`/contratos** | RFC 0043 (Dual-Locus) e análise de escape OSSA | Excluir `Assume`/`Assert`/`ghost` do escape/promoção; checar ausência de alocações mortas de `TaskArena` e barrar promoções em `V006`/`@NoAlloc`. |
+| **Uso de `GenRef` opaco em provas/cache** | [GenRef Gold](../arandu-genref-gold-rfc-v0.1.md) (`!Send`, *process-local*) | Tratar `GenRef` como opaco: proibir modelagem de bits de geração em `QF_BV`, entrada em `ARANCAS` e avaliação em `comptime`. |
 | **Deadlock / lentidão no LSP** | `AGENTS.md`; `arandu_lsp/src/diagnostics.rs` | Camada 1 interativa; Camada 2 em `JobKey::Verification` background com `drop(snap)` obrigatório. |
 | **UB silencioso por `assume` em release** | Debate C++26 P2900; *Alive2* (PLDI'21) | Proibir rebaixar contrato não-provado para `assume`; fallback é sempre `enforce`/`quick_enforce` ou `ignore` neutro. |
 | **Divergência entre os 2 parsers** | `syntax/hand/func.rs` vs `parser/decl/functions.rs` | Testes dourados e fuzz de paridade CST ↔ RD para todas as cláusulas. |
@@ -358,6 +381,7 @@ A arquitetura em **3 camadas** (`Camada 0` gradual + `Camada 1` pura no Salsa + 
 - **ABCD** (Bodik, Gupta & Sarkar, *PLDI 2000*): eliminação de *bounds checks* sobre SSA estendida em tempo quase linear.
 - **Domínio Octogonal** (Miné, *HOSC 2006*): invariantes relacionais $\pm x \pm y \le c$ em tempo polinomial.
 - **Alive2 / VeriISLE** (Lopes et al., *PLDI 2021*; VanHattum et al., *ASPLOS 2024*): validação de tradução via SMT para otimizações e seleção de instruções.
+- **Lean 4 & `bv_decide`** (de Moura & Ullrich, *CADE 2021*; Clune et al., *FMCAD 2024*): *bit-blasting* determinístico de `QF_BV` com solver SAT externo descarregado por **certificados LRAT** verificados por um kernel linear pequeno (fora do TCB).
 - **Gradual Verification & C++26 P2900** (Bader, Aldrich & Tanter, *VMCAI 2018*; DiVincenzo et al., *OOPSLA 2022*; WG21 P2900): modos `enforce`/`quick_enforce`/`observe`/`ignore` e checagens residuais.
 - **Subtipagem comportamental** (Liskov & Wing, *TOPLAS 1994*): base formal do `arandu semver-check`.
 - **LLMs e verificação** (*AutoVerus*, Yang et al., *OOPSLA 2025*; *Laurel*, Mugnier et al., *OOPSLA 2025*; *Clover*, Sun et al., *SAIV 2024*): feedback rápido, localizado e estruturado destrava geração automática de invariantes e provas.
@@ -371,22 +395,25 @@ A arquitetura em **3 camadas** (`Camada 0` gradual + `Camada 1` pura no Salsa + 
 3. **Política de quantificadores (`forall`/`exists`):** manter quantificadores restritos a especificações `@Spec`/PBT inicialmente ou habilitar opt-in com *triggers* explícitos e *fuel* determinístico?
 4. **Modo runtime padrão por perfil:** `enforce` em `dev`/`test` e `ignore` (neutro, sem `assume`) ou `quick_enforce` opt-in em `release`?
 5. **Experiência em `arandu_web` (Wasm):** confirmar que a Camada 1 (`arandu_verify`) cobre o playground in-browser sem exigir solver SMT no navegador.
+6. **Política padrão de certificação na Camada 2:** manter `certified = false` permitido fora de `@Verify(Platinum)` (com *Soundness Oracle* no CI) ou exigir certificados **LRAT**/**Alethe** por padrão quando o solver suportar?
 
 ---
 
 ## 9. Possibilidades Futuras (Future Possibilities)
 
-### Fases condicionais de adoção (a ordem executiva fica no roadmap mestre)
+### Fases condicionais de adoção na onda `0.5.0` (a ordem executiva fica no roadmap mestre)
+- **Pré-requisito já entregue (`v0.5.0-w1`):** verificadores lineares OSSA e oráculo diferencial não-`Copy` da [RFC 0045](0045-ossa-linear-ownership-verifier-and-safe-projection-semantics.md).
 - **Fase 0 — Alicerces (sem sintaxe nova):** verificador real de pureza reutilizando `ctfe/vm/admission.rs` e `TrapKind::ContractViolation` nos 4 backends.
-- **Fase 1 — Camada 0 + DX + PBT:** sintaxe de contratos, tipos de intervalo, `item_contract_surface` no Salsa, família `V001..V008`, modos `enforce`/`observe`/`ignore`, hover/docs no LSP e `arandu test --pbt`.
-- **Fase 2 — Camada 1 (`arandu_verify` puro):** propagação de `requires`/`ensures` para `ValueRangeInfo`, Difference Logic (ABCD) e nível Silver (`@Verify(Silver)` / `@NoPanic`), validados por *Soundness Oracle* e `OptFuzz`.
-- **Fase 3 — Camada 2 (`arandu_smt_driver` + `ARANCAS` + `semver-check`):** tradução `AMIR → SMT-LIB2` canônica (`QF_BV`/`QF_LIA`), integração Z3/cvc5 sob `rlimit`, cache `ARANCAS` por VC, `JobKey::Verification` no LSP e `arandu semver-check`.
+- **Fase 1 — Camada 0 + DX + PBT:** sintaxe de contratos, tipos de intervalo, `item_contract_surface` no Salsa, integração concreta com argumentos `comptime` (RFC 0013), família `V001..V008`, modos `enforce`/`observe`/`ignore`, hover/docs no LSP e `arandu test --pbt`.
+- **Fase 2 — Camada 1 (`arandu_verify` puro):** propagação de `requires`/`ensures` para `ValueRangeInfo`, Difference Logic (ABCD), verificador de certificado *zero-search* e nível Silver (`@Verify(Silver)` / `@NoPanic`), validados por *Soundness Oracle* e `OptFuzz`.
+- **Fase 3 — Camada 2 (`arandu_smt_driver` + `ARANCAS` + `semver-check`):** tradução `AMIR → SMT-LIB2` canônica (`QF_BV`/`QF_LIA`, sem `FileId`/`SymbolId` bruto), integração Z3/cvc5 sob `rlimit`, cache `ARANCAS` por VC, `JobKey::Verification` no LSP e `arandu semver-check`.
 - **Fase 4 — Extensões avançadas:** recursos abaixo.
 
 ### Extensões naturais sobre esta base
+- **Módulo opcional `std.verify` (sem custo de registry):** biblioteca embutida opcional (ou pacote Git por digest) reunindo PBT derivado de contratos, explorador DPOR/linearizabilidade para concorrência (RFC 0039) e **mutation gate** (inspirado em `pkg/verify` da Blood e no relato `rattle#369`) para detectar contratos fracos/vacuosos que passariam mesmo com o corpo quebrado.
 - **Recursos estritamente lineares (`@Linear` / *must-move*) sobre OSSA:** impede descartar silenciosamente valores que exigem consumo explícito (ex.: `file.close()` com `Result`, `tx.commit()`/`rollback()`).
 - **Limites estáticos de recursos (`@NoAlloc`, `@NoPanic`, `@MaxStack(N)`):** integrados a `EffectFlags` (RFC 0035) e ao grafo de chamadas pós-codegen, sem depender de hacks de linker.
 - **Prevenção de deadlocks por *Lock Ordering*:** hierarquia acíclica de locks acoplada à RFC 0039 (`ParkingLot`) e à RFC 0035, usando `requires a.id < b.id` para ordenação dinâmica.
 - **Terminação (`@Total`, `decreases`) e *Proof Holes* (`prove _`):** viabiliza laços limitados para eBPF (RFC 0028) e estende a RFC 0036 (*Typed Holes*) para fluxos assistidos por humanos e agentes de IA (estilo *AutoVerus*/*Laurel*).
 - **Tempo constante (`secret<T>`) e *Taint Tracking*:** contratos governando `declassify` e sanitização.
-- **Translation Validation da AMIR e certificados Alethe:** reutilizar a tradução `AMIR → SMT` no CI do compilador (estilo Alive2/VeriISLE) e exportar certificados verificáveis (*proof-carrying artifacts*) armazenados no CAS (RFC 0019).
+- **Translation Validation da AMIR e certificados verificáveis (LRAT / Alethe):** reutilizar a tradução `AMIR → SMT` no CI do compilador (estilo Alive2/VeriISLE), adicionar rota `bit-blast + SAT` para `QF_BV` com checador linear **LRAT** (estilo Lean 4 `bv_decide`) e exportar certificados **Alethe** (*proof-carrying artifacts*) armazenados no CAS (RFC 0019) para tirar o solver externo do TCB.

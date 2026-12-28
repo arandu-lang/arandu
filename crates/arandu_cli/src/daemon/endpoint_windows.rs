@@ -157,14 +157,23 @@ impl PartialEq for UserSid {
 
 /// The pipe of the daemon serving `root`, one per user and project.
 pub fn socket_path(root: &Path) -> io::Result<PathBuf> {
+    pipe_path_with_prefix(root, b"arandu-daemon-endpoint/v1\0", "")
+}
+
+/// The pipe of the warm test daemon serving `root`, one per user and project.
+pub fn test_socket_path(root: &Path) -> io::Result<PathBuf> {
+    pipe_path_with_prefix(root, b"arandu-test-daemon-endpoint/v1\0", "test-")
+}
+
+fn pipe_path_with_prefix(root: &Path, domain: &[u8], prefix: &str) -> io::Result<PathBuf> {
     let user = UserSid::current()?;
     let mut key = blake3::Hasher::new();
-    key.update(b"arandu-daemon-endpoint/v1\0");
+    key.update(domain);
     key.update(user.as_bytes());
     key.update(b"\0");
     key.update(root.as_os_str().as_encoded_bytes());
     Ok(PathBuf::from(format!(
-        r"\\.\pipe\arandu-{}",
+        r"\\.\pipe\arandu-{prefix}{}",
         &key.finalize().to_hex()[..32]
     )))
 }
@@ -662,10 +671,28 @@ fn push_quoted_arg(cmd: &mut Vec<u16>, arg: &OsStr) {
 /// otherwise make `Command::output()` and piped callers hang until the daemon
 /// exits).
 pub fn spawn_daemon(executable: &Path, root: &Path, socket: &Path) -> io::Result<SpawnedDaemon> {
+    spawn_service_daemon(executable, "__daemon", root, socket)
+}
+
+/// Spawns `executable __test-daemon <root> <socket>` with `bInheritHandles = FALSE`.
+pub fn spawn_test_daemon(
+    executable: &Path,
+    root: &Path,
+    socket: &Path,
+) -> io::Result<SpawnedDaemon> {
+    spawn_service_daemon(executable, "__test-daemon", root, socket)
+}
+
+fn spawn_service_daemon(
+    executable: &Path,
+    subcommand: &str,
+    root: &Path,
+    socket: &Path,
+) -> io::Result<SpawnedDaemon> {
     let application = wide(executable.as_os_str());
     let mut command_line = Vec::new();
     push_quoted_arg(&mut command_line, executable.as_os_str());
-    push_quoted_arg(&mut command_line, OsStr::new("__daemon"));
+    push_quoted_arg(&mut command_line, OsStr::new(subcommand));
     push_quoted_arg(&mut command_line, root.as_os_str());
     push_quoted_arg(&mut command_line, socket.as_os_str());
     command_line.push(0);

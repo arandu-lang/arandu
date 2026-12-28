@@ -12,10 +12,13 @@ use crate::cli_error::{CliFailure, CliResult};
 use arandu_middle::layout::DataLayout;
 
 pub fn finish(result: CliResult) -> ! {
+    let emitted_machine = crate::machine::finish_and_emit(&result);
     let code = match result {
         Ok(success) => success.exit_code(),
         Err(failure) => {
-            failure.render();
+            if !emitted_machine {
+                failure.render();
+            }
             failure.exit_code()
         }
     };
@@ -79,10 +82,15 @@ pub fn print_parse_error_and_exit(err: &arandu_parser::ParseError, filepath: &st
 }
 
 fn active_remark_filter() -> arandu_middle::remarks::RemarkFilter {
-    arandu_middle::remarks::RemarkFilter {
+    let explicit = arandu_middle::remarks::RemarkFilter {
         include_passed: arandu_base::remarks_opt(),
         include_missed: arandu_base::remarks_missed(),
         include_analysis: arandu_base::remarks_analysis(),
+    };
+    if !explicit.any() && crate::machine::is_active() {
+        arandu_middle::remarks::RemarkFilter::passed_only()
+    } else {
+        explicit
     }
 }
 
@@ -90,6 +98,10 @@ fn emit_collected_remarks(
     collector: &arandu_middle::remarks::RemarkCollector,
     filter: arandu_middle::remarks::RemarkFilter,
 ) {
+    if crate::machine::is_active() {
+        crate::machine::record_remarks(collector, filter);
+        return;
+    }
     let rendered = if arandu_base::remarks_json() {
         collector.render_json(filter)
     } else {
@@ -104,8 +116,8 @@ fn emit_collected_remarks(
 }
 
 pub fn optimize_amir_or_exit(
-    amir: &mut arandu_semantics::amir::AmirProgram,
-    type_check: &arandu_semantics::TypeCheckResult,
+    amir: &mut arandu_middle::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
     filepath: &str,
 ) {
     let filter = active_remark_filter();
@@ -136,13 +148,13 @@ pub fn product_opt_level(
     opt: bool,
     flags: &crate::project::ProjectFlags,
     always_optimized: bool,
-) -> Option<arandu_semantics::OptLevel> {
+) -> Option<arandu_mir::OptLevel> {
     if flags.size {
-        Some(arandu_semantics::OptLevel::Os)
+        Some(arandu_mir::OptLevel::Os)
     } else if flags.release || always_optimized {
-        Some(arandu_semantics::OptLevel::O2)
+        Some(arandu_mir::OptLevel::O2)
     } else if opt {
-        Some(arandu_semantics::OptLevel::O1)
+        Some(arandu_mir::OptLevel::O1)
     } else {
         None
     }
@@ -150,33 +162,33 @@ pub fn product_opt_level(
 
 /// The AMIR a product consumes: optimized at `level` (with tree-shaking at `O2`/`Os`), or `None` for baseline.
 pub fn product_amir(
-    amir: &arandu_semantics::amir::AmirProgram,
-    type_check: &arandu_semantics::TypeCheckResult,
-    level: Option<arandu_semantics::OptLevel>,
+    amir: &arandu_middle::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
+    level: Option<arandu_mir::OptLevel>,
     filepath: &str,
-) -> Result<Option<arandu_semantics::amir::AmirProgram>, CliFailure> {
+) -> Result<Option<arandu_middle::amir::AmirProgram>, CliFailure> {
     product_amir_impl(amir, type_check, level, filepath, true)
 }
 
 /// Same optimization pipeline as [`product_amir`] without dead-function pruning,
 /// for `arandu amir` inspection commands.
 pub fn inspection_amir_or_exit(
-    amir: &arandu_semantics::amir::AmirProgram,
-    type_check: &arandu_semantics::TypeCheckResult,
-    level: Option<arandu_semantics::OptLevel>,
+    amir: &arandu_middle::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
+    level: Option<arandu_mir::OptLevel>,
     filepath: &str,
-) -> Option<arandu_semantics::amir::AmirProgram> {
+) -> Option<arandu_middle::amir::AmirProgram> {
     product_amir_impl(amir, type_check, level, filepath, false)
         .unwrap_or_else(|failure| finish(Err(failure)))
 }
 
 fn product_amir_impl(
-    amir: &arandu_semantics::amir::AmirProgram,
-    type_check: &arandu_semantics::TypeCheckResult,
-    level: Option<arandu_semantics::OptLevel>,
+    amir: &arandu_middle::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
+    level: Option<arandu_mir::OptLevel>,
     filepath: &str,
     prune: bool,
-) -> Result<Option<arandu_semantics::amir::AmirProgram>, CliFailure> {
+) -> Result<Option<arandu_middle::amir::AmirProgram>, CliFailure> {
     let Some(level) = level else {
         return Ok(None);
     };
@@ -195,12 +207,7 @@ fn product_amir_impl(
         collector.as_mut(),
     )
     .map_err(|diag| diagnostics_failure(std::iter::once(diag), filepath))?;
-    if prune
-        && matches!(
-            level,
-            arandu_semantics::OptLevel::O2 | arandu_semantics::OptLevel::Os
-        )
-    {
+    if prune && matches!(level, arandu_mir::OptLevel::O2 | arandu_mir::OptLevel::Os) {
         let _ = arandu_mir::reachability::prune_unreachable_program(
             &mut amir,
             type_check.symbols.as_ref(),
@@ -216,17 +223,17 @@ fn product_amir_impl(
 }
 
 pub fn product_amir_or_exit(
-    amir: &arandu_semantics::amir::AmirProgram,
-    type_check: &arandu_semantics::TypeCheckResult,
-    level: Option<arandu_semantics::OptLevel>,
+    amir: &arandu_middle::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
+    level: Option<arandu_mir::OptLevel>,
     filepath: &str,
-) -> Option<arandu_semantics::amir::AmirProgram> {
+) -> Option<arandu_middle::amir::AmirProgram> {
     product_amir(amir, type_check, level, filepath).unwrap_or_else(|failure| finish(Err(failure)))
 }
 
 pub fn validate_hir_and_monomorphize(
-    hir: &mut arandu_semantics::hir::HirProgram,
-    type_check: &mut arandu_semantics::TypeCheckResult,
+    hir: &mut arandu_middle::hir::HirProgram,
+    type_check: &mut arandu_typeck::TypeCheckResult,
     filepath: &str,
 ) {
     if let Err(err) = hir.validate_invariants(&hir.pool, &type_check.symbols) {
@@ -248,7 +255,7 @@ pub fn validate_hir_and_monomorphize(
 pub struct CheckedProgram {
     /// Shared with Salsa memo — never deep-clone the AST.
     pub program: std::sync::Arc<arandu_parser::Program>,
-    pub type_check: arandu_semantics::TypeCheckResult,
+    pub type_check: arandu_typeck::TypeCheckResult,
 }
 
 pub struct PipelineLowerOutcome {
@@ -663,4 +670,208 @@ pub fn is_project_target(arg: Option<&str>) -> bool {
     // still allow package mode when the user points at the package root.
     matches!(crate::manifest_io::find_manifest(p), Ok(Some(_)))
         && p.extension().and_then(|e| e.to_str()) != Some("aru")
+}
+
+/// Unified freestanding gate (`RFC 0017`) across all 4 backends.
+///
+/// Inspects only live functions via `arandu_mir::reachability::live_functions`
+/// and checks `arandu_middle::runtime_requirements::analyze_func_runtime_requirements`.
+/// Fails closed with `U001FeatureNotSupported` naming the offending runtime
+/// subsystems whenever any live function requires host/allocator/coroutine/thread support.
+pub fn validate_freestanding_requirements(
+    amir: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
+    target_label: &str,
+    filepath: &str,
+) -> CliResult {
+    let live = arandu_mir::reachability::live_functions(
+        amir,
+        symbols,
+        &type_info.type_interner,
+        type_info,
+    );
+    let mut violations = Vec::new();
+    for func in &amir.funcs {
+        if !live.contains(&func.symbol) {
+            continue;
+        }
+        let req = arandu_middle::runtime_requirements::analyze_func_runtime_requirements(
+            func,
+            symbols,
+            &type_info.type_interner,
+        );
+        if req.is_freestanding_compatible() {
+            continue;
+        }
+        let mut needed = Vec::new();
+        if req.task_arena {
+            needed.push("task_arena");
+        }
+        if req.gen_arena {
+            needed.push("gen_arena");
+        }
+        if req.heap {
+            needed.push("heap");
+        }
+        if req.coroutine {
+            needed.push("coroutine");
+        }
+        if req.threads {
+            needed.push("threads");
+        }
+        if req.host_io {
+            needed.push("host_io");
+        }
+        let (name, span) = symbols
+            .try_get(func.symbol)
+            .map_or(("<unknown>", arandu_middle::Span::new(0, 0, 0)), |s| {
+                (s.name.as_str(), s.span)
+            });
+        violations.push(arandu_middle::Diagnostic::error(
+            arandu_middle::DiagCode::U001FeatureNotSupported,
+            format!(
+                "function '{name}' requires runtime subsystem(s) ({}) incompatible with freestanding target '{target_label}'",
+                needed.join(", ")
+            ),
+            span,
+        ));
+    }
+    if violations.is_empty() {
+        Ok(crate::cli_error::CliSuccess::Done)
+    } else {
+        Err(diagnostics_failure(violations, filepath))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_freestanding_requirements;
+    use arandu_middle::SymbolTable;
+    use arandu_middle::amir::{
+        AmirBasicBlock, AmirFunc, AmirProgram, AmirRvalue, AmirStmt, AmirStmtTable, AmirTemp,
+        AmirTerminator, BlockId, TempId,
+    };
+    use arandu_middle::cfg::compute_cfg_edges;
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
+    use arandu_middle::types::ArType;
+
+    #[test]
+    fn freestanding_gate_allows_pure_and_rejects_heap_or_arena() {
+        let mut symbols = SymbolTable::new(0);
+        let main_sym = SymbolId::new(999, 1);
+        symbols.imported_symbols_mut().insert(
+            main_sym,
+            Symbol {
+                id: main_sym,
+                name: "main".into(),
+                kind: SymbolKind::Func,
+                span: arandu_base::Span::new(0, 0, 0),
+                scope: ScopeId(0),
+                visibility: arandu_middle::Visibility::Public,
+                lang_item: None,
+            },
+        );
+        let type_info = arandu_typeck::TypeInfo::new();
+        let void_ty = type_info.type_interner.intern(ArType::Void);
+        let ptr_ty = type_info.type_interner.intern(ArType::Ptr(void_ty));
+
+        let pure_blocks = vec![AmirBasicBlock {
+            id: BlockId(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::empty(),
+            terminator: AmirTerminator::Return,
+        }];
+        let pure_cfg = compute_cfg_edges(&pure_blocks);
+        let pure_prog = AmirProgram {
+            funcs: vec![AmirFunc {
+                symbol: main_sym,
+                return_type: void_ty,
+                receiver: None,
+                params: Vec::new(),
+                locals: Vec::new(),
+                temps: Vec::new(),
+                blocks: pure_blocks,
+                block_params: Vec::new(),
+                stmts: AmirStmtTable::default(),
+                cfg: pure_cfg,
+            }],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        assert!(
+            validate_freestanding_requirements(
+                &pure_prog,
+                &symbols,
+                &type_info,
+                "freestanding",
+                "main.aru"
+            )
+            .is_ok()
+        );
+
+        let mut arena_stmts = AmirStmtTable::default();
+        arena_stmts.push(AmirStmt::Assign {
+            lhs: TempId(0),
+            rhs: AmirRvalue::ArenaAlloc {
+                size: 16,
+                align: 8,
+                payload_ty: void_ty,
+            },
+        });
+        let arena_blocks = vec![AmirBasicBlock {
+            id: BlockId(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::new(0, 1),
+            terminator: AmirTerminator::Return,
+        }];
+        let arena_cfg = compute_cfg_edges(&arena_blocks);
+        let arena_prog = AmirProgram {
+            funcs: vec![AmirFunc {
+                symbol: main_sym,
+                return_type: void_ty,
+                receiver: None,
+                params: Vec::new(),
+                locals: Vec::new(),
+                temps: vec![AmirTemp {
+                    id: TempId(0),
+                    ty: ptr_ty,
+                    is_copy: true,
+                    is_nullable: false,
+                    span: arandu_base::Span::new(0, 0, 0),
+                }],
+                blocks: arena_blocks,
+                block_params: Vec::new(),
+                stmts: arena_stmts,
+                cfg: arena_cfg,
+            }],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let err = validate_freestanding_requirements(
+            &arena_prog,
+            &symbols,
+            &type_info,
+            "freestanding",
+            "main.aru",
+        )
+        .expect_err("task_arena must fail freestanding gate");
+        let has_u001 = matches!(
+            &err,
+            crate::cli_error::CliFailure::Diagnostics { diagnostics, .. }
+                if diagnostics.iter().any(|d| d.code == arandu_middle::DiagCode::U001FeatureNotSupported)
+        );
+        let rendered = format!("{err}");
+        assert!(
+            rendered.contains("task_arena") && has_u001,
+            "unexpected freestanding failure: {rendered}"
+        );
+    }
 }

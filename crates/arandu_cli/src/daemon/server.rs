@@ -255,12 +255,17 @@ fn serve_connection(
             }
             Ok(())
         }
-        Request::Build { identity, .. } if identity != shared.identity => {
+        Request::Build { identity, .. } | Request::Run { identity, .. }
+            if identity != shared.identity =>
+        {
             // Another toolchain or environment: step aside for its daemon.
             shared.stop();
             write_frame(&mut stream, &Response::Mismatch)
         }
         Request::Build {
+            cwd, args, style, ..
+        }
+        | Request::Run {
             cwd, args, style, ..
         } => {
             // A newer request for the build in flight stops it at its next
@@ -491,11 +496,45 @@ fn run(
     let (_, session) = sessions.front_mut()?;
     session.set_supersede(supersede);
     let result = session.build();
-    Some(if session.take_superseded() {
-        Run::Superseded
-    } else {
-        Run::Built(result)
-    })
+    let is_run = args.get(1).is_some_and(|cmd| cmd == "run");
+    if session.take_superseded() {
+        return Some(Run::Superseded);
+    }
+    if is_run && result.is_ok() {
+        let exe = session.published_path().map(PathBuf::from)?;
+        let invocation = crate::args::parse_invocation(args.to_vec());
+        let output = std::process::Command::new(&exe)
+            .args(&invocation.program_args)
+            .output();
+        return Some(match output {
+            Ok(out) => {
+                if !out.stdout.is_empty() {
+                    crate::output::write(
+                        crate::output::Stream::Stdout,
+                        &String::from_utf8_lossy(&out.stdout),
+                    );
+                }
+                if !out.stderr.is_empty() {
+                    crate::output::write(
+                        crate::output::Stream::Stderr,
+                        &String::from_utf8_lossy(&out.stderr),
+                    );
+                }
+                let code = out.status.code().unwrap_or(1);
+                Run::Built(Ok(if code == 0 {
+                    CliSuccess::Done
+                } else {
+                    CliSuccess::ProgramExit(code)
+                }))
+            }
+            Err(err) => Run::Built(Err(CliFailure::operational(
+                "execute built binary",
+                Some(exe),
+                err.to_string(),
+            ))),
+        });
+    }
+    Some(Run::Built(result))
 }
 
 #[cfg(test)]

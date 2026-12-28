@@ -23,8 +23,8 @@ pub(super) fn emit_wasm_artifact(
         std::collections::BTreeMap<String, crate::incremental::fingerprint::FileFingerprint>,
     >,
     filepath: String,
-    type_check: &arandu_semantics::TypeCheckResult,
-    amir: &arandu_semantics::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
+    amir: &arandu_middle::amir::AmirProgram,
 ) -> CliResult {
     let is_component = ctx.target_kind == project::TargetKind::Component
         || wasm_triple.contains("wasi")
@@ -78,6 +78,8 @@ pub(super) fn emit_wasm_artifact(
         wasm_triple,
         &optimized_wasm,
     )?;
+    crate::machine::record_target(wasm_triple);
+    crate::machine::record_artifact(&artifact.path);
 
     {
         arandu_base::time_pass!("incremental-record");
@@ -119,9 +121,15 @@ pub(super) fn emit_llvm_artifact(
         std::collections::BTreeMap<String, crate::incremental::fingerprint::FileFingerprint>,
     >,
     filepath: String,
-    type_check: &arandu_semantics::TypeCheckResult,
-    amir: &arandu_semantics::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
+    amir: &arandu_middle::amir::AmirProgram,
     docs: &arandu_middle::DocCommentMap,
+    seed_attrs: Option<
+        &std::collections::BTreeMap<
+            arandu_middle::SymbolId,
+            arandu_middle::alias_metadata::FuncMemoryAttrs,
+        >,
+    >,
 ) -> CliResult {
     arandu_base::time_pass!("codegen-llvm");
     let ir = if plan.stop == llvm_product::LlvmStop::Header {
@@ -132,12 +140,22 @@ pub(super) fn emit_llvm_artifact(
         )
         .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
     } else {
-        let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
-            amir,
-            type_check.symbols.as_ref(),
-            &type_check.type_info.type_interner,
-            Some(type_check.type_info.as_ref()),
-        );
+        let alias_meta = if let Some(seed) = seed_attrs {
+            arandu_mir::alias_metadata::compute_program_alias_metadata_with_seed(
+                amir,
+                type_check.symbols.as_ref(),
+                &type_check.type_info.type_interner,
+                Some(type_check.type_info.as_ref()),
+                seed,
+            )
+        } else {
+            arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+                amir,
+                type_check.symbols.as_ref(),
+                &type_check.type_info.type_interner,
+                Some(type_check.type_info.as_ref()),
+            )
+        };
         arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
             amir,
             type_check.symbols.as_ref(),
@@ -166,6 +184,8 @@ pub(super) fn emit_llvm_artifact(
                 reusable_input_fingerprints,
             )?;
         }
+        crate::machine::record_target(backend_label);
+        crate::machine::record_artifact(&artifact.path);
         if !flags.quiet {
             outln!(
                 "built {} v{} (backend={}, entry={}, artifact={})",
@@ -330,8 +350,8 @@ pub(super) fn emit_native_artifact(
         std::collections::BTreeMap<String, crate::incremental::fingerprint::FileFingerprint>,
     >,
     filepath: String,
-    type_check: &arandu_semantics::TypeCheckResult,
-    amir: &arandu_semantics::amir::AmirProgram,
+    type_check: &arandu_typeck::TypeCheckResult,
+    amir: &arandu_middle::amir::AmirProgram,
     published: &mut Option<artifact::ArtifactIdentity>,
     cgu_trust: &mut crate::cgu::CguTrust,
     superseded: &mut dyn FnMut() -> bool,
@@ -387,9 +407,10 @@ pub(super) fn emit_native_artifact(
     if profile == artifact::NativeProfile::Dev && !debug_info && !emit_object_only {
         let layout = artifact::layout(&ctx.root, profile.directory());
         let cgu_cache_dir = layout.incremental.join("cgu");
+        let cas = crate::incremental::cas::GlobalCas::from_cache_dir(flags.cache_dir.as_deref());
         let result = {
             arandu_base::time_pass!("cgu-codegen");
-            crate::cgu::compile_partitioned(
+            crate::cgu::compile_partitioned_with_cas(
                 amir,
                 type_check.symbols.as_ref(),
                 type_check.type_info.as_ref(),
@@ -399,6 +420,7 @@ pub(super) fn emit_native_artifact(
                 toolchain_fingerprint.as_ref(),
                 &cgu_cache_dir,
                 cgu_trust,
+                cas.as_ref(),
             )?
         };
         // Cached objects are content-addressed; nothing is published yet.
@@ -561,6 +583,8 @@ pub(super) fn emit_native_artifact(
                 reusable_input_fingerprints,
             )?;
         }
+        crate::machine::record_target(linker_label);
+        crate::machine::record_artifact(&artifact.path);
         if !flags.quiet {
             outln!(
                 "built {} v{} (backend={}, entry={}, artifact={})",
@@ -639,6 +663,8 @@ pub(super) fn emit_native_artifact(
                         reusable_input_fingerprints,
                     )?;
                 }
+                crate::machine::record_target("cranelift-obj");
+                crate::machine::record_artifact(&artifact.path);
                 if !flags.quiet {
                     outln!(
                         "built {} v{} (backend=cranelift-obj, entry={}, artifact={})",
@@ -677,6 +703,8 @@ pub(super) fn emit_native_artifact(
                     reusable_input_fingerprints,
                 )?;
             }
+            crate::machine::record_target(backend_label);
+            crate::machine::record_artifact(&artifact.path);
             if !flags.quiet {
                 outln!(
                     "built {} v{} (backend={}, entry={}, artifact={})",

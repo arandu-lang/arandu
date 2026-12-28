@@ -50,6 +50,18 @@ impl<'a> WasmModuleBuilder<'a> {
         // can decide from actual calls, including implicit heap-backed frames.
         // Host imports backed by linear memory route allocations through
         // `cabi_realloc` in both the Node and Wasmtime core-module hosts.
+        let requirements = self.functions.iter().fold(
+            arandu_middle::runtime_requirements::RuntimeRequirements::default(),
+            |acc, func| {
+                acc.union(
+                    arandu_middle::runtime_requirements::analyze_func_runtime_requirements(
+                        func,
+                        self.symbols,
+                        self.interner,
+                    ),
+                )
+            },
+        );
         let cabi_first_func_idx = num_imported_funcs + self.functions.len() as u32;
         let host_needs_realloc = imports.iter().any(|import| {
             matches!(
@@ -319,15 +331,16 @@ impl<'a> WasmModuleBuilder<'a> {
         });
 
         // ── 6. Global section ─────────────────────────────────────────────
+        let stack_base = heap_base - crate::memory::TASK_ARENA_AREA;
         let mut global_section = GlobalSection::new();
-        // Global 0: __stack_pointer (mutable i32, init = STACK_BASE).
+        // Global 0: __stack_pointer (mutable i32, init = stack_base).
         global_section.global(
             GlobalType {
                 val_type: ValType::I32,
                 mutable: true,
                 shared: false,
             },
-            &wasm_encoder::ConstExpr::i32_const(heap_base),
+            &wasm_encoder::ConstExpr::i32_const(stack_base),
         );
         // Global 1: __heap_base (immutable i32, init = heap_base).
         global_section.global(
@@ -347,14 +360,14 @@ impl<'a> WasmModuleBuilder<'a> {
             },
             &wasm_encoder::ConstExpr::i32_const(heap_base),
         );
-        // Global 3: __stack_base (immutable i32, init = STACK_BASE).
+        // Global 3: __stack_base (immutable i32, init = stack_base).
         global_section.global(
             GlobalType {
                 val_type: ValType::I32,
                 mutable: false,
                 shared: false,
             },
-            &wasm_encoder::ConstExpr::i32_const(heap_base),
+            &wasm_encoder::ConstExpr::i32_const(stack_base),
         );
         // Global 4: __freelist_head (mutable i32, init = 0 — empty free list).
         global_section.global(
@@ -365,6 +378,36 @@ impl<'a> WasmModuleBuilder<'a> {
             },
             &wasm_encoder::ConstExpr::i32_const(0),
         );
+        // Global 5: __task_arena_ptr (mutable i32, init = stack_base).
+        global_section.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &wasm_encoder::ConstExpr::i32_const(stack_base),
+        );
+        // Global 6: __task_arena_end (immutable i32, init = heap_base).
+        global_section.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: false,
+                shared: false,
+            },
+            &wasm_encoder::ConstExpr::i32_const(heap_base),
+        );
+
+        let needs_task_arena = requirements.task_arena;
+        let task_arena_alloc_func_idx = if needs_task_arena {
+            cabi_first_func_idx + 2
+        } else {
+            cabi_first_func_idx
+        };
+        let float_text_func_idx = if needs_task_arena {
+            cabi_first_func_idx + 3
+        } else {
+            cabi_first_func_idx + 2
+        };
 
         // ── 8. Element section (empty for MVP) ────────────────────────────
 
@@ -384,12 +427,14 @@ impl<'a> WasmModuleBuilder<'a> {
             indirect_type_indices: &indirect_type_indices,
             alloc_func_idx: cabi_first_func_idx,
             free_func_idx: cabi_first_func_idx + 1,
-            // After the allocator, which every caller also uses for its cell.
-            float_text_func_idx: cabi_first_func_idx + 2,
+            task_arena_alloc_func_idx,
+            // After the allocator (and optional TaskArena helper).
+            float_text_func_idx,
         };
 
         let mut code_section = CodeSection::new();
-        let mut needs_allocator = needs_realloc;
+        let mut needs_allocator =
+            needs_realloc || needs_task_arena || requirements.heap || requirements.string_ops;
         let mut needs_float_text = false;
         for func in &self.functions {
             let (wasm_func, uses) = self.translate_func(func, &ctx, style)?;
@@ -400,6 +445,9 @@ impl<'a> WasmModuleBuilder<'a> {
         let mut cabi = CabiSupport::new();
         if needs_allocator {
             cabi.add_allocator();
+        }
+        if needs_task_arena {
+            cabi.add_task_arena_alloc(cabi_first_func_idx);
         }
         if needs_float_text {
             cabi.add_float_text(ctx.float_text_func_idx);

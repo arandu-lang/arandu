@@ -978,26 +978,26 @@ pub(crate) fn backend_failure_kind(backend: &str, error: &str) -> &'static str {
 }
 
 pub(crate) fn execute_cranelift(
-    program: &arandu_semantics::amir::AmirProgram,
-    symbols: &arandu_semantics::SymbolTable,
-    type_info: &arandu_semantics::TypeInfo,
+    program: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
 ) -> Result<BackendObservation, String> {
     execute_cranelift_internal(program, symbols, type_info, false)
         .map(|(observation, _)| observation)
 }
 
 fn execute_cranelift_with_block_coverage(
-    program: &arandu_semantics::amir::AmirProgram,
-    symbols: &arandu_semantics::SymbolTable,
-    type_info: &arandu_semantics::TypeInfo,
+    program: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
 ) -> Result<(BackendObservation, arandu_backend_cranelift::BlockCoverage), String> {
     execute_cranelift_internal(program, symbols, type_info, true)
 }
 
 fn execute_cranelift_internal(
-    program: &arandu_semantics::amir::AmirProgram,
-    symbols: &arandu_semantics::SymbolTable,
-    type_info: &arandu_semantics::TypeInfo,
+    program: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
     collect_block_coverage: bool,
 ) -> Result<(BackendObservation, arandu_backend_cranelift::BlockCoverage), String> {
     reset_jit_stdout_capture();
@@ -1359,9 +1359,9 @@ fn get_jit_worker_spec() -> Option<(&'static Path, &'static [String])> {
 
 fn execute_cranelift_isolated(
     source: &str,
-    program: &arandu_semantics::amir::AmirProgram,
-    symbols: &arandu_semantics::SymbolTable,
-    type_info: &arandu_semantics::TypeInfo,
+    program: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
     level: arandu_mir::OptLevel,
     collect_coverage: bool,
 ) -> Result<(BackendObservation, arandu_backend_cranelift::BlockCoverage), Failure> {
@@ -1538,9 +1538,9 @@ fn execute_cranelift_isolated(
 }
 
 pub(super) fn execute_c(
-    program: &arandu_semantics::amir::AmirProgram,
-    symbols: &arandu_semantics::SymbolTable,
-    type_info: &arandu_semantics::TypeInfo,
+    program: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
 ) -> Result<BackendObservation, String> {
     let has_env_runtime = program.extern_funcs.keys().any(|symbol| {
         matches!(
@@ -1639,9 +1639,9 @@ pub(super) fn execute_c(
 }
 
 pub(super) fn execute_llvm(
-    program: &arandu_semantics::amir::AmirProgram,
-    symbols: &arandu_semantics::SymbolTable,
-    type_info: &arandu_semantics::TypeInfo,
+    program: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
 ) -> Result<BackendObservation, String> {
     let ir = arandu_backend_llvm::emit_llvm_ir(program, symbols, type_info)
         .map_err(|diagnostic| format!("emission diagnostic: {diagnostic:?}"))?;
@@ -1966,9 +1966,9 @@ phase('done');
 }
 
 fn execute_wasm(
-    program: &arandu_semantics::amir::AmirProgram,
-    symbols: &arandu_semantics::SymbolTable,
-    type_info: &arandu_semantics::TypeInfo,
+    program: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
 ) -> Result<BackendObservation, String> {
     let bytes = arandu_backend_wasm::emit_wasm(
         program,

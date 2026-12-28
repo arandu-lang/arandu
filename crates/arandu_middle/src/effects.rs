@@ -27,9 +27,86 @@ impl EffectFlags {
     pub const NO_THROW: Self = Self(1 << 13);
     pub const NO_SUSPEND: Self = Self(1 << 14);
 
+    // Physical / AMIR-level effects
+    /// Implicit Dual-Locus `Stack -> TaskArena` promotion (RFC 0043).
+    pub const TASK_ARENA: Self = Self(1 << 15);
+    /// Observable mutation through a `mut ref` parameter or `static mut`.
+    pub const MUTATES_ARG: Self = Self(1 << 16);
+
     /// Every authority and resource effect: what a call through a function
     /// value may perform, since its target is not known statically.
     pub const ANY_CALL: Self = Self((1 << 10) - 1);
+
+    /// Effects that violate purity (`EffectFlags::PURE`).
+    pub const SIDE_EFFECTS_MASK: u32 = Self::NET.0
+        | Self::FILE_READ.0
+        | Self::FILE_WRITE.0
+        | Self::ENVIRONMENT.0
+        | Self::PROCESS.0
+        | Self::FOREIGN.0
+        | Self::HEAP.0
+        | Self::BLOCKING.0
+        | Self::SUSPEND.0
+        | Self::THREAD.0
+        | Self::TASK_ARENA.0
+        | Self::MUTATES_ARG.0;
+
+    /// Effects that perform allocation (heap, foreign, or implicit `TaskArena`).
+    pub const ALLOC_MASK: u32 = Self::HEAP.0 | Self::FOREIGN.0 | Self::TASK_ARENA.0;
+
+    /// Return deterministic `(constraint, conflicting_effect)` pairs present in `self`.
+    #[must_use]
+    pub fn contradictions(self) -> Vec<(&'static str, &'static str)> {
+        let mut out = Vec::new();
+        if self.contains(Self::PURE) {
+            for (flag, name) in [
+                (Self::NET, "Net"),
+                (Self::FILE_READ, "FileRead"),
+                (Self::FILE_WRITE, "FileWrite"),
+                (Self::ENVIRONMENT, "Environment"),
+                (Self::PROCESS, "Process"),
+                (Self::FOREIGN, "Foreign"),
+                (Self::HEAP, "Heap"),
+                (Self::BLOCKING, "Blocking"),
+                (Self::SUSPEND, "Suspend"),
+                (Self::THREAD, "Thread"),
+                (Self::TASK_ARENA, "TaskArena"),
+                (Self::MUTATES_ARG, "MutatesArg"),
+            ] {
+                if self.contains(flag) {
+                    out.push(("Pure", name));
+                }
+            }
+        }
+        if self.contains(Self::NO_ALLOC) {
+            for (flag, name) in [
+                (Self::HEAP, "Heap"),
+                (Self::TASK_ARENA, "TaskArena"),
+                (Self::FOREIGN, "Foreign"),
+            ] {
+                if self.contains(flag) {
+                    out.push(("NoAlloc", name));
+                }
+            }
+        }
+        if self.contains(Self::NO_SUSPEND) && self.contains(Self::SUSPEND) {
+            out.push(("NoSuspend", "Suspend"));
+        }
+        if self.contains(Self::READONLY) {
+            for (flag, name) in [
+                (Self::MUTATES_ARG, "MutatesArg"),
+                (Self::FILE_WRITE, "FileWrite"),
+                (Self::NET, "Net"),
+                (Self::PROCESS, "Process"),
+                (Self::FOREIGN, "Foreign"),
+            ] {
+                if self.contains(flag) {
+                    out.push(("Readonly", name));
+                }
+            }
+        }
+        out
+    }
 
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
@@ -68,6 +145,8 @@ impl EffectFlags {
             "NoAlloc" => Some(Self::NO_ALLOC),
             "NoThrow" => Some(Self::NO_THROW),
             "NoSuspend" => Some(Self::NO_SUSPEND),
+            "TaskArena" => Some(Self::TASK_ARENA),
+            "MutatesArg" => Some(Self::MUTATES_ARG),
             _ => None,
         }
     }
@@ -119,6 +198,44 @@ impl EffectFlags {
         if self.contains(Self::NO_SUSPEND) {
             names.push("NoSuspend");
         }
+        if self.contains(Self::TASK_ARENA) {
+            names.push("TaskArena");
+        }
+        if self.contains(Self::MUTATES_ARG) {
+            names.push("MutatesArg");
+        }
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EffectFlags;
+
+    #[test]
+    fn detects_contradictory_effect_flags() {
+        assert!(EffectFlags::PURE.contradictions().is_empty());
+        assert_eq!(
+            EffectFlags::PURE.union(EffectFlags::HEAP).contradictions(),
+            vec![("Pure", "Heap")]
+        );
+        assert_eq!(
+            EffectFlags::NO_ALLOC
+                .union(EffectFlags::TASK_ARENA)
+                .contradictions(),
+            vec![("NoAlloc", "TaskArena")]
+        );
+        assert_eq!(
+            EffectFlags::NO_SUSPEND
+                .union(EffectFlags::SUSPEND)
+                .contradictions(),
+            vec![("NoSuspend", "Suspend")]
+        );
+        assert_eq!(
+            EffectFlags::READONLY
+                .union(EffectFlags::MUTATES_ARG)
+                .contradictions(),
+            vec![("Readonly", "MutatesArg")]
+        );
     }
 }

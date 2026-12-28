@@ -121,10 +121,10 @@ fn a_new_local_in_a_private_body_relowers_no_importer() {
     package.set_library(library(2, false));
     let (incremental, diagnostics) = package.lower();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    // The units of the importing file keep theirs, and its declaration
-    // context is not linked again. The library's three units are lowered
-    // again because their item contexts read the file's symbol table.
-    assert_eq!(runs(&log, "runtime_unit"), 3, "{}", log.format_chain(false));
+    // The units of the importing file keep theirs, its declaration context is
+    // not linked again, and sibling units in the edited library reuse their
+    // cached lowering thanks to item-relative body locals (RFC 0042 §8.13).
+    assert_eq!(runs(&log, "runtime_unit"), 1, "{}", log.format_chain(false));
     assert_eq!(runs(&log, "local_declaration_context"), 0);
     // Units link the headers they reach (INC.3b), not the file's shared
     // import map.
@@ -174,4 +174,159 @@ fn successive_local_edits_lower_to_the_bytes_of_a_cold_build() {
         );
         assert_eq!(incremental, cold.lower().0, "{locals} locals");
     }
+}
+
+/// Regression: item-relative body locals calling a generic function that
+/// returns a struct must keep `decl_type_id` on every composed instance symbol.
+#[test]
+fn body_locals_calling_generic_struct_return_preserve_instance_decl_types() {
+    let source = r#"
+struct Pair<T> {
+    first: T,
+    second: T,
+}
+
+func make_pair<T>(x: T, y: T): Pair<T> {
+    let a = x
+    let b = y
+    return Pair { first: a, second: b }
+}
+
+func prelude(n: int): int {
+    let x = n + 1
+    let y = x + 2
+    return y
+}
+
+func main(): int {
+    let p = make_pair<int>(10, 20)
+    return p.first + p.second + prelude(1)
+}
+"#;
+    let mut db = DatabaseImpl::new();
+    let file = db.new_file("generic_pair.aru".to_string(), source.to_string());
+    let program = arandu_query::runtime::runtime_program(&db, file);
+    assert!(
+        program.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        program.diagnostics
+    );
+    assert!(
+        !program.instances.is_empty(),
+        "expected instantiated generic function"
+    );
+    for (sym, key) in &program.instances {
+        assert!(
+            program
+                .artifacts
+                .type_check
+                .type_info
+                .decl_type_id(*sym)
+                .is_some(),
+            "missing decl_type_id for instance {sym:?} ({key:?})"
+        );
+    }
+}
+
+/// Regression: a function with `comptime` (falling back to file coordinates)
+/// must not use a truncated item-relative `SymbolTable` that collides with
+/// monomorphized instances allocated during lowering.
+#[test]
+fn comptime_body_with_locals_does_not_collide_with_generic_instances() {
+    let source = r#"
+struct Entry {
+    code: int,
+}
+
+const TABLE: [3]Entry = [Entry { code: 1 }, Entry { code: 2 }, Entry { code: 3 }]
+
+func wrap<T>(x: T): T {
+    let kept = x
+    return kept
+}
+
+func earlier(v: int): int {
+    let a = v + 1
+    let b = a + 2
+    return b
+}
+
+func main(): int {
+    let v = comptime TABLE[1..3]
+    let total = earlier(v[0].code) + v[1].code
+    return wrap<int>(total)
+}
+"#;
+    let mut db = DatabaseImpl::new();
+    let file = db.new_file("comptime_locals.aru".to_string(), source.to_string());
+    let program = arandu_query::runtime::runtime_program(&db, file);
+    assert!(
+        program.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        program.diagnostics
+    );
+    let main_funcs: Vec<_> = program
+        .artifacts
+        .amir
+        .funcs
+        .iter()
+        .filter(|func| {
+            program
+                .artifacts
+                .type_check
+                .symbols
+                .try_get(func.symbol)
+                .is_some_and(|sym| sym.name == "main")
+        })
+        .collect();
+    assert_eq!(main_funcs.len(), 1, "expected a single main function");
+    for (sym, key) in &program.instances {
+        let info = program
+            .artifacts
+            .type_check
+            .symbols
+            .try_get(*sym)
+            .expect("instance symbol registered");
+        assert!(
+            matches!(info.kind, arandu_middle::SymbolKind::Func),
+            "instance {sym:?} ({key:?}) collided with non-function symbol {info:?}"
+        );
+    }
+}
+
+/// Regression: an imported module whose functions each carry their own
+/// item-relative body locals exercises repeated `file_view` composition and
+/// `assert_registered_like` in `compose.rs`.
+#[test]
+fn imported_module_with_multiple_body_local_functions_composes_cleanly() {
+    let lib = r#"
+public func first(value: int): int {
+    let a = value + 1
+    let b = a * 2
+    let c = b - 3
+    return c
+}
+
+public func second(value: int): int {
+    let x = value * 3
+    let y = x + 4
+    let z = y - 1
+    return z
+}
+
+public func api(value: int): int {
+    return first(value) + second(value)
+}
+"#;
+    let package = Package::new("multi-locals", DatabaseImpl::new(), lib);
+    let program = arandu_query::runtime::runtime_program(&package.db, package.main());
+    assert!(
+        program.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        program.diagnostics
+    );
+    assert!(
+        program.artifacts.amir.funcs.len() >= 4,
+        "expected main, twice, api, first, second to be composed"
+    );
 }

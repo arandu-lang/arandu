@@ -43,12 +43,12 @@ pub(super) fn declaration_hir_from(
             if !matches!(declaration, arandu_parser::TopLevelDecl::Const(_)) {
                 return;
             }
-            if let Some(symbol) = arandu_semantics::primary_def_key(declaration)
+            if let Some(symbol) = arandu_typeck::primary_def_key(declaration)
                 .and_then(|key| checked.resolved.definitions.get(&key))
                 .copied()
             {
                 if headers_only {
-                    let mut item = arandu_semantics::check_item_body_only(
+                    let mut item = arandu_typeck::check_item_body_only(
                         declared,
                         program,
                         symbol,

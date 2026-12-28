@@ -150,23 +150,12 @@ pub struct DocItem {
 pub fn derive_effect_badges(effects: EffectFlags) -> Vec<EffectBadge> {
     let mut badges = Vec::new();
 
-    let side_effects_mask = EffectFlags::NET.0
-        | EffectFlags::FILE_READ.0
-        | EffectFlags::FILE_WRITE.0
-        | EffectFlags::ENVIRONMENT.0
-        | EffectFlags::PROCESS.0
-        | EffectFlags::FOREIGN.0
-        | EffectFlags::HEAP.0
-        | EffectFlags::BLOCKING.0
-        | EffectFlags::THREAD.0;
-
-    let is_pure = effects.contains(EffectFlags::PURE) || (effects.0 & side_effects_mask) == 0;
+    let is_pure = (effects.0 & EffectFlags::SIDE_EFFECTS_MASK) == 0;
     if is_pure {
         badges.push(EffectBadge::Pure);
     }
 
-    let is_zero_alloc = effects.contains(EffectFlags::NO_ALLOC)
-        || (!effects.contains(EffectFlags::HEAP) && !effects.contains(EffectFlags::FOREIGN));
+    let is_zero_alloc = (effects.0 & EffectFlags::ALLOC_MASK) == 0;
     if is_zero_alloc {
         badges.push(EffectBadge::ZeroAlloc);
     }
@@ -495,5 +484,20 @@ mod tests {
         let async_flags = EffectFlags::SUSPEND;
         let badges = derive_effect_badges(async_flags);
         assert!(badges.contains(&EffectBadge::AsyncSuspend));
+        assert!(!badges.contains(&EffectBadge::Pure));
+
+        let misleading_pure = EffectFlags::PURE.union(EffectFlags::HEAP);
+        let badges = derive_effect_badges(misleading_pure);
+        assert!(!badges.contains(&EffectBadge::Pure));
+        assert!(!badges.contains(&EffectBadge::ZeroAlloc));
+
+        let arena_alloc = EffectFlags::NO_ALLOC.union(EffectFlags::TASK_ARENA);
+        let badges = derive_effect_badges(arena_alloc);
+        assert!(!badges.contains(&EffectBadge::Pure));
+        assert!(!badges.contains(&EffectBadge::ZeroAlloc));
+
+        let mut_arg = EffectFlags::MUTATES_ARG;
+        let badges = derive_effect_badges(mut_arg);
+        assert!(!badges.contains(&EffectBadge::Pure));
     }
 }

@@ -12,7 +12,9 @@ use crate::amir::{
 };
 use crate::literal_pool::AmirLiteralPool;
 use crate::loop_info::{NaturalLoop, rvalue_can_speculate};
-use crate::memory_effects::{stmt_memory_effects, stmt_mod_ref_place};
+use crate::memory_effects::{
+    stmt_memory_effects_with_summaries, stmt_mod_ref_place_with_summaries,
+};
 use crate::pass_manager::{AnalysisManager, func_remark_name, func_remark_span};
 use crate::remarks::{MetricValue, RemarkCollector, RemarkKind};
 use crate::types::TypeInterner;
@@ -35,6 +37,29 @@ pub(crate) fn licm_with_analyses(
     interner: Option<&TypeInterner>,
     literal_pool: Option<&AmirLiteralPool>,
     symbols: Option<&SymbolTable>,
+    remarks: Option<&mut RemarkCollector>,
+) -> usize {
+    licm_with_analyses_and_summaries(
+        func,
+        analyses,
+        interner,
+        literal_pool,
+        symbols,
+        None,
+        remarks,
+    )
+}
+
+/// Applies Loop-Invariant Code Motion using shared [`AnalysisManager`] caches
+/// and interprocedural user-call summaries, returning how many statements were hoisted.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn licm_with_analyses_and_summaries(
+    func: &mut AmirFunc,
+    analyses: &mut AnalysisManager,
+    interner: Option<&TypeInterner>,
+    literal_pool: Option<&AmirLiteralPool>,
+    symbols: Option<&SymbolTable>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
     mut remarks: Option<&mut RemarkCollector>,
 ) -> usize {
     if func.blocks.is_empty() || func.stmts.is_empty() {
@@ -88,6 +113,7 @@ pub(crate) fn licm_with_analyses(
             interner,
             literal_pool,
             symbols,
+            summaries,
         );
     }
 
@@ -202,6 +228,7 @@ fn can_hoist_memory_load(
     alias: &PlaceAliasAnalysis,
     symbols: Option<&SymbolTable>,
     interner: Option<&TypeInterner>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
 ) -> bool {
     let Some(preheader) = lp.dedicated_preheader else {
         return false;
@@ -304,7 +331,7 @@ fn can_hoist_memory_load(
     // No statement inside the loop body may write/clobber this place.
     for &bid in &lp.body {
         for stmt in func.block_stmts(bid) {
-            if stmt_mod_ref_place(stmt, place, alias, symbols).writes() {
+            if stmt_mod_ref_place_with_summaries(stmt, place, alias, symbols, summaries).writes() {
                 return false;
             }
         }
@@ -312,6 +339,7 @@ fn can_hoist_memory_load(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn can_hoist_header_gen_get(
     func: &AmirFunc,
     lp: &NaturalLoop,
@@ -320,6 +348,7 @@ fn can_hoist_header_gen_get(
     gen_ref: &AmirOperand,
     invariant: &FxHashSet<TempId>,
     symbols: Option<&SymbolTable>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
 ) -> bool {
     if lp.dedicated_preheader.is_none() || stmt_block != lp.header {
         return false;
@@ -332,7 +361,7 @@ fn can_hoist_header_gen_get(
         if prev_id == stmt_id {
             break;
         }
-        let eff = stmt_memory_effects(func.stmt(prev_id), symbols);
+        let eff = stmt_memory_effects_with_summaries(func.stmt(prev_id), symbols, summaries);
         if eff.may_trap || eff.may_diverge || eff.global.writes() {
             return false;
         }
@@ -340,7 +369,7 @@ fn can_hoist_header_gen_get(
     // No statement inside the loop body may mutate/recycle slots in the gen arena.
     for &bid in &lp.body {
         for stmt in func.block_stmts(bid) {
-            let eff = stmt_memory_effects(stmt, symbols);
+            let eff = stmt_memory_effects_with_summaries(stmt, symbols, summaries);
             if eff.touches_gen_arena && eff.global.writes() {
                 return false;
             }
@@ -360,6 +389,7 @@ fn hoist_loop(
     interner: Option<&TypeInterner>,
     literal_pool: Option<&AmirLiteralPool>,
     symbols: Option<&SymbolTable>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
 ) -> usize {
     let invariant = compute_invariant(func, preheader, &lp.body, doms);
     let mut definitions = vec![0usize; func.temps.len()];
@@ -408,10 +438,12 @@ fn hoist_loop(
                             })
                         }) =>
                     {
-                        can_hoist_memory_load(func, lp, bid, place, doms, alias, symbols, interner)
+                        can_hoist_memory_load(
+                            func, lp, bid, place, doms, alias, symbols, interner, summaries,
+                        )
                     }
                     AmirRvalue::GenGet { gen_ref, .. } => can_hoist_header_gen_get(
-                        func, lp, bid, stmt_id, gen_ref, &invariant, symbols,
+                        func, lp, bid, stmt_id, gen_ref, &invariant, symbols, summaries,
                     ),
                     _ => false,
                 }

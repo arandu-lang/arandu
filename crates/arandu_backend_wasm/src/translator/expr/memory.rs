@@ -110,13 +110,17 @@ impl<'a> FuncTranslator<'a> {
             AmirRvalue::Alloc(size_op) => {
                 self.emit_bump_alloc(size_op);
             }
-            AmirRvalue::ArenaAlloc { size, .. } => {
-                self.code.push(Instruction::I32Const((*size).max(1) as i32));
-                self.code.push(Instruction::Call(self.alloc_func_idx));
+            AmirRvalue::ArenaAlloc { size, align, .. } => {
+                let alloc_size = i32::try_from((*size).max(1)).unwrap_or(i32::MAX);
+                let alloc_align = i32::try_from((*align).max(1).next_power_of_two()).unwrap_or(16);
+                self.code.push(Instruction::I32Const(alloc_size));
+                self.code.push(Instruction::I32Const(alloc_align));
+                self.code
+                    .push(Instruction::Call(self.task_arena_alloc_func_idx));
             }
             AmirRvalue::ArenaCheckpoint => {
                 self.code
-                    .push(Instruction::GlobalGet(crate::memory::GLOBAL_HEAP_PTR));
+                    .push(Instruction::GlobalGet(crate::memory::GLOBAL_TASK_ARENA_PTR));
                 self.code.push(Instruction::I64ExtendI32U);
             }
             AmirRvalue::StaticAddr(symbol) => {

@@ -43,10 +43,29 @@ impl ContextualFunctionUnit<'_> {
     /// Position in its file of `symbol` of this unit's context.
     fn placed_span(&self, symbol: &arandu_middle::Symbol) -> Span {
         match self.placement {
-            Some(placement) if self.context.symbols.owns(symbol.id) => placement
-                .declared
-                .try_get(symbol.id)
-                .map_or_else(|| placement.at.span(symbol.span), |declared| declared.span),
+            Some(placement) if self.context.symbols.owns(symbol.id) => {
+                if let Some(bl) = &placement.at.body_locals
+                    && symbol.id.file_id == bl.file_id
+                    && !symbol.id.is_synthetic()
+                    && symbol.id.local_id.0 >= bl.body_from
+                {
+                    let rel = (symbol.id.local_id.0 - bl.body_from) as usize;
+                    return match bl.file_local_ids.get(rel) {
+                        Some(&file_local) => placement
+                            .declared
+                            .try_get(SymbolId::new(bl.file_id, file_local))
+                            .map_or_else(
+                                || placement.at.span(symbol.span),
+                                |declared| declared.span,
+                            ),
+                        None => placement.at.span(symbol.span),
+                    };
+                }
+                placement
+                    .declared
+                    .try_get(symbol.id)
+                    .map_or_else(|| placement.at.span(symbol.span), |declared| declared.span)
+            }
             _ => symbol.span,
         }
     }
@@ -54,6 +73,11 @@ impl ContextualFunctionUnit<'_> {
     /// `symbol` of this unit's context at its position in its file.
     fn placed(&self, symbol: &arandu_middle::Symbol) -> arandu_middle::Symbol {
         let mut placed = symbol.clone();
+        if let Some(placement) = self.placement
+            && self.context.symbols.owns(symbol.id)
+        {
+            placed.id = placement.at.symbol(symbol.id);
+        }
         placed.span = self.placed_span(symbol);
         placed
     }
@@ -98,24 +122,27 @@ pub fn compose_function_units(
             assert_registered_like(aggregate, input);
         }
         // A unit of the file view registered just before adds only the
-        // span-derived symbols that may be its own.
-        let symbols: Box<dyn Iterator<Item = &arandu_middle::Symbol>> = if repeats {
-            Box::new(own.iter_synthetic())
-        } else {
-            Box::new(own.iter_own())
-        };
+        // span-derived symbols that may be its own (and its own item-relative
+        // body locals when `body_locals` is attached).
+        let has_body_locals = input.placement.is_some_and(|p| p.at.body_locals.is_some());
+        let symbols: Box<dyn Iterator<Item = &arandu_middle::Symbol>> =
+            if repeats && !has_body_locals {
+                Box::new(own.iter_synthetic())
+            } else {
+                Box::new(own.iter_own())
+            };
         for source in symbols.filter(|symbol| !input.generated_symbols.contains(&symbol.id)) {
             poll();
-            if aggregate.symbols.try_get(source.id).is_none() {
-                aggregate
-                    .symbols_mut()
-                    .register_imported_symbol(input.placed(source));
+            let placed = input.placed(source);
+            let placed_id = placed.id;
+            if aggregate.symbols.try_get(placed_id).is_none() {
+                aggregate.symbols_mut().register_imported_symbol(placed);
             } else if let Some(imported) = aggregate
                 .symbols_mut()
                 .imported_symbols_mut()
-                .get_mut(&source.id)
+                .get_mut(&placed_id)
             {
-                imported.span = input.placed_span(source);
+                imported.span = placed.span;
             }
             merge_symbol_marks(aggregate, own, source.id);
         }
@@ -159,12 +186,12 @@ pub fn compose_function_units(
             .filter(|symbol| keep(symbol.id))
         {
             poll();
-            if aggregate.symbols.try_get(source.id).is_none() {
-                if source.id.file_id == aggregate.symbols.file_id {
-                    if source.id.is_synthetic() {
-                        aggregate
-                            .symbols_mut()
-                            .register_synthetic(input.placed(source));
+            let placed = input.placed(source);
+            let placed_id = placed.id;
+            if aggregate.symbols.try_get(placed_id).is_none() {
+                if placed_id.file_id == aggregate.symbols.file_id {
+                    if placed_id.is_synthetic() {
+                        aggregate.symbols_mut().register_synthetic(placed);
                     } else if matches!(
                         source.kind,
                         arandu_middle::SymbolKind::Local | arandu_middle::SymbolKind::Param
@@ -177,9 +204,7 @@ pub fn compose_function_units(
                         )]);
                     }
                 } else {
-                    aggregate
-                        .symbols_mut()
-                        .register_imported_symbol(input.placed(source));
+                    aggregate.symbols_mut().register_imported_symbol(placed);
                 }
             }
             merge_symbol_marks(aggregate, table, source.id);
@@ -360,7 +385,12 @@ pub fn compose_function_units(
                 .map_err(|_| vec![ice("generated local allocation collided", span)])?;
             symbols.insert(symbol, mapped);
         }
-        let remap_symbol = |symbol: SymbolId| symbols.get(&symbol).copied().unwrap_or(symbol);
+        let remap_symbol = |symbol: SymbolId| {
+            symbols
+                .get(&symbol)
+                .copied()
+                .unwrap_or_else(|| input.placement.map_or(symbol, |p| p.at.symbol(symbol)))
+        };
         // Nominal metadata is source-owned. Specialization allocates only
         // functions/parameters/locals, so it cannot rebind named type symbols.
         let include_expressions = input.key.definition.file_id == aggregate.symbols.file_id;
@@ -468,13 +498,20 @@ pub fn compose_function_units(
 #[cfg(debug_assertions)]
 fn assert_registered_like(aggregate: &TypeCheckResult, input: &ContextualFunctionUnit<'_>) {
     let own = &input.context.symbols;
-    for source in own
-        .iter_own()
-        .filter(|symbol| !input.generated_symbols.contains(&symbol.id) && !symbol.id.is_synthetic())
-    {
+    let body_locals = input.placement.and_then(|p| p.at.body_locals.as_ref());
+    for source in own.iter_own().filter(|symbol| {
+        !input.generated_symbols.contains(&symbol.id)
+            && !symbol.id.is_synthetic()
+            && !body_locals.is_some_and(|bl| {
+                symbol.id.file_id == bl.file_id
+                    && !symbol.id.is_synthetic()
+                    && symbol.id.local_id.0 >= bl.body_from
+            })
+    }) {
+        let placed = input.placed(source);
         assert_eq!(
-            aggregate.symbols.try_get(source.id),
-            Some(&input.placed(source)),
+            aggregate.symbols.try_get(placed.id),
+            Some(&placed),
             "a unit of the same file view holds another symbol"
         );
         if let Some(name) = own.host_function_names.get(&source.id) {

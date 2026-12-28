@@ -93,6 +93,13 @@ impl<'a> ModuleEmitter<'a> {
             tbaa_nodes: RefCell::new(BTreeMap::new()),
             trap_helpers: RefCell::new(BTreeMap::new()),
             alias_metadata,
+            has_coroutines:
+                arandu_middle::runtime_requirements::analyze_program_runtime_requirements(
+                    program,
+                    symbols,
+                    info.type_interner(),
+                )
+                .coroutine,
         }
     }
 
@@ -235,9 +242,18 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     pub(super) fn require_task_arena_fast_state(&self) {
+        // When the module contains coroutines, tasks may migrate threads across
+        // suspend points; `memory(inaccessiblemem: read)` prevents LLVM from
+        // hoisting or CSEing an inlined sync helper's TLS task-arena state
+        // across a suspend/yield while preserving non-aliasing with user memory.
+        let mem_attr = if self.has_coroutines {
+            "memory(inaccessiblemem: read)"
+        } else {
+            "memory(none)"
+        };
         self.require_declaration(
             "ar_task_arena_fast_state",
-            "declare ptr @ar_task_arena_fast_state() nounwind willreturn memory(none)",
+            format!("declare ptr @ar_task_arena_fast_state() nounwind willreturn {mem_attr}"),
         );
     }
 
@@ -539,6 +555,37 @@ impl<'a> ModuleEmitter<'a> {
                             .filter(|name| is_host_runtime_symbol(name))
                             .cloned(),
                     );
+                }
+                if required.is_empty()
+                    && let Some(target_func) =
+                        self.program.funcs.iter().find(|f| f.symbol == current)
+                {
+                    let req =
+                        arandu_middle::runtime_requirements::analyze_func_runtime_requirements(
+                            target_func,
+                            self.symbols,
+                            self.info.type_interner(),
+                        );
+                    if !req.is_freestanding_compatible() {
+                        if req.task_arena {
+                            required.insert("task_arena".to_owned());
+                        }
+                        if req.gen_arena {
+                            required.insert("gen_arena".to_owned());
+                        }
+                        if req.heap {
+                            required.insert("heap".to_owned());
+                        }
+                        if req.coroutine {
+                            required.insert("coroutine".to_owned());
+                        }
+                        if req.threads {
+                            required.insert("threads".to_owned());
+                        }
+                        if req.host_io {
+                            required.insert("host_io".to_owned());
+                        }
+                    }
                 }
                 if let Some(edges) = callees.get(&current) {
                     pending.extend(edges.iter().copied());

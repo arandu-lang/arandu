@@ -64,18 +64,32 @@ pub(crate) fn declaration_slice(
     // A function header reaches what its signature names, not its body; a
     // constant's value is part of its declaration.
     let extent = crate::passes::item_positions(db, file).item_span(id)?;
+    let body_from = crate::passes::resolved_headers(db, file)
+        .declarations
+        .symbols
+        .iter_own()
+        .filter(|symbol| !symbol.id.is_synthetic())
+        .count() as u32;
     let mut declared = BTreeSet::from([item]);
     declared.extend(
         signatures
             .symbols
             .iter_own()
             .filter(|symbol| {
-                symbol.span.file_id == extent.file_id
+                (is_const || symbol.id.is_synthetic() || symbol.id.local_id.0 < body_from)
+                    && symbol.span.file_id == extent.file_id
                     && extent.start <= symbol.span.start
                     && symbol.span.end <= extent.end
             })
             .map(|symbol| symbol.id),
     );
+    if !is_const {
+        std::sync::Arc::make_mut(&mut type_check.resolved)
+            .mutable_symbols
+            .retain(|id| {
+                !(id.file_id == file_id && !id.is_synthetic() && id.local_id.0 >= body_from)
+            });
+    }
     let mut keep = if is_const {
         crate::passes::item_reach(db, file, item).as_ref()?.clone()
     } else {
@@ -241,7 +255,7 @@ fn file_stdlib_headers(db: &dyn ArandCompilerDb, file: SourceFile) -> Option<Has
             }
         }
     }
-    let mut checked = arandu_semantics::TypeCheckResult::empty();
+    let mut checked = arandu_typeck::TypeCheckResult::empty();
     checked.symbols = std::sync::Arc::new(arandu_middle::SymbolTable::new(
         arandu_middle::db::FileId::MAX,
     ));

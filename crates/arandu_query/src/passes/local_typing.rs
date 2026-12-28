@@ -5,8 +5,8 @@ use crate::db::HashEq;
 use crate::{ArandCompilerDb, SourceFile};
 use arandu_middle::{Diagnostic, NodeKey, Span, SymbolId};
 use arandu_resolve::ResolvedNames;
-use arandu_semantics::{TypeCheckResult, TypeInfo};
 use arandu_typeck::type_checker::info::ItemPlacement;
+use arandu_typeck::{TypeCheckResult, TypeInfo};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
@@ -48,9 +48,12 @@ pub fn item_local_typing(
         exprs: bases.exprs,
         offset: bases.offset,
         segments: Arc::default(),
+        body_locals: None,
     };
     if let Some(local) = item_direct_typing(db, file, item_sym) {
-        return Some((local.clone(), placement(db, file, item_sym, at)?));
+        let mut at = placement(db, file, item_sym, at)?;
+        at.body_locals = item_body_local_placement(db, file, item_sym);
+        return Some((local.clone(), at));
     }
     let signatures = super::signatures::declaration_signatures(db, file);
     let frame = Frame {
@@ -138,12 +141,20 @@ pub(crate) fn item_typing_input(
     }
     let item_program = super::programs::defaults_program(db, file, item_sym)?;
     let defaults = item_program.map(|program| &program.defaults);
+    let file_id = *file.file_id(db);
+    let body_from = super::resolution::resolved_headers(db, file)
+        .declarations
+        .symbols
+        .iter_own()
+        .filter(|symbol| !symbol.id.is_synthetic())
+        .count() as u32;
     let frame = Frame {
         at: ItemPlacement {
-            file_id: *file.file_id(db),
+            file_id,
             exprs: bases.exprs,
             offset: bases.offset,
             segments: Arc::default(),
+            body_locals: None,
         },
         own,
         exprs: bases.exprs as usize..bases.exprs as usize + item.pool.exprs.len(),
@@ -151,7 +162,16 @@ pub(crate) fn item_typing_input(
     };
     let context = super::local_context::signature_context(db, file);
     let mut input = (**context).clone();
-    input.resolved = Arc::new(frame.resolved(&signatures.resolved, &signatures.resolved)?);
+    let mut local_resolved = frame.resolved(&signatures.resolved, &signatures.resolved)?;
+    let (file_local_ids, sym_remap) = compute_body_local_map(file_id, body_from, &local_resolved)?;
+    remap_resolved_body_locals(
+        &mut local_resolved,
+        file_id,
+        body_from,
+        &sym_remap,
+        &signatures.resolved.mutable_symbols,
+    );
+    input.resolved = Arc::new(local_resolved);
     // Most items have no positional signature entry; the context's tables
     // are then shared rather than copied with their interner.
     let expr_types = frame.slice(&declared.expr_types, &declared.expr_types)?;
@@ -176,20 +196,47 @@ pub(crate) fn item_typing_input(
     let inside = |span: Span| {
         span.file_id == extent.file_id && extent.start <= span.start && span.end <= extent.end
     };
+    let own_body_symbols: Vec<&arandu_middle::Symbol> = file_local_ids
+        .iter()
+        .map(|&fl| signatures.symbols.try_get(SymbolId::new(file_id, fl)))
+        .collect::<Option<Vec<_>>>()?;
     let mut own = Vec::new();
-    input.symbols = Arc::new(signatures.symbols.map_spans(|symbol| {
+    let header_syms = signatures
+        .symbols
+        .declaration_surface_copy(body_from)
+        .map_spans(|symbol| {
+            if inside(symbol.span) {
+                let span = Span::new(
+                    symbol.span.file_id,
+                    symbol.span.start - bases.offset,
+                    symbol.span.end - bases.offset,
+                );
+                own.push((symbol.id, span));
+                span
+            } else {
+                Span::new(0, 0, 0)
+            }
+        });
+    let combined = header_syms.with_item_body_locals(body_from, &own_body_symbols, |symbol| {
         if inside(symbol.span) {
-            let span = Span::new(
+            Span::new(
                 symbol.span.file_id,
                 symbol.span.start - bases.offset,
                 symbol.span.end - bases.offset,
-            );
-            own.push((symbol.id, span));
-            span
+            )
         } else {
             Span::new(0, 0, 0)
         }
-    }));
+    });
+    for (idx, _fl) in file_local_ids.iter().enumerate() {
+        let rel_id = SymbolId::new(file_id, body_from + idx as u32);
+        if let Some(sym) = combined.try_get(rel_id) {
+            if sym.span != Span::new(0, 0, 0) {
+                own.push((rel_id, sym.span));
+            }
+        }
+    }
+    input.symbols = Arc::new(combined);
     let mut hash = blake3::Hasher::new();
     hash.update(
         crate::stable_hash::typing_input_hash(
@@ -281,6 +328,122 @@ fn trim<T>(table: &mut Vec<Option<T>>) {
     }
 }
 
+fn is_file_body_local(sym: SymbolId, file_id: u32, body_from: u32) -> bool {
+    sym.file_id == file_id && !sym.is_synthetic() && sym.local_id.0 >= body_from
+}
+
+/// Computes the deterministic item-relative body-local mapping (`file_local -> body_from + i`)
+/// for an item's local `ResolvedNames`. Fails closed (`None`) if any reference points to a
+/// non-synthetic body local not defined inside the item itself.
+fn compute_body_local_map(
+    file_id: u32,
+    body_from: u32,
+    resolved: &ResolvedNames,
+) -> Option<(Vec<u32>, FxHashMap<SymbolId, SymbolId>)> {
+    let mut file_locals: Vec<u32> = resolved
+        .definitions
+        .values()
+        .copied()
+        .filter(|&sym| is_file_body_local(sym, file_id, body_from))
+        .map(|sym| sym.local_id.0)
+        .collect();
+    file_locals.sort_unstable();
+    file_locals.dedup();
+    let mut remap = FxHashMap::default();
+    for (idx, &file_local) in file_locals.iter().enumerate() {
+        let rel = body_from.checked_add(u32::try_from(idx).ok()?)?;
+        remap.insert(
+            SymbolId::new(file_id, file_local),
+            SymbolId::new(file_id, rel),
+        );
+    }
+    for &sym in resolved
+        .value_refs
+        .values()
+        .chain(resolved.type_refs.values())
+        .chain(resolved.expr_symbols.iter().flatten())
+    {
+        if is_file_body_local(sym, file_id, body_from) && !remap.contains_key(&sym) {
+            return None;
+        }
+    }
+    Some((file_locals, remap))
+}
+
+fn remap_resolved_body_locals(
+    resolved: &mut ResolvedNames,
+    file_id: u32,
+    body_from: u32,
+    remap: &FxHashMap<SymbolId, SymbolId>,
+    sig_mutables: &FxHashSet<SymbolId>,
+) {
+    let map = |sym: SymbolId| remap.get(&sym).copied().unwrap_or(sym);
+    for sym in resolved.definitions.values_mut() {
+        *sym = map(*sym);
+    }
+    for sym in resolved.value_refs.values_mut() {
+        *sym = map(*sym);
+    }
+    for sym in resolved.type_refs.values_mut() {
+        *sym = map(*sym);
+    }
+    for sym in resolved.expr_symbols.iter_mut().flatten() {
+        *sym = map(*sym);
+    }
+    let mut mutable_symbols: FxHashSet<SymbolId> = sig_mutables
+        .iter()
+        .copied()
+        .filter(|&sym| !is_file_body_local(sym, file_id, body_from))
+        .collect();
+    for (&file_sym, &rel_sym) in remap {
+        if sig_mutables.contains(&file_sym) {
+            mutable_symbols.insert(rel_sym);
+        }
+    }
+    resolved.mutable_symbols = mutable_symbols;
+}
+
+fn item_body_local_placement(
+    db: &dyn ArandCompilerDb,
+    file: SourceFile,
+    item_sym: SymbolId,
+) -> Option<arandu_typeck::type_checker::info::BodyLocalPlacement> {
+    let id = *super::items::item_ast_ids(db, file).get(&item_sym)?;
+    let bases = (*super::items::item_bases(db, file, id))?;
+    let own = *super::typing::item_source_spans(db, file).get(&item_sym)?;
+    let item = super::items::item_ast(db, file, id);
+    let Ok(item) = &*item.value else {
+        return None;
+    };
+    let signatures = super::signatures::declaration_signatures(db, file);
+    let file_id = *file.file_id(db);
+    let body_from = super::resolution::resolved_headers(db, file)
+        .declarations
+        .symbols
+        .iter_own()
+        .filter(|symbol| !symbol.id.is_synthetic())
+        .count() as u32;
+    let frame = Frame {
+        at: ItemPlacement {
+            file_id,
+            exprs: bases.exprs,
+            offset: bases.offset,
+            segments: Arc::default(),
+            body_locals: None,
+        },
+        own,
+        exprs: bases.exprs as usize..bases.exprs as usize + item.pool.exprs.len(),
+        expr_spans: &item.pool.expr_spans,
+    };
+    let local_resolved = frame.resolved(&signatures.resolved, &signatures.resolved)?;
+    let (file_local_ids, _) = compute_body_local_map(file_id, body_from, &local_resolved)?;
+    Some(arandu_typeck::type_checker::info::BodyLocalPlacement {
+        file_id,
+        body_from,
+        file_local_ids: file_local_ids.into(),
+    })
+}
+
 /// Merge a local typing into a file view at `at`: the inverse of
 /// [`item_local_typing`] for everything a file view takes from an item.
 pub(super) fn place(
@@ -296,19 +459,25 @@ pub(super) fn place(
         end: key.end + at.offset,
     };
     let resolved = &local.resolved;
-    names
-        .value_refs
-        .extend(resolved.value_refs.iter().map(|(k, &v)| (key(k), v)));
-    names
-        .type_refs
-        .extend(resolved.type_refs.iter().map(|(k, &v)| (key(k), v)));
+    names.value_refs.extend(
+        resolved
+            .value_refs
+            .iter()
+            .map(|(k, &v)| (key(k), at.symbol(v))),
+    );
+    names.type_refs.extend(
+        resolved
+            .type_refs
+            .iter()
+            .map(|(k, &v)| (key(k), at.symbol(v))),
+    );
     for (index, slot) in resolved.expr_symbols.iter().enumerate() {
         let Some(value) = *slot else { continue };
         let index = at.exprs as usize + index;
         if names.expr_symbols.len() <= index {
             names.expr_symbols.resize(index + 1, None);
         }
-        names.expr_symbols[index] = Some(value);
+        names.expr_symbols[index] = Some(at.symbol(value));
     }
     names.typed_comptime_arguments.extend(
         resolved
@@ -738,7 +907,7 @@ mod tests {
         }
     }
 
-    fn normalized(result: &arandu_semantics::TypeCheckResult) -> blake3::Hash {
+    fn normalized(result: &arandu_typeck::TypeCheckResult) -> blake3::Hash {
         let mut result = result.clone();
         let types = &mut result.type_info_mut().expr_types;
         while types.last() == Some(&None) {
@@ -767,7 +936,7 @@ mod tests {
             let parsed = super::super::parse(&db, file);
             let Ok(program) = &**parsed else { continue };
             let signatures = super::super::declaration_signatures(&db, file);
-            for symbol in arandu_semantics::body_item_symbols(program, &signatures.resolved) {
+            for symbol in arandu_typeck::body_item_symbols(program, &signatures.resolved) {
                 items += 1;
                 let Some(local) = super::item_direct_typing(&db, file, symbol) else {
                     continue;
@@ -779,27 +948,77 @@ mod tests {
                 let Ok(item) = &*item.value else {
                     panic!("item parse")
                 };
+                let body_locals = super::item_body_local_placement(&db, file, symbol);
                 let at = super::ItemPlacement {
                     file_id: *file.file_id(&db),
                     exprs: bases.exprs,
                     offset: bases.offset,
                     segments: Default::default(),
+                    body_locals,
                 };
                 let exprs = at.exprs as usize..at.exprs as usize + item.pool.exprs.len();
                 let frame = super::Frame {
-                    at,
+                    at: at.clone(),
                     own: super::super::typing::item_source_spans(&db, file)[&symbol],
                     exprs,
                     expr_spans: &item.pool.expr_spans,
                 };
-                let converted = frame
+                let mut converted = frame
                     .localize(
                         crate::ctfe::item_staged_typing(&db, file, symbol),
                         signatures,
                     )
                     .unwrap_or_else(|| panic!("{} {symbol:?}: not local", path.display()));
+                let file_id = *file.file_id(&db);
+                let body_from = super::super::resolution::resolved_headers(&db, file)
+                    .declarations
+                    .symbols
+                    .iter_own()
+                    .filter(|s| !s.id.is_synthetic())
+                    .count() as u32;
+                let own_defs: rustc_hash::FxHashSet<_> =
+                    converted.resolved.definitions.values().copied().collect();
+                converted.resolved.mutable_symbols.retain(|&sym| {
+                    !super::is_file_body_local(sym, file_id, body_from) || own_defs.contains(&sym)
+                });
+                let mut placed_direct = (**local).clone();
+                if let Some(body_locals) = &at.body_locals {
+                    let map = |sym: &mut arandu_middle::SymbolId| {
+                        *sym = body_locals.map_symbol(*sym);
+                    };
+                    for sym in placed_direct.resolved.definitions.values_mut() {
+                        map(sym);
+                    }
+                    for sym in placed_direct.resolved.value_refs.values_mut() {
+                        map(sym);
+                    }
+                    for sym in placed_direct.resolved.type_refs.values_mut() {
+                        map(sym);
+                    }
+                    for sym in placed_direct.resolved.expr_symbols.iter_mut().flatten() {
+                        map(sym);
+                    }
+                    placed_direct.resolved.mutable_symbols = placed_direct
+                        .resolved
+                        .mutable_symbols
+                        .into_iter()
+                        .map(|mut sym| {
+                            map(&mut sym);
+                            sym
+                        })
+                        .collect();
+                    placed_direct.type_info.decl_types = placed_direct
+                        .type_info
+                        .decl_types
+                        .into_iter()
+                        .map(|(mut sym, ty)| {
+                            map(&mut sym);
+                            (sym, ty)
+                        })
+                        .collect();
+                }
                 assert_eq!(
-                    crate::stable_hash::local_typing_hash(local, &signatures.symbols),
+                    crate::stable_hash::local_typing_hash(&placed_direct, &signatures.symbols),
                     crate::stable_hash::local_typing_hash(&converted, &signatures.symbols),
                     "{} {symbol:?}",
                     path.display()
@@ -861,7 +1080,7 @@ mod tests {
             let parsed = super::super::parse(&db, file);
             let Ok(program) = &**parsed else { continue };
             let signatures = super::super::declaration_signatures(&db, file);
-            for symbol in arandu_semantics::body_item_symbols(program, &signatures.resolved) {
+            for symbol in arandu_typeck::body_item_symbols(program, &signatures.resolved) {
                 items += 1;
                 local += usize::from(super::item_local_typing(&db, file, symbol).is_some());
             }

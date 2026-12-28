@@ -352,19 +352,23 @@ fn barrier_preserves_join(claim_parent: bool) {
     let joining = claim_parent.then(|| {
         let joining =
             std::thread::spawn(move || ar_rt_native_thread_join(handle) == AR_THREAD_PANICKED);
-        let mut registry = lock_threads();
-        while registry
-            .get(&handle)
-            .is_some_and(|running| running.thread.is_some())
-        {
-            let (next, timeout) = COMPLETED
-                .wait_timeout(registry, std::time::Duration::from_secs(5))
-                .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let registry = lock_threads();
+            if !registry
+                .get(&handle)
+                .is_some_and(|running| running.thread.is_some())
+            {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             assert!(
-                !timeout.timed_out(),
+                !remaining.is_zero(),
                 "host join did not claim the native handle"
             );
-            registry = next;
+            let seq = COMPLETED_SEQ.load(Ordering::Acquire);
+            drop(registry);
+            let _ = crate::rt_runtime::wait_on_monitor_atomic(&COMPLETED_SEQ, seq, Some(remaining));
         }
         joining
     });

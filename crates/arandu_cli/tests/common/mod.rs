@@ -130,6 +130,7 @@ pub fn cli_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_arandu_cli"));
     command.env("ARANDU_RUNTIME_LIB", runtime_library());
     command.env("ARANDU_DAEMON", "0");
+    command.env("ARANDU_CAS", "0");
     command
 }
 

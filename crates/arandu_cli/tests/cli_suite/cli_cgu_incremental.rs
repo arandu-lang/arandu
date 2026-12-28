@@ -473,6 +473,83 @@ fn removing_a_cached_cgu_forces_relink_instead_of_reusing_stale_executable() {
     let _ = fs::remove_dir_all(tmp);
 }
 
+#[test]
+fn cas_clean_build_reuses_cgu() {
+    let tmp = common::temp_dir("arandu_cas_clean_reuse").unwrap();
+    let project = tmp.join("cas_app");
+    let cas_dir = tmp.join("global_cache");
+    fs::create_dir_all(&cas_dir).unwrap();
+    assert!(
+        run_cli_in(&tmp, &["new", "cas_app", "--bin", "--vcs=none"])
+            .status
+            .success()
+    );
+    fs::write(
+        project.join("src/main.aru"),
+        "func helper(): int { return 40 }\nfunc main(): int { return helper() + 2 }\n",
+    )
+    .unwrap();
+    let cache_flag = format!("--cache-dir={}", cas_dir.display());
+
+    let cold = common::cli_command()
+        .env("ARANDU_CAS", "1")
+        .args(["build", "-v", &cache_flag])
+        .current_dir(&project)
+        .output()
+        .expect("cold build");
+    assert!(
+        cold.status.success(),
+        "cold build failed: {}",
+        String::from_utf8_lossy(&cold.stderr)
+    );
+
+    fs::remove_dir_all(project.join("target")).expect("clean target");
+
+    let warm = common::cli_command()
+        .env("ARANDU_CAS", "1")
+        .args(["build", "-v", &cache_flag])
+        .current_dir(&project)
+        .output()
+        .expect("warm CAS build");
+    assert!(
+        warm.status.success(),
+        "warm CAS build failed: {}",
+        String::from_utf8_lossy(&warm.stderr)
+    );
+    let warm_stderr = String::from_utf8_lossy(&warm.stderr);
+    assert!(
+        warm_stderr.contains("0 recompiled"),
+        "expected CAS hit with 0 recompiled, got: {warm_stderr}"
+    );
+
+    let inspect = common::cli_command()
+        .args(["cache", "cas-inspect", &cache_flag])
+        .current_dir(&project)
+        .output()
+        .expect("cas-inspect");
+    assert!(
+        inspect.status.success(),
+        "cas-inspect failed: {}",
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+    let inspect_stdout = String::from_utf8_lossy(&inspect.stdout);
+    let entries: usize = inspect_stdout
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("entries="))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    assert!(
+        entries >= 1,
+        "expected entries >= 1 in cas-inspect output: {inspect_stdout}"
+    );
+    assert!(
+        inspect_stdout.contains("invalid=0"),
+        "expected invalid=0 in cas-inspect output: {inspect_stdout}"
+    );
+
+    let _ = fs::remove_dir_all(tmp);
+}
+
 fn files_named(root: &Path, name: &str) -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Ok(entries) = fs::read_dir(root) {

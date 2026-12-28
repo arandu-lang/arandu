@@ -208,7 +208,7 @@ mod tests {
         use arandu_middle::ctfe::{ConstAggregate, ConstValue};
         use arandu_middle::types::{ArType, Primitive, TypeShape};
         use arandu_middle::SymbolId;
-        use arandu_semantics::TypeCheckResult;
+        use arandu_typeck::TypeCheckResult;
         use std::sync::Arc;
 
         let make = |flag| {
@@ -251,7 +251,7 @@ mod tests {
     fn cached_instance_hashes_do_not_depend_on_interner_allocation_order() {
         use arandu_middle::types::{ArType, Primitive};
         use arandu_middle::SymbolId;
-        use arandu_semantics::TypeCheckResult;
+        use arandu_typeck::TypeCheckResult;
         use std::sync::Arc;
 
         let make = |reverse| {
@@ -283,7 +283,7 @@ mod tests {
         use arandu_middle::{EffectFlags, SymbolId};
         use std::sync::Arc;
 
-        let baseline = arandu_semantics::TypeCheckResult::empty();
+        let baseline = arandu_typeck::TypeCheckResult::empty();
         let baseline_hash = baseline.stable_hash();
         let symbol = SymbolId::new(100, 7);
 
@@ -490,7 +490,7 @@ mod vector_hash_tests {
 #[allow(clippy::expect_used)]
 mod authority_hash_tests {
     use super::{type_signature_hash, StableHash};
-    use arandu_semantics::TypeCheckResult;
+    use arandu_typeck::TypeCheckResult;
 
     #[test]
     fn semantic_signature_hash_includes_lang_item_identity_without_source_spans() {

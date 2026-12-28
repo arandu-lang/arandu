@@ -173,11 +173,11 @@ pub(crate) fn stage_public_roots_in_context(
     let mut span = None;
     let mut function = false;
     program.for_each_decl_recursive(|_, decl| {
-        if arandu_semantics::primary_def_key(decl)
+        if arandu_typeck::primary_def_key(decl)
             .and_then(|key| initial.resolved.definitions.get(&key))
             == Some(&owner)
         {
-            span = Some(arandu_semantics::item_source_span(decl));
+            span = Some(arandu_typeck::item_source_span(decl));
             function = matches!(decl, TopLevelDecl::Func(_));
         }
     });

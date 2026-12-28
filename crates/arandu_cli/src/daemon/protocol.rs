@@ -61,6 +61,13 @@ pub enum Request {
         args: Vec<String>,
         style: RenderStyle,
     },
+    /// One `arandu run`: build via the warm session and execute the native binary out-of-process.
+    Run {
+        identity: String,
+        cwd: PathBuf,
+        args: Vec<String>,
+        style: RenderStyle,
+    },
     /// One `arandu test`: its arguments, as given, relative to `cwd`.
     Test {
         identity: String,

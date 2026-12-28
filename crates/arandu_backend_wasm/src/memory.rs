@@ -14,7 +14,9 @@
 //! │  Static literal pool (rodata)  │
 //! ├────────────────────────────────┤ 0x01_0000 (STACK_LIMIT)
 //! │  Shadow stack (grows down)     │  64 KiB within page 1
-//! ├────────────────────────────────┤ 0x02_0000 (STACK_BASE / HEAP_BASE_MIN)
+//! ├────────────────────────────────┤ 0x02_0000 (STACK_BASE / TASK_ARENA_BASE)
+//! │  TaskArena (bump + rewind, up) │  64 KiB disjoint Dual-Locus region
+//! ├────────────────────────────────┤ 0x03_0000 (HEAP_BASE_MIN)
 //! │  Heap (bump + free list, up)   │  … memory.grow on demand
 //! └────────────────────────────────┘
 //! ```
@@ -42,9 +44,13 @@ pub const STACK_BASE: i32 = 0x2_0000;
 /// Bytes available to the shadow stack inside the initial pages.
 pub const STACK_AREA: i32 = STACK_BASE - STACK_LIMIT;
 
+/// Bytes reserved for the disjoint Dual-Locus linear `TaskArena` region
+/// immediately above `STACK_BASE` and strictly below the general heap.
+pub const TASK_ARENA_AREA: i32 = 0x1_0000;
+
 /// Minimum heap base: heap starts strictly at or above the shadow stack base
-/// and grows upward into higher memory.
-pub const HEAP_BASE_MIN: i32 = STACK_BASE;
+/// plus the disjoint `TaskArena` region and grows upward into higher memory.
+pub const HEAP_BASE_MIN: i32 = STACK_BASE + TASK_ARENA_AREA;
 
 /// Index of the `__stack_pointer` global (mutable i32).
 pub const GLOBAL_STACK_POINTER: u32 = 0;
@@ -61,6 +67,13 @@ pub const GLOBAL_STACK_BASE: u32 = 3;
 /// Index of the `__freelist_head` global (mutable i32 — head of the heap
 /// allocator free list; `0` = empty).
 pub const GLOBAL_FREE_LIST_HEAD: u32 = 4;
+
+/// Index of the `__task_arena_ptr` global (mutable i32 — Dual-Locus bump cursor).
+pub const GLOBAL_TASK_ARENA_PTR: u32 = 5;
+
+/// Index of the `__task_arena_end` global (immutable i32 — exclusive end of the
+/// disjoint Dual-Locus `TaskArena` region).
+pub const GLOBAL_TASK_ARENA_END: u32 = 6;
 
 /// Size in bytes of the per-block header stored by the runtime heap allocator
 /// (`[magic: u32][block_size: u32][next: u32][generation: u32]`). Both block
@@ -168,18 +181,20 @@ impl RodataTable {
         table
     }
 
-    /// Place the bounded shadow stack after rodata, with a page of initial
-    /// heap space. Checked signed addresses match emitted i32 constants.
+    /// Place the bounded shadow stack and disjoint `TaskArena` after rodata,
+    /// with a page of initial heap space. Checked signed addresses match
+    /// emitted i32 constants. Returns `(heap_base, initial_pages)`.
     pub fn memory_regions(&self) -> Option<(i32, u64)> {
         let end = usize::try_from(RODATA_BASE)
             .ok()?
             .checked_add(self.bytes.len())?;
         let limit = end.checked_add(15)? & !15;
         let limit = limit.max(usize::try_from(STACK_LIMIT).ok()?);
-        let base = limit.checked_add(usize::try_from(STACK_AREA).ok()?)?;
-        let pages = base.checked_add(65536)?.checked_add(65535)? / 65536;
+        let stack_base = limit.checked_add(usize::try_from(STACK_AREA).ok()?)?;
+        let heap_base = stack_base.checked_add(usize::try_from(TASK_ARENA_AREA).ok()?)?;
+        let pages = heap_base.checked_add(65536)?.checked_add(65535)? / 65536;
         Some((
-            i32::try_from(base).ok()?,
+            i32::try_from(heap_base).ok()?,
             u64::try_from(pages).ok()?.max(INITIAL_PAGES),
         ))
     }
@@ -194,7 +209,7 @@ mod tests {
     const _: () = assert!(STACK_BASE > STACK_LIMIT);
     const _: () = assert!(RODATA_BASE >= 0x1000);
     const _: () = assert!(RODATA_BASE < STACK_LIMIT);
-    const _: () = assert!(HEAP_BASE_MIN >= STACK_BASE);
+    const _: () = assert!(HEAP_BASE_MIN >= STACK_BASE + TASK_ARENA_AREA);
 
     #[test]
     fn stack_area_is_64ki() {
@@ -232,7 +247,7 @@ mod tests {
             ..RodataTable::default()
         };
         let (base, pages) = table.memory_regions().unwrap();
-        assert!(base - STACK_AREA >= RODATA_BASE + 180_000);
+        assert!(base - TASK_ARENA_AREA - STACK_AREA >= RODATA_BASE + 180_000);
         assert!(pages * 65536 >= u64::try_from(base).unwrap() + 65536);
     }
 }

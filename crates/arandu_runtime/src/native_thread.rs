@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 type Entry = unsafe extern "C-unwind" fn(*mut u8, *mut u8) -> i32;
 type DropValue = unsafe extern "C" fn(*mut u8);
@@ -73,7 +73,15 @@ struct Running {
 
 static THREADS: OnceLock<Mutex<HashMap<usize, Running>>> = OnceLock::new();
 static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
-static COMPLETED: Condvar = Condvar::new();
+static COMPLETED_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn publish_completed_under_lock() {
+    COMPLETED_SEQ.fetch_add(1, Ordering::Release);
+}
+
+fn notify_completed() {
+    crate::rt_runtime::notify_all_atomic(&COMPLETED_SEQ);
+}
 
 fn threads() -> &'static Mutex<HashMap<usize, Running>> {
     THREADS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -159,9 +167,12 @@ pub unsafe extern "C" fn ar_rt_native_thread_spawn(
                 .unwrap_or(None);
         // Pair completion publication with the registry mutex so the module
         // barrier can wait without polling or losing a wakeup.
-        let _registry = lock_threads();
-        child_finished.store(true, Ordering::Release);
-        COMPLETED.notify_all();
+        {
+            let _registry = lock_threads();
+            child_finished.store(true, Ordering::Release);
+            publish_completed_under_lock();
+        }
+        notify_completed();
         outcome
     }) else {
         // Builder drops its closure on failure, destroying context exactly
@@ -235,14 +246,23 @@ fn is_current_thread(handle: usize) -> bool {
 }
 
 fn claim_thread(handle: usize) -> Option<std::thread::JoinHandle<Option<Buffer>>> {
-    let thread = lock_threads().get_mut(&handle)?.thread.take();
-    COMPLETED.notify_all();
+    let thread = {
+        let mut registry = lock_threads();
+        let thread = registry.get_mut(&handle)?.thread.take();
+        publish_completed_under_lock();
+        thread
+    };
+    notify_completed();
     thread
 }
 
 fn finish_claim(handle: usize) {
-    lock_threads().remove(&handle);
-    COMPLETED.notify_all();
+    {
+        let mut registry = lock_threads();
+        registry.remove(&handle);
+        publish_completed_under_lock();
+    }
+    notify_completed();
 }
 
 /// Completes all threads referencing a module before its callbacks disappear.
@@ -254,13 +274,15 @@ pub fn join_module_threads(contains_callback: impl Fn(usize) -> bool) {
             let mut registry = lock_threads();
             // Do not steal a completed child handle while a parent callback
             // could still join it. First let every matching callback return.
-            while registry.values().any(|running| {
+            let waiting = registry.values().any(|running| {
                 running.callbacks.iter().any(|&f| contains_callback(f))
                     && (running.thread.is_none() || !running.finished.load(Ordering::Acquire))
-            }) {
-                registry = COMPLETED
-                    .wait(registry)
-                    .unwrap_or_else(|error| error.into_inner());
+            });
+            if waiting {
+                let seq = COMPLETED_SEQ.load(Ordering::Acquire);
+                drop(registry);
+                let _ = crate::rt_runtime::wait_on_monitor_atomic(&COMPLETED_SEQ, seq, None);
+                continue;
             }
             let ids: Vec<_> = registry
                 .iter()

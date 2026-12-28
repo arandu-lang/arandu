@@ -132,6 +132,8 @@ pub struct CEmitter<'a> {
     pub(super) defined_functions: rustc_hash::FxHashSet<arandu_middle::SymbolId>,
     /// Optional rich type context for properties beyond struct layout (e.g. variadics, cold).
     pub(super) type_context: Option<&'a dyn arandu_middle::type_context::CodegenTypeContext>,
+    /// Optional interprocedural alias/memory metadata for `AR_RESTRICT`/`AR_PURE`/`AR_CONST`.
+    pub(super) alias_metadata: Option<&'a arandu_middle::alias_metadata::ProgramAliasMetadata>,
     pub(super) c_style: crate::CStyle,
     pub(super) local_names: Vec<String>,
 }
@@ -169,6 +171,7 @@ impl<'a> CEmitter<'a> {
             error: None,
             defined_functions: internal_functions(program, symbols),
             type_context: None,
+            alias_metadata: None,
             c_style: crate::CStyle::Flat,
             local_names: Vec::new(),
         }
@@ -189,6 +192,17 @@ impl<'a> CEmitter<'a> {
         type_context: &'a dyn arandu_middle::type_context::CodegenTypeContext,
     ) -> Self {
         self.type_context = Some(type_context);
+        self
+    }
+
+    /// Attaches interprocedural [`ProgramAliasMetadata`](arandu_middle::alias_metadata::ProgramAliasMetadata)
+    /// so C emission annotates safe functions/pointers with `AR_CONST`, `AR_PURE`, and `AR_RESTRICT`.
+    #[must_use]
+    pub fn with_alias_metadata(
+        mut self,
+        alias_metadata: &'a arandu_middle::alias_metadata::ProgramAliasMetadata,
+    ) -> Self {
+        self.alias_metadata = Some(alias_metadata);
         self
     }
 
@@ -576,4 +590,15 @@ impl<'a> CEmitter<'a> {
 /// `ar_trap("panic: <message>\n")`: prints the failed check, then traps.
 pub(crate) fn trap_call(kind: arandu_middle::amir::TrapKind) -> String {
     format!("ar_trap({:?})", kind.report())
+}
+
+#[cfg(test)]
+mod trap_tests {
+    #[test]
+    fn contract_violation_emits_expected_trap_call() {
+        assert_eq!(
+            super::trap_call(arandu_middle::amir::TrapKind::ContractViolation),
+            "ar_trap(\"panic: contract violation\\n\")"
+        );
+    }
 }

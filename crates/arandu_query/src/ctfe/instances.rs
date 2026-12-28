@@ -205,11 +205,11 @@ fn instance_staged_result<'db>(
         if for_ctfe {
             let mut span = None;
             program.for_each_decl_recursive(|_, declaration| {
-                if arandu_semantics::primary_def_key(declaration)
+                if arandu_typeck::primary_def_key(declaration)
                     .and_then(|node| checked.resolved.definitions.get(&node))
                     == Some(&key.definition)
                 {
-                    span = Some(arandu_semantics::item_source_span(declaration));
+                    span = Some(arandu_typeck::item_source_span(declaration));
                 }
             });
             if let Some(span) = span {
@@ -369,7 +369,7 @@ fn install_occurrences(
     }
     let mut owner_span = None;
     program.for_each_decl_recursive(|_, decl| {
-        if arandu_semantics::primary_def_key(decl)
+        if arandu_typeck::primary_def_key(decl)
             .and_then(|node| checked.resolved.definitions.get(&node))
             == Some(&key.definition)
         {

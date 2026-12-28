@@ -67,6 +67,7 @@ Para garantir máxima clareza e indicar exatamente onde e o que falhou, dividimo
 *   **`W` (Warnings & Linting):** Avisos de boas práticas de estilo, código morto e lints de otimização (ex: `W001`).
 *   **`U` (Unimplemented):** Recursos planejados pela linguagem mas ainda não implementados pelo compilador (similar ao `sorry, unimplemented` do GCC) (ex: `U001`).
 *   **`L` (Lowering):** Tradução/lowerings de HIR/AMIR causados por caminhos do usuário (ex: `L001`).
+*   **`V` (Verificação & Contratos):** Obrigações de contratos (`requires`/`ensures`/`invariant`), pureza, isolamento `ghost` e limites de solver (ex: `V001`).
 *   **`ICE` (Internal Compiler Error):** Bugs de pânico do compilador, subcategorizados por componente para guiar os contribuidores (ex: `ICE-T-001`).
 
 > [!NOTE]
@@ -376,7 +377,24 @@ Esta categoria agrupa recursos previstos pela sintaxe da linguagem ou sua especi
 
 ---
 
-### 3.11 Categoria ICE: Erros Internos do Compilador (`ICE-[COMPONENTE]-000`)
+### 3.11 Categoria V: Verificação e Contratos (`V001` - `V008`)
+
+Diagnósticos emitidos pelo verificador híbrido determinístico de contratos e obrigações de segurança (`RFC 0044`).
+
+| Código | Mensagem Principal no Compilador | Severidade Padrão | Introduzido em | Descrição e Contexto |
+| :--- | :--- | :--- | :--- | :--- |
+| **V001** | `precondition not proven` | Error | `0.5.0` | O ponto de chamada não conseguiu provar uma cláusula `requires` do *callee*. |
+| **V002** | `postcondition not proven` | Error | `0.5.0` | Um caminho de retorno da função não conseguiu provar sua cláusula `ensures`. |
+| **V003** | `loop invariant not established` | Error | `0.5.0` | Uma cláusula `invariant` não é garantida na entrada do laço. |
+| **V004** | `loop invariant not preserved` | Error | `0.5.0` | Uma cláusula `invariant` não é preservada após uma iteração do laço. |
+| **V005** | `static assertion failed` | Error | `0.5.0` | Uma obrigação estática (`assert`/`prove`) ou checagem AoRTE não pôde ser provada. |
+| **V006** | `impure contract expression` | Error | `0.5.0` | Uma expressão de contrato viola a política `ContractPurity` (alocação em heap/`TaskArena`, mutação externa, `GenRef`, `Suspend` ou chamada estrangeira/impura). |
+| **V007** | `ghost value used in runtime code` | Error | `0.5.0` | Código executável tentou ler ou chamar um símbolo `ghost`/`@Spec`. |
+| **V008** | `verification solver resource limit reached` | Warning / Error | `0.5.0` | O solver atingiu o limite de `rlimit`/fuel (`Unknown`); cai para fallback gradual quando permitido. |
+
+---
+
+### 3.12 Categoria ICE: Erros Internos do Compilador (`ICE-[COMPONENTE]-000`)
 
 Erros de pânico gerados devido a falhas do próprio compilador Arandu. O sufixo de fase no código aponta a área problemática:
 

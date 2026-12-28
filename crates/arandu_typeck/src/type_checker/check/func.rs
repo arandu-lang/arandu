@@ -339,10 +339,13 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     let ret_id = checker.intern(ret_ty);
     checker.ctx.push_return(ret_id, return_decl_span);
     let old_effects = checker.current_observed_effects;
+    let old_declared_effects = checker.current_declared_effects;
     let old_effect_sites = std::mem::take(&mut checker.current_effect_sites);
     let old_pending_results = std::mem::take(&mut checker.pending_result_bindings);
     let old_consumed_results = std::mem::take(&mut checker.consumed_result_bindings);
     checker.current_observed_effects = arandu_middle::EffectFlags::NONE;
+    checker.current_declared_effects =
+        func_symbol.and_then(|symbol| checker.type_info.function_effects.get(&symbol).copied());
 
     // SYN.1: last expression in the function body is an implicit return.
     super::block::check_block_tail(checker, checker.pool, &decl.body, Some(ret_id));
@@ -366,20 +369,31 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     if let Some(symbol_id) = func_symbol {
         let declared = checker.type_info.function_effects.get(&symbol_id).copied();
         if let Some(declared_flags) = declared {
-            let missing = checker.current_observed_effects.difference(declared_flags);
+            let name_span = match &decl.name {
+                arandu_parser::FuncName::Free { span, .. }
+                | arandu_parser::FuncName::Method { span, .. } => *span,
+            };
+            let missing = checker
+                .current_observed_effects
+                .difference(declared_flags)
+                .difference(arandu_middle::EffectFlags::MUTATES_ARG);
             if !missing.is_empty() {
                 let names = missing.to_names().join(", ");
-                let name_span = match &decl.name {
-                    arandu_parser::FuncName::Free { span, .. }
-                    | arandu_parser::FuncName::Method { span, .. } => *span,
-                };
                 let offending_site = checker
                     .current_effect_sites
                     .iter()
-                    .find(|(eff, _)| !eff.difference(declared_flags).is_empty())
+                    .find(|(eff, _)| {
+                        !eff.difference(declared_flags)
+                            .difference(arandu_middle::EffectFlags::MUTATES_ARG)
+                            .is_empty()
+                    })
                     .copied();
                 let (primary_span, diag) = if let Some((site_eff, site_span)) = offending_site {
-                    let site_missing = site_eff.difference(declared_flags).to_names().join(", ");
+                    let site_missing = site_eff
+                        .difference(declared_flags)
+                        .difference(arandu_middle::EffectFlags::MUTATES_ARG)
+                        .to_names()
+                        .join(", ");
                     (
                         site_span,
                         arandu_middle::Diagnostic::error(
@@ -413,6 +427,60 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
                     checker.current_observed_effects.to_names().join(", ")
                 )));
             }
+            if checker
+                .current_observed_effects
+                .contains(arandu_middle::EffectFlags::MUTATES_ARG)
+                && !declared_flags.contains(arandu_middle::EffectFlags::MUTATES_ARG)
+            {
+                let site_span = checker
+                    .current_effect_sites
+                    .iter()
+                    .find(|(eff, _)| eff.contains(arandu_middle::EffectFlags::MUTATES_ARG))
+                    .map(|(_, span)| *span)
+                    .unwrap_or(name_span);
+                for (constraint, conflict) in declared_flags
+                    .union(arandu_middle::EffectFlags::MUTATES_ARG)
+                    .contradictions()
+                    .into_iter()
+                    .filter(|(_, conflict)| *conflict == "MutatesArg")
+                {
+                    checker.diagnostics.push(
+                        arandu_middle::Diagnostic::error(
+                            arandu_middle::DiagCode::T039UnsatisfiedEffect,
+                            format!(
+                                "declared '@Effects({constraint})' contradicts observed effect '{conflict}'"
+                            ),
+                            site_span,
+                        )
+                        .with_label(site_span, "mutates through parameter or static mut")
+                        .with_label(
+                            name_span,
+                            format!("declared '@Effects({constraint})' forbids '{conflict}'"),
+                        )
+                        .with_hint(format!(
+                            "remove '{constraint}' from '@Effects(...)' or avoid mutating through parameters/static mut"
+                        )),
+                    );
+                }
+            }
+            for (constraint, conflict) in declared_flags.contradictions() {
+                checker.diagnostics.push(
+                    arandu_middle::Diagnostic::error(
+                        arandu_middle::DiagCode::T039UnsatisfiedEffect,
+                        format!(
+                            "declared '@Effects({constraint})' contradicts effect '{conflict}'"
+                        ),
+                        name_span,
+                    )
+                    .with_label(
+                        name_span,
+                        format!("contradictory effect flags '{constraint}' and '{conflict}'"),
+                    )
+                    .with_hint(format!(
+                        "remove '{constraint}' or '{conflict}' from '@Effects(...)'"
+                    )),
+                );
+            }
         }
         let total = declared
             .unwrap_or(arandu_middle::EffectFlags::NONE)
@@ -420,6 +488,7 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
         checker.type_info.function_effects.insert(symbol_id, total);
     }
     checker.current_observed_effects = old_effects.union(checker.current_observed_effects);
+    checker.current_declared_effects = old_declared_effects;
     checker.current_effect_sites = old_effect_sites;
     checker.current_owner_type = old_owner;
     checker.closure_owner = old_closure_owner;

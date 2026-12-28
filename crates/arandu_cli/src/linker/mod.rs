@@ -25,6 +25,7 @@ pub enum LinkerKind {
     System,
     RustcDevelopmentFallback,
     InProcessElf,
+    DirectElf,
     InProcessMachO,
     InProcessPe,
 }
@@ -56,6 +57,7 @@ impl LinkerKind {
             Self::System => "system",
             Self::RustcDevelopmentFallback => "rustc-development-fallback",
             Self::InProcessElf => "in-process-elf",
+            Self::DirectElf => "direct-elf",
             Self::InProcessMachO => "in-process-macho",
             Self::InProcessPe => "in-process-pe",
         }
@@ -201,6 +203,13 @@ fn link_objects_with_mode(
             Some(output.to_path_buf()),
             "no object files provided for linking",
         ));
+    }
+    let direct_elf_enabled = std::env::var_os("ARANDU_LINKER").is_none()
+        && (!patchable
+            || std::env::var_os("ARANDU_DIRECT_ELF").as_deref() == Some(std::ffi::OsStr::new("1")));
+    if direct_elf_enabled && crate::linker_elf_emit::try_emit_direct_elf(objects, output)?.is_some()
+    {
+        return Ok(LinkerKind::DirectElf);
     }
     let runtime = runtime_library()?;
     // MSVC opens fully qualified paths even for relative command-line inputs.

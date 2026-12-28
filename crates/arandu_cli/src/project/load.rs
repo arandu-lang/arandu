@@ -80,6 +80,7 @@ pub struct ProjectFlags {
     pub cache_dir: Option<PathBuf>,
     pub release: bool,
     pub size: bool,
+    pub freestanding: bool,
     pub verbose: bool,
     pub locked: bool,
     pub offline: bool,
@@ -146,6 +147,8 @@ pub fn parse_project_flags(args: &[String]) -> Result<(ProjectFlags, Vec<String>
             flags.release = true;
         } else if a == "--size" || a == "-Oz" {
             flags.size = true;
+        } else if a == "--freestanding" {
+            flags.freestanding = true;
         } else if a == "-v" || a == "--verbose" {
             flags.verbose = true;
         } else if a == "--locked" {

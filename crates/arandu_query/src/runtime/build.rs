@@ -71,11 +71,11 @@ pub(super) fn build_instance_hir<'db>(
                     if let Ok(program) = &**program {
                         let mut span = None;
                         program.for_each_decl_recursive(|_, declaration| {
-                            if arandu_semantics::primary_def_key(declaration)
+                            if arandu_typeck::primary_def_key(declaration)
                                 .and_then(|node| checked.resolved.definitions.get(&node))
                                 == Some(&key.definition)
                             {
-                                span = Some(arandu_semantics::item_source_span(declaration));
+                                span = Some(arandu_typeck::item_source_span(declaration));
                             }
                         });
                         if let Some(span) = span {
@@ -314,7 +314,7 @@ pub(super) fn build_instance_hir<'db>(
 fn share_linked_imports(
     db: &dyn ArandCompilerDb,
     file: crate::SourceFile,
-    checked: &mut arandu_semantics::TypeCheckResult,
+    checked: &mut arandu_typeck::TypeCheckResult,
     headers: &crate::db::HashEq<crate::passes::PreparedHir>,
 ) {
     let linked = linked_imports(db, file);
@@ -465,7 +465,7 @@ fn file_staging(
     }
     let mut body_span = None;
     source.program.for_each_decl_recursive(|_, declaration| {
-        if arandu_semantics::item_source_span(declaration).start == source.item_start {
+        if arandu_typeck::item_source_span(declaration).start == source.item_start {
             if let arandu_parser::TopLevelDecl::Func(function) = declaration {
                 body_span = Some(function.body.span);
             }
@@ -511,7 +511,7 @@ fn local_staging(
     };
     let mut selected = None;
     item.for_each_decl_recursive(|_, declaration| {
-        let defines = arandu_semantics::primary_def_key(declaration).is_some_and(|key| {
+        let defines = arandu_typeck::primary_def_key(declaration).is_some_and(|key| {
             defines(arandu_middle::Span::new(extent.file_id, key.start, key.end))
         }) || matches!(
             declaration,
@@ -523,7 +523,7 @@ fn local_staging(
         }
     });
     let declaration = selected?;
-    let span = arandu_semantics::item_source_span(declaration);
+    let span = arandu_typeck::item_source_span(declaration);
     let text = crate::passes::item_text(db, file, id).as_ref()?;
     let source = text.get(span.start as usize..span.end as usize)?;
     if !source.contains("comptime") {
@@ -585,7 +585,7 @@ mod tests {
             let parsed = crate::passes::parse(&db, file);
             let Ok(program) = &**parsed else { continue };
             let signatures = crate::passes::declaration_signatures(&db, file);
-            for symbol in arandu_semantics::body_item_symbols(program, &signatures.resolved) {
+            for symbol in arandu_typeck::body_item_symbols(program, &signatures.resolved) {
                 items += 1;
                 let Some(facts) = super::local_staging(&db, file, symbol) else {
                     continue;

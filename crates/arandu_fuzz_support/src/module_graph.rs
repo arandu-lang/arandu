@@ -213,7 +213,7 @@ fn assert_completion_equivalence(
         if actual_labels != expected_labels {
             let actual_typeck = arandu_query::passes::type_check(&warm_snapshot.db, warm.1);
             let expected_typeck = arandu_query::passes::type_check(&fresh_snapshot.db, fresh.1);
-            let symbols = |result: &arandu_semantics::TypeCheckResult| {
+            let symbols = |result: &arandu_typeck::TypeCheckResult| {
                 result
                     .symbols
                     .iter()

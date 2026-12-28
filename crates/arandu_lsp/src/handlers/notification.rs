@@ -98,10 +98,21 @@ pub(super) fn handle(
             let committed = state.flush_all();
             if committed.is_empty() {
                 if let Some(&id) = state.by_uri.get(params.text_document.uri.as_str()) {
-                    spawn_diagnostics(state, pool, job_tx, params.text_document.uri, id);
+                    let uri = params.text_document.uri;
+                    spawn_diagnostics(state, pool, job_tx, uri.clone(), id);
+                    crate::diagnostics::spawn_verification(state, pool, job_tx, uri, id);
                 }
             } else {
                 spawn_open_diagnostics(state, pool, job_tx);
+                if let Some(&id) = state.by_uri.get(params.text_document.uri.as_str()) {
+                    crate::diagnostics::spawn_verification(
+                        state,
+                        pool,
+                        job_tx,
+                        params.text_document.uri,
+                        id,
+                    );
+                }
             }
         }
         DidCloseTextDocument::METHOD => {

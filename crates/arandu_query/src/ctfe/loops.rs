@@ -128,7 +128,7 @@ pub(crate) fn select_loops_in_context(
         let TopLevelDecl::Func(function) = declaration else {
             return;
         };
-        if arandu_semantics::primary_def_key(declaration)
+        if arandu_typeck::primary_def_key(declaration)
             .and_then(|key| headers.declarations.resolved.definitions.get(&key))
             == Some(&owner)
         {

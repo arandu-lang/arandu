@@ -81,6 +81,55 @@ pub(crate) fn spawn_diagnostics(
     );
 }
 
+/// Spawns a background Layer-1 bounds-check verification job (`JobKey::Verification`)
+/// for an already-committed document. Drops the Salsa snapshot before sending on
+/// the bounded result channel so a writer commit can never deadlock.
+pub(crate) fn spawn_verification(
+    state: &ServerState,
+    pool: &WorkerPool,
+    job_tx: &Sender<crate::dispatcher::JobResult>,
+    uri: Uri,
+    doc_id: DocumentId,
+) {
+    if state.vfs.pending_text(uri.as_str()).is_some() {
+        return;
+    }
+    let Some(doc) = state.docs.get(doc_id) else {
+        return;
+    };
+    let source = doc.source;
+    let snap = state.snapshot();
+    let revision = snap.revision;
+    let tx = job_tx.clone();
+    let _ = pool.spawn(
+        Priority::Background,
+        Some(JobKey::Verification(doc_id)),
+        move |cancellation| {
+            cancellation.link_query(snap.db.query_cancellation_token());
+            if cancellation.is_cancelled() {
+                drop(snap);
+                return;
+            }
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                arandu_query::catch_query_cancellation(|| {
+                    arandu_query::verify_file_bounds_checks(&snap.db, source)
+                })
+            }));
+            // Never hold a Salsa snapshot while blocking on the bounded result channel.
+            drop(snap);
+            if let Ok(Ok(proven_bounds_checks)) = outcome {
+                if !cancellation.is_cancelled() {
+                    let _ = tx.send(crate::dispatcher::JobResult::Verification {
+                        doc_id,
+                        revision,
+                        proven_bounds_checks,
+                    });
+                }
+            }
+        },
+    );
+}
+
 /// Re-runs diagnostics for every open document (after workspace events).
 pub(crate) fn spawn_open_diagnostics(
     state: &ServerState,

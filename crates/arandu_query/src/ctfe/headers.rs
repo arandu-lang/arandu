@@ -17,8 +17,7 @@ pub(crate) fn header_arguments(
         if let TopLevelDecl::Func(function) = declaration {
             bodies.push(function.body.span);
         }
-        if arandu_semantics::primary_def_key(declaration)
-            .and_then(|key| names.definitions.get(&key))
+        if arandu_typeck::primary_def_key(declaration).and_then(|key| names.definitions.get(&key))
             == Some(&owner)
         {
             span = match declaration {
@@ -28,7 +27,7 @@ pub(crate) fn header_arguments(
                 | TopLevelDecl::Struct(_)
                 | TopLevelDecl::Enum(_)
                 | TopLevelDecl::Interface(_)
-                | TopLevelDecl::Extern(_) => Some(arandu_semantics::item_source_span(declaration)),
+                | TopLevelDecl::Extern(_) => Some(arandu_typeck::item_source_span(declaration)),
                 // A namespace contains declarations; their obligations belong
                 // to each child, never to an additional namespace root.
                 TopLevelDecl::Submodule(_) | TopLevelDecl::Error(_) => None,
@@ -202,7 +201,7 @@ pub(crate) fn module_arguments(
     let mut result = ConstArguments::default();
     let mut owners = Vec::new();
     program.for_each_decl_recursive(|_, declaration| {
-        if let Some(symbol) = arandu_semantics::primary_def_key(declaration)
+        if let Some(symbol) = arandu_typeck::primary_def_key(declaration)
             .and_then(|key| headers.declarations.resolved.definitions.get(&key))
             .copied()
         {
@@ -474,7 +473,7 @@ pub(crate) fn defer_generic_headers(
             | TopLevelDecl::Submodule(_)
             | TopLevelDecl::Error(_) => false,
         };
-        if let Some(&owner) = arandu_semantics::primary_def_key(declaration)
+        if let Some(&owner) = arandu_typeck::primary_def_key(declaration)
             .and_then(|key| checker.resolved.definitions.get(&key))
             .filter(|_| {
                 matches!(
@@ -514,7 +513,7 @@ pub(crate) fn defer_generic_headers(
                         span.start <= key.start && key.end <= span.end && is_parameter(symbol)
                     })
             });
-            let span = arandu_semantics::item_source_span(declaration);
+            let span = arandu_typeck::item_source_span(declaration);
             let body = match declaration {
                 TopLevelDecl::Func(function) => Some(function.body.span),
                 _ => None,

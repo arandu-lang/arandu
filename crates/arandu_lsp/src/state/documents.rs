@@ -90,6 +90,7 @@ impl ServerState {
         self.by_file_id.insert(file_id, disk_id);
         self.versions.remove(&old_id);
         self.last_diag_fp.remove(&old_id);
+        self.last_verification.remove(&old_id);
         self.last_item_diag_fp
             .retain(|&(doc, _, _), _| doc != old_id);
     }
@@ -112,6 +113,7 @@ impl ServerState {
         if let Some(id) = id {
             self.versions.remove(&id);
             self.last_diag_fp.remove(&id);
+            self.last_verification.remove(&id);
             self.last_item_diag_fp.retain(|&(doc, _, _), _| doc != id);
         }
         if !self.open_uris.contains(uri_s) {

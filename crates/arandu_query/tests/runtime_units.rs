@@ -4,7 +4,8 @@ use arandu_middle::types::{FunctionInstance, Primitive, TypeShape};
 use arandu_middle::{hir::HirDecl, SymbolId};
 use arandu_query::passes::{declaration_signatures, parse};
 use arandu_query::runtime::{
-    function_hir, instance_contracts, instance_hir, runtime_raw_unit, runtime_unit, Instance,
+    function_hir, instance_contracts, instance_hir, instance_opt_summary, runtime_raw_unit,
+    runtime_unit, Instance,
 };
 use arandu_query::{DatabaseImpl, SourceFile};
 use salsa::Setter;
@@ -1096,4 +1097,67 @@ fn concrete_analysis_uses_structural_identity_and_shares_the_unit() {
 fn body_typings(log: &arandu_query::RebuildLog) -> usize {
     log.count_executions_matching("item_direct_typing(")
         + log.count_executions_matching("item_typing(")
+}
+
+#[test]
+fn instance_opt_summary_tracks_memory_attrs_requirements_and_early_cutoff() {
+    use arandu_query::StableHash;
+
+    let mut db = DatabaseImpl::new();
+    let file = db.new_file(
+        "summary.aru".into(),
+        "func compute(a: int, b: int): int { return a + b }\n".into(),
+    );
+    let id = instance(&db, file, "compute", Vec::new());
+    let pure_summary = instance_opt_summary(&db, id)
+        .as_ref()
+        .expect("pure summary")
+        .clone();
+    assert!(
+        pure_summary.memory_attrs.read_none,
+        "{:?}",
+        pure_summary.value
+    );
+    assert!(
+        pure_summary
+            .runtime_requirements
+            .is_freestanding_compatible(),
+        "{:?}",
+        pure_summary.value
+    );
+    let pure_hash = pure_summary.stable_hash();
+
+    // Editing the body without changing memory or runtime effects preserves the summary hash.
+    file.set_text(&mut db)
+        .to("func compute(a: int, b: int): int { return a + b + 1 }\n".into());
+    let id_edited = instance(&db, file, "compute", Vec::new());
+    let edited_summary = instance_opt_summary(&db, id_edited)
+        .as_ref()
+        .expect("edited summary")
+        .clone();
+    assert_eq!(edited_summary.value, pure_summary.value);
+    assert_eq!(edited_summary.stable_hash(), pure_hash);
+
+    // Introducing heap allocation flips both memory_attrs and runtime_requirements.
+    file.set_text(&mut db)
+        .to(
+            "extern \"C\" { func ar_rt_raw_malloc(size: usize): ptr[u8] }\nfunc compute(a: int, b: int): int {\n    unsafe { let _ = ar_rt_raw_malloc(16) }\n    return a + b\n}\n"
+                .into(),
+        );
+    let id_alloc = instance(&db, file, "compute", Vec::new());
+    let alloc_summary = instance_opt_summary(&db, id_alloc)
+        .as_ref()
+        .expect("alloc summary")
+        .clone();
+    assert!(
+        !alloc_summary.memory_attrs.read_none,
+        "{:?}",
+        alloc_summary.value
+    );
+    assert!(
+        alloc_summary.runtime_requirements.heap || alloc_summary.runtime_requirements.string_ops,
+        "{:?}",
+        alloc_summary.value
+    );
+    assert_ne!(alloc_summary.stable_hash(), pure_hash);
 }

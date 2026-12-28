@@ -15,7 +15,9 @@ use crate::amir::{
     AmirFunc, AmirOperand, AmirPlace, AmirProjection, AmirRvalue, AmirStmt, BlockId, Dominators,
     InstrId,
 };
-use crate::memory_effects::{stmt_memory_effects, stmt_mod_ref_place};
+use crate::memory_effects::{
+    stmt_memory_effects_with_summaries, stmt_mod_ref_place_with_summaries,
+};
 use crate::memory_ssa::{ClobberResult, MemorySsa};
 use crate::types::{ArType, Primitive, TypeId, TypeInterner};
 
@@ -67,6 +69,7 @@ impl MemoryOptStats {
 
 /// Executes intra-block (Layer 1) and optionally `MemorySSA` cross-block
 /// (Layer 2) memory optimizations on `func`.
+#[cfg(test)]
 pub(crate) fn run_memory_opt(
     func: &mut AmirFunc,
     doms: &Dominators,
@@ -74,6 +77,19 @@ pub(crate) fn run_memory_opt(
     mssa: Option<&MemorySsa>,
     interner: Option<&TypeInterner>,
     symbols: Option<&SymbolTable>,
+) -> MemoryOptStats {
+    run_memory_opt_with_summaries(func, doms, alias, mssa, interner, symbols, None)
+}
+
+/// Like [`run_memory_opt`], refining user call effects via `summaries`.
+pub(crate) fn run_memory_opt_with_summaries(
+    func: &mut AmirFunc,
+    doms: &Dominators,
+    alias: &PlaceAliasAnalysis,
+    mssa: Option<&MemorySsa>,
+    interner: Option<&TypeInterner>,
+    symbols: Option<&SymbolTable>,
+    summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
 ) -> MemoryOptStats {
     let mut stats = MemoryOptStats::default();
     if func.blocks.is_empty() || func.stmts.is_empty() {
@@ -118,7 +134,7 @@ pub(crate) fn run_memory_opt(
 
         for stmt_id in func.block_stmt_ids(bid) {
             let stmt = func.stmt(stmt_id);
-            let eff = stmt_memory_effects(stmt, symbols);
+            let eff = stmt_memory_effects_with_summaries(stmt, symbols, summaries);
 
             // If this statement may trap, drop pending DSE candidates so stores
             // before an observable trap are never elided.
@@ -131,7 +147,13 @@ pub(crate) fn run_memory_opt(
             // Invalidate/protect entries based on ModRef against each tracked place.
             let mut idx = 0;
             while idx < available.len() {
-                let mr = stmt_mod_ref_place(stmt, &available[idx].place, alias, symbols);
+                let mr = stmt_mod_ref_place_with_summaries(
+                    stmt,
+                    &available[idx].place,
+                    alias,
+                    symbols,
+                    summaries,
+                );
                 if mr.reads() {
                     available[idx].dead_store_candidate = None;
                 }
@@ -290,7 +312,9 @@ pub(crate) fn run_memory_opt(
                     block: def_block,
                     stmt: def_stmt_id,
                     ..
-                } = mssa.find_clobbering_def(func, start_ver, load_place, alias, symbols)
+                } = mssa.find_clobbering_def_with_summaries(
+                    func, start_ver, load_place, alias, symbols, summaries,
+                )
                 else {
                     continue;
                 };

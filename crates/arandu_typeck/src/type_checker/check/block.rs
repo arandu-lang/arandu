@@ -188,8 +188,17 @@ pub fn check_block_tail(
                     ..
                 } if !tail_is_void => {
                     super::condition::check_condition(checker, condition);
+                    let saved = checker.active_flow_facts.len();
+                    checker
+                        .active_flow_facts
+                        .extend(super::extract_condition_facts(pool, condition, false));
                     let then_ty = check_block_tail(checker, pool, then_block, tail_expected);
+                    checker.active_flow_facts.truncate(saved);
+                    checker
+                        .active_flow_facts
+                        .extend(super::extract_condition_facts(pool, condition, true));
                     let else_ty = check_block_tail(checker, pool, else_block, tail_expected);
+                    checker.active_flow_facts.truncate(saved);
                     let then_diverges =
                         block_diverges(pool, then_block) || matches!(then_ty, ArType::Never);
                     let else_diverges =

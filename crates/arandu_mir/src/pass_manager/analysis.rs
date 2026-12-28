@@ -325,6 +325,19 @@ impl AnalysisManager {
         symbols: Option<&SymbolTable>,
         with_memory_ssa: bool,
     ) -> (&Dominators, &PlaceAliasAnalysis, Option<&MemorySsa>) {
+        self.mem_opt_analyses_with_summaries(func, interner, symbols, with_memory_ssa, None)
+    }
+
+    /// Like [`Self::mem_opt_analyses`], building `MemorySsa` with interprocedural
+    /// user-call summaries when supplied.
+    pub fn mem_opt_analyses_with_summaries(
+        &mut self,
+        func: &AmirFunc,
+        interner: Option<&TypeInterner>,
+        symbols: Option<&SymbolTable>,
+        with_memory_ssa: bool,
+        summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+    ) -> (&Dominators, &PlaceAliasAnalysis, Option<&MemorySsa>) {
         let dom_idx = AnalysisId::Dominators.as_usize();
         if self.dominators.is_some() {
             self.stats.counters[dom_idx].hits += 1;
@@ -351,11 +364,9 @@ impl AnalysisManager {
             } else {
                 self.stats.counters[m_idx].builds += 1;
             }
-            Some(
-                &*self
-                    .memory_ssa
-                    .get_or_insert_with(|| MemorySsa::build(func, doms, symbols)),
-            )
+            Some(&*self.memory_ssa.get_or_insert_with(|| {
+                MemorySsa::build_with_summaries(func, doms, symbols, summaries)
+            }))
         } else {
             None
         };

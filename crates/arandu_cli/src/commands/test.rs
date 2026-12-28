@@ -110,6 +110,7 @@ pub(crate) struct ParsedTestArgs {
     pub filter: Option<String>,
     pub harness_child: bool,
     pub doc_tests: bool,
+    pub no_cache: bool,
     pub runner: test_runner::RunnerOptions,
 }
 
@@ -123,6 +124,7 @@ pub(crate) fn parse_test_args(
     let mut filter = None;
     let mut harness_child = false;
     let mut doc_tests = false;
+    let mut no_cache = false;
     let mut runner = test_runner::RunnerOptions {
         jobs: 1,
         timeout: std::time::Duration::from_secs(300),
@@ -148,6 +150,8 @@ pub(crate) fn parse_test_args(
             runner.doc_tests = true;
         } else if argument == "--harness-child" {
             harness_child = true;
+        } else if argument == "--no-cache" {
+            no_cache = true;
         } else if argument == "--exact" {
             exact = arguments.next().cloned();
             if exact.is_none() {
@@ -211,6 +215,7 @@ pub(crate) fn parse_test_args(
                     "--format",
                     "--filter",
                     "--output",
+                    "--no-cache",
                 ],
             ));
         } else if start.is_some() {
@@ -231,6 +236,7 @@ pub(crate) fn parse_test_args(
         filter,
         harness_child,
         doc_tests,
+        no_cache,
         runner,
     })
 }
@@ -246,6 +252,7 @@ pub fn cmd_project_test_list(
     runner: &test_runner::RunnerOptions,
     data_layout: arandu_middle::layout::DataLayout,
     doc_tests: bool,
+    no_cache: bool,
 ) -> CliResult {
     let mut db = arandu_query::DatabaseImpl::new();
     db.set_target_config(data_layout);
@@ -264,6 +271,7 @@ pub fn cmd_project_test_list(
         runner,
         data_layout,
         doc_tests,
+        no_cache,
         #[cfg(unix)]
         None,
         &mut noop_heartbeat,
@@ -282,6 +290,7 @@ fn run_tests_on_db(
     runner: &test_runner::RunnerOptions,
     data_layout: arandu_middle::layout::DataLayout,
     doc_tests: bool,
+    no_cache: bool,
     #[cfg(unix)] compiled_cache: Option<&mut std::collections::HashMap<PathBuf, CompiledTestFile>>,
     on_heartbeat: &mut dyn FnMut(),
 ) -> CliResult {
@@ -452,6 +461,8 @@ fn run_tests_on_db(
                     runner,
                     data_layout,
                     flags.warnings_as_errors,
+                    no_cache,
+                    flags.cache_dir.as_deref(),
                     compiled_cache,
                     on_heartbeat,
                 )
@@ -516,6 +527,8 @@ fn run_tests_on_db(
                 runner,
                 data_layout,
                 flags.warnings_as_errors,
+                no_cache,
+                flags.cache_dir.as_deref(),
                 compiled_cache,
                 on_heartbeat,
             )
@@ -593,7 +606,7 @@ pub fn run_exact_test(
             ensure_host_jit_layout(data_layout)?;
             let backend = arandu_backend_cranelift::CraneliftBackend::try_new()
                 .map_err(|diag| crate::pipeline::pipeline_failure(db, vec![diag], &filepath))?;
-            let output = arandu_semantics::CodegenBackend::compile(
+            let output = arandu_codegen::CodegenBackend::compile(
                 backend,
                 &artifacts.amir,
                 artifacts.type_check.symbols.as_ref(),
@@ -607,7 +620,7 @@ pub fn run_exact_test(
             });
             unsafe {
                 if let Some(test_fn) = host_name.as_ref().and_then(|name| {
-                    arandu_semantics::CompiledCode::get_fn::<unsafe fn()>(&output, name)
+                    arandu_codegen::CompiledCode::get_fn::<unsafe fn()>(&output, name)
                 }) {
                     test_fn();
                     if snippet.should_panic {
@@ -642,7 +655,7 @@ pub fn run_exact_test(
         ensure_host_jit_layout(data_layout)?;
         let backend = arandu_backend_cranelift::CraneliftBackend::try_new()
             .map_err(|diag| crate::pipeline::pipeline_failure(db, vec![diag], &filepath))?;
-        let output = arandu_semantics::CodegenBackend::compile(
+        let output = arandu_codegen::CodegenBackend::compile(
             backend,
             &artifacts.amir,
             artifacts.type_check.symbols.as_ref(),
@@ -670,20 +683,20 @@ pub fn run_exact_test(
             artifacts.type_check.symbols.host_func_name(symbol)
         });
         unsafe {
-            if matches!(return_type, Some(arandu_semantics::types::ArType::Void)) {
+            if matches!(return_type, Some(arandu_middle::types::ArType::Void)) {
                 if let Some(test_fn) = host_name.as_ref().and_then(|name| {
-                    arandu_semantics::CompiledCode::get_fn::<unsafe fn()>(&output, name)
+                    arandu_codegen::CompiledCode::get_fn::<unsafe fn()>(&output, name)
                 }) {
                     test_fn();
                     return Ok(CliSuccess::Done);
                 }
-            } else if let Some(arandu_semantics::types::ArType::Result(ok, _)) = return_type
+            } else if let Some(arandu_middle::types::ArType::Result(ok, _)) = return_type
                 && matches!(
                     artifacts.type_check.type_info.type_interner.resolve(ok),
-                    arandu_semantics::types::ArType::Void
+                    arandu_middle::types::ArType::Void
                 )
                 && let Some(test_fn) = host_name.as_ref().and_then(|name| {
-                    arandu_semantics::CompiledCode::get_fn::<unsafe fn() -> *mut u8>(&output, name)
+                    arandu_codegen::CompiledCode::get_fn::<unsafe fn() -> *mut u8>(&output, name)
                 })
             {
                 let result = test_fn();
@@ -719,8 +732,10 @@ enum CompiledTestFn {
 
 #[cfg(unix)]
 pub(crate) struct CompiledTestFile {
-    _output: <arandu_backend_cranelift::CraneliftBackend as arandu_semantics::CodegenBackend>::CompilationOutput,
+    _output: <arandu_backend_cranelift::CraneliftBackend as arandu_codegen::CodegenBackend>::CompilationOutput,
     fns: std::collections::HashMap<String, CompiledTestFn>,
+    hermetic_fns: std::collections::HashSet<String>,
+    source_hash: blake3::Hash,
 }
 
 #[cfg(unix)]
@@ -730,11 +745,12 @@ fn compile_test_file(
     data_layout: arandu_middle::layout::DataLayout,
     warnings_as_errors: bool,
 ) -> Result<CompiledTestFile, ()> {
+    let source_hash = blake3::hash(file.text(db).as_bytes());
     let outcome = pipeline_lower_checked(db, file, warnings_as_errors).map_err(|_| ())?;
     let artifacts = outcome.artifacts;
     ensure_host_jit_layout(data_layout).map_err(|_| ())?;
     let backend = arandu_backend_cranelift::CraneliftBackend::try_new().map_err(|_| ())?;
-    let output = arandu_semantics::CodegenBackend::compile(
+    let output = arandu_codegen::CodegenBackend::compile(
         backend,
         &artifacts.amir,
         artifacts.type_check.symbols.as_ref(),
@@ -744,6 +760,7 @@ fn compile_test_file(
 
     let manifest = arandu_query::file_test_manifest(db, file);
     let mut fns = std::collections::HashMap::with_capacity(manifest.len());
+    let mut hermetic_fns = std::collections::HashSet::new();
     for case in manifest.iter() {
         let function = case.name.as_str();
         let Some(function_def) = artifacts.amir.funcs.iter().find(|func_def| {
@@ -757,6 +774,14 @@ fn compile_test_file(
         }) else {
             continue;
         };
+        if is_hermetic_test(
+            &artifacts.amir,
+            artifacts.type_check.symbols.as_ref(),
+            artifacts.type_check.type_info.as_ref(),
+            function_def.symbol,
+        ) {
+            hermetic_fns.insert(function.to_string());
+        }
         let return_type = artifacts
             .type_check
             .type_info
@@ -765,20 +790,20 @@ fn compile_test_file(
         let symbol = artifacts.type_check.symbols.get(function_def.symbol);
         let host_name = artifacts.type_check.symbols.host_func_name(symbol);
         unsafe {
-            if matches!(return_type, arandu_semantics::types::ArType::Void) {
+            if matches!(return_type, arandu_middle::types::ArType::Void) {
                 if let Some(test_fn) =
-                    arandu_semantics::CompiledCode::get_fn::<unsafe fn()>(&output, host_name)
+                    arandu_codegen::CompiledCode::get_fn::<unsafe fn()>(&output, host_name)
                 {
                     fns.insert(function.to_string(), CompiledTestFn::Void(test_fn));
                 }
-            } else if let arandu_semantics::types::ArType::Result(ok, _) = return_type
+            } else if let arandu_middle::types::ArType::Result(ok, _) = return_type
                 && matches!(
                     artifacts.type_check.type_info.type_interner.resolve(ok),
-                    arandu_semantics::types::ArType::Void
+                    arandu_middle::types::ArType::Void
                 )
-                && let Some(test_fn) = arandu_semantics::CompiledCode::get_fn::<
-                    unsafe fn() -> *mut u8,
-                >(&output, host_name)
+                && let Some(test_fn) = arandu_codegen::CompiledCode::get_fn::<unsafe fn() -> *mut u8>(
+                    &output, host_name,
+                )
             {
                 fns.insert(function.to_string(), CompiledTestFn::ResultVoid(test_fn));
             }
@@ -788,6 +813,8 @@ fn compile_test_file(
     Ok(CompiledTestFile {
         _output: output,
         fns,
+        hermetic_fns,
+        source_hash,
     })
 }
 
@@ -901,9 +928,19 @@ fn run_cases_fast_unix(
     options: &test_runner::RunnerOptions,
     data_layout: arandu_middle::layout::DataLayout,
     warnings_as_errors: bool,
+    no_cache: bool,
+    cache_dir: Option<&Path>,
     mut compiled_cache: Option<&mut std::collections::HashMap<PathBuf, CompiledTestFile>>,
     on_heartbeat: &mut dyn FnMut(),
 ) -> Result<bool, String> {
+    let test_cas = if !no_cache
+        && std::env::var_os("ARANDU_TEST_CACHE").as_deref() != Some(std::ffi::OsStr::new("0"))
+    {
+        crate::incremental::cas::GlobalCas::from_cache_dir(cache_dir)
+    } else {
+        None
+    };
+    let target_label = options.target.as_deref().unwrap_or("host");
     use arandu_codegen::testing::TestStatus;
     use std::cell::Cell;
     use std::sync::atomic::Ordering;
@@ -1050,29 +1087,92 @@ fn run_cases_fast_unix(
                 continue;
             };
 
-            let batch_closures: Vec<_> = batch
-                .into_iter()
-                .map(|(sequence, id, func)| {
-                    let compiled_fn = compiled_file.fns.get(&func).copied();
-                    let child_exec =
-                        build_forked_case_exec(compiled_fn, id.clone(), func, sequence);
-                    (sequence, id, child_exec)
-                })
-                .collect();
-
-            let mut batch_events = test_runner::process::run_forked_cases_parallel(
-                batch_closures,
-                options.timeout,
-                max_jobs,
-                |event| {
+            let mut batch_closures = Vec::new();
+            let mut cache_keys: std::collections::HashMap<String, arandu_query::ArtifactDigest> =
+                std::collections::HashMap::new();
+            for (sequence, id, func) in batch {
+                let hermetic_key = if compiled_file.hermetic_fns.contains(&func) {
+                    test_cas.as_ref().map(|_| {
+                        test_result_digest(
+                            &id,
+                            compiled_file.source_hash,
+                            data_layout,
+                            target_label,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if let (Some(cas), Some(digest)) = (&test_cas, hermetic_key)
+                    && cas
+                        .get(arandu_query::CompilerArtifactKind::TestResult, digest)
+                        .as_deref()
+                        == Some(b"PASS".as_slice())
+                {
+                    let event = arandu_codegen::testing::TestEventV1 {
+                        sequence,
+                        id,
+                        status: TestStatus::Passed,
+                        duration: std::time::Duration::ZERO,
+                        stdout: arandu_codegen::testing::CapturedOutput {
+                            bytes: Vec::new(),
+                            truncated: false,
+                        },
+                        stderr: arandu_codegen::testing::CapturedOutput {
+                            bytes: Vec::new(),
+                            truncated: false,
+                        },
+                        failure: None,
+                        secondary_failures: Vec::new(),
+                        logs: Vec::new(),
+                        logs_truncated: false,
+                    };
                     let done = completed_count.get() + 1;
                     completed_count.set(done);
                     if options.format == test_runner::TestOutputFormat::Human {
-                        test_runner::reporters::human::report_case_human(event, done, total);
+                        test_runner::reporters::human::report_case_human(&event, done, total);
                     }
-                },
-                &mut *on_heartbeat,
-            );
+                    events.push(event);
+                    continue;
+                }
+                if let Some(digest) = hermetic_key {
+                    cache_keys.insert(id.clone(), digest);
+                }
+                let compiled_fn = compiled_file.fns.get(&func).copied();
+                let child_exec = build_forked_case_exec(compiled_fn, id.clone(), func, sequence);
+                batch_closures.push((sequence, id, child_exec));
+            }
+
+            let mut batch_events = if batch_closures.is_empty() {
+                Vec::new()
+            } else {
+                test_runner::process::run_forked_cases_parallel(
+                    batch_closures,
+                    options.timeout,
+                    max_jobs,
+                    |event| {
+                        let done = completed_count.get() + 1;
+                        completed_count.set(done);
+                        if options.format == test_runner::TestOutputFormat::Human {
+                            test_runner::reporters::human::report_case_human(event, done, total);
+                        }
+                    },
+                    &mut *on_heartbeat,
+                )
+            };
+            if let Some(cas) = &test_cas {
+                for event in &batch_events {
+                    if event.status == TestStatus::Passed
+                        && let Some(&digest) = cache_keys.get(&event.id)
+                    {
+                        let _ = cas.put(
+                            arandu_query::CompilerArtifactKind::TestResult,
+                            digest,
+                            b"PASS",
+                        );
+                    }
+                }
+            }
             events.append(&mut batch_events);
         }
 
@@ -1106,7 +1206,6 @@ fn run_cases_fast_unix(
         .all(|event| matches!(event.status, TestStatus::Passed | TestStatus::Skipped)))
 }
 
-#[cfg(unix)]
 pub(crate) struct WarmTestSession {
     start: PathBuf,
     flags: ProjectFlags,
@@ -1118,10 +1217,10 @@ pub(crate) struct WarmTestSession {
     manifest_digest: Option<blake3::Hash>,
     stamps: std::collections::HashMap<PathBuf, artifact::FileStat>,
     last_scan: Option<std::time::SystemTime>,
+    #[cfg(unix)]
     compiled_cache: std::collections::HashMap<PathBuf, CompiledTestFile>,
 }
 
-#[cfg(unix)]
 impl WarmTestSession {
     pub(crate) fn open(
         start: &Path,
@@ -1163,6 +1262,7 @@ impl WarmTestSession {
             manifest_digest,
             stamps,
             last_scan: Some(scan),
+            #[cfg(unix)]
             compiled_cache: std::collections::HashMap::new(),
         })
     }
@@ -1259,6 +1359,7 @@ impl WarmTestSession {
             };
         }
 
+        #[cfg(unix)]
         if src_changed {
             self.compiled_cache.clear();
         } else {
@@ -1266,6 +1367,8 @@ impl WarmTestSession {
                 self.compiled_cache.remove(&path);
             }
         }
+        #[cfg(not(unix))]
+        let _ = (&src_changed, &changed_test_paths);
         self.last_scan = Some(scan);
         Ok(())
     }
@@ -1288,8 +1391,196 @@ impl WarmTestSession {
             &parsed.runner,
             self.data_layout,
             parsed.doc_tests,
+            parsed.no_cache,
+            #[cfg(unix)]
             Some(&mut self.compiled_cache),
             on_heartbeat,
         )
+    }
+}
+
+/// Returns `true` when `test_sym` and its reachable callees in `amir` require
+/// neither host I/O nor OS threads (eligible for `ARANCAS` `TestResult` caching).
+pub(crate) fn is_hermetic_test(
+    amir: &arandu_middle::amir::AmirProgram,
+    symbols: &arandu_middle::SymbolTable,
+    type_info: &arandu_typeck::TypeInfo,
+    test_sym: arandu_middle::SymbolId,
+) -> bool {
+    let mut visited = std::collections::HashSet::new();
+    let mut pending = vec![test_sym];
+    while let Some(sym) = pending.pop() {
+        if !visited.insert(sym) {
+            continue;
+        }
+        let Some(func) = amir.funcs.iter().find(|f| f.symbol == sym) else {
+            continue;
+        };
+        let req = arandu_middle::runtime_requirements::analyze_func_runtime_requirements(
+            func,
+            symbols,
+            &type_info.type_interner,
+        );
+        if req.host_io || req.threads {
+            return false;
+        }
+        for stmt in func.stmts.payloads.iter() {
+            if let arandu_middle::amir::AmirStmt::Call {
+                callee: arandu_middle::amir::AmirOperand::FunctionRef(callee),
+                ..
+            } = stmt
+            {
+                pending.push(*callee);
+            }
+        }
+    }
+    true
+}
+
+/// Deterministic content-addressed cache key for a hermetic test case result.
+pub(crate) fn test_result_digest(
+    test_id: &str,
+    file_hash: blake3::Hash,
+    layout: arandu_middle::layout::DataLayout,
+    target: &str,
+) -> arandu_query::ArtifactDigest {
+    let mut h = blake3::Hasher::new();
+    h.update(b"arandu-test-result/v1\0");
+    h.update(test_id.as_bytes());
+    h.update(b"\0");
+    h.update(file_hash.as_bytes());
+    h.update(b"\0");
+    h.update(target.as_bytes());
+    h.update(b"\0");
+    h.update(&layout.pointer.size.to_le_bytes());
+    h.update(&layout.float.size.to_le_bytes());
+    arandu_query::ArtifactDigest::of(h.finalize().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_hermetic_test, test_result_digest};
+    use crate::incremental::cas::GlobalCas;
+    use arandu_middle::SymbolTable;
+    use arandu_middle::amir::{
+        AmirBasicBlock, AmirFunc, AmirOperand, AmirProgram, AmirStmt, AmirStmtTable,
+        AmirTerminator, BlockId,
+    };
+    use arandu_middle::cfg::compute_cfg_edges;
+    use arandu_middle::layout::{DataLayout, DenseRange};
+    use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
+    use arandu_middle::types::ArType;
+    use arandu_query::CompilerArtifactKind;
+
+    #[test]
+    fn hermetic_test_classification_and_cas_roundtrip() {
+        let mut symbols = SymbolTable::new(0);
+        let pure_sym = SymbolId::new(999, 1);
+        let io_sym = SymbolId::new(999, 2);
+        let print_sym = SymbolId::new(999, 3);
+        for (sym, name, kind) in [
+            (pure_sym, "t_pure", SymbolKind::Func),
+            (io_sym, "t_io", SymbolKind::Func),
+            (print_sym, "ar_println", SymbolKind::ExternFunc),
+        ] {
+            symbols.imported_symbols_mut().insert(
+                sym,
+                Symbol {
+                    id: sym,
+                    name: name.into(),
+                    kind,
+                    span: arandu_base::Span::new(0, 0, 0),
+                    scope: ScopeId(0),
+                    visibility: arandu_middle::Visibility::Public,
+                    lang_item: None,
+                },
+            );
+        }
+        let type_info = arandu_typeck::TypeInfo::new();
+        let void_ty = type_info.type_interner.intern(ArType::Void);
+
+        let pure_blocks = vec![AmirBasicBlock {
+            id: BlockId(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::empty(),
+            terminator: AmirTerminator::Return,
+        }];
+        let pure_cfg = compute_cfg_edges(&pure_blocks);
+        let pure_fn = AmirFunc {
+            symbol: pure_sym,
+            return_type: void_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: Vec::new(),
+            temps: Vec::new(),
+            blocks: pure_blocks,
+            block_params: Vec::new(),
+            stmts: AmirStmtTable::default(),
+            cfg: pure_cfg,
+        };
+
+        let mut io_stmts = AmirStmtTable::default();
+        io_stmts.push(AmirStmt::Call {
+            lhs: None,
+            callee: AmirOperand::FunctionRef(print_sym),
+            args: Default::default(),
+            return_borrow: None,
+        });
+        let io_blocks = vec![AmirBasicBlock {
+            id: BlockId(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::new(0, 1),
+            terminator: AmirTerminator::Return,
+        }];
+        let io_cfg = compute_cfg_edges(&io_blocks);
+        let io_fn = AmirFunc {
+            symbol: io_sym,
+            return_type: void_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: Vec::new(),
+            temps: Vec::new(),
+            blocks: io_blocks,
+            block_params: Vec::new(),
+            stmts: io_stmts,
+            cfg: io_cfg,
+        };
+
+        let prog = AmirProgram {
+            funcs: vec![pure_fn, io_fn],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        assert!(is_hermetic_test(&prog, &symbols, &type_info, pure_sym));
+        assert!(!is_hermetic_test(&prog, &symbols, &type_info, io_sym));
+
+        let root = std::env::temp_dir().join(format!("arandu-testres-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cas = GlobalCas::at_root(root.clone());
+        let d1 = test_result_digest(
+            "pkg::t_pure",
+            blake3::hash(b"v1"),
+            DataLayout::ptr_width(8),
+            "host",
+        );
+        let d2 = test_result_digest(
+            "pkg::t_pure",
+            blake3::hash(b"v2"),
+            DataLayout::ptr_width(8),
+            "host",
+        );
+        assert_ne!(d1, d2);
+        assert_eq!(cas.get(CompilerArtifactKind::TestResult, d1), None);
+        cas.put(CompilerArtifactKind::TestResult, d1, b"PASS")
+            .expect("put testres");
+        assert_eq!(
+            cas.get(CompilerArtifactKind::TestResult, d1).as_deref(),
+            Some(b"PASS".as_slice())
+        );
+        assert_eq!(cas.get(CompilerArtifactKind::TestResult, d2), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

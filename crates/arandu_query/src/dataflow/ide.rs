@@ -110,6 +110,22 @@ pub(super) fn collect_item_ide_diagnostics(
                 out.push(converted);
             }
         }
+        if let Ok(unit) = &runtime.result {
+            enrich_hole_value_ranges(
+                &mut out,
+                &unit.function,
+                &runtime.context.type_info.type_interner,
+                &unit.literals,
+            );
+        } else if let Some(analysis_fn) = &runtime.analysis_function {
+            let empty_pool = arandu_middle::literal_pool::AmirLiteralPool::default();
+            enrich_hole_value_ranges(
+                &mut out,
+                analysis_fn,
+                &runtime.context.type_info.type_interner,
+                &empty_pool,
+            );
+        }
     }
 
     out.sort_by(|a, b| {
@@ -117,6 +133,126 @@ pub(super) fn collect_item_ide_diagnostics(
     });
     out.dedup();
     HashEq::new(out)
+}
+
+/// Runs Layer-1 bounds-check witness verification across every function in
+/// `file` and returns the total number of verified checks.
+///
+/// Called by the LSP's `JobKey::Verification` background job without adding
+/// an `arandu_mir` dependency to `arandu_lsp`.
+#[must_use]
+pub fn verify_file_bounds_checks(db: &dyn ArandCompilerDb, file: SourceFile) -> usize {
+    let mut proven = 0usize;
+    for &item_sym in super::file_func_symbols(db, file).iter() {
+        db.unwind_if_revision_cancelled();
+        let Some(runtime) = source_runtime_unit(db, item_sym) else {
+            continue;
+        };
+        let interner = &runtime.context.type_info.type_interner;
+        let cert = if let Ok(unit) = &runtime.result {
+            arandu_mir::bounds_check_elim::collect_verified_bounds_proofs(
+                &unit.function,
+                interner,
+                &unit.literals,
+            )
+        } else if let Some(analysis_fn) = &runtime.analysis_function {
+            let empty_pool = arandu_middle::literal_pool::AmirLiteralPool::default();
+            arandu_mir::bounds_check_elim::collect_verified_bounds_proofs(
+                analysis_fn,
+                interner,
+                &empty_pool,
+            )
+        } else {
+            continue;
+        };
+        proven = proven.saturating_add(cert.proven_checks as usize);
+    }
+    proven
+}
+
+/// Enriches `T102` typed-hole diagnostics with bounded integer intervals
+/// inferred by `arandu_mir::dataflow::ValueRangeInfo` without coupling
+/// `arandu_typeck` to `arandu_mir`.
+pub(crate) fn enrich_hole_value_ranges(
+    out: &mut [IdeDiagnostic],
+    func: &arandu_middle::amir::AmirFunc,
+    interner: &arandu_middle::types::TypeInterner,
+    literal_pool: &arandu_middle::literal_pool::AmirLiteralPool,
+) {
+    if !out.iter().any(|d| d.code == "T102") || func.blocks.is_empty() {
+        return;
+    }
+    let mut analyses = arandu_mir::pass_manager::AnalysisManager::default();
+    let rpo = analyses.rpo(func).to_vec();
+    let vra = arandu_mir::dataflow::ValueRangeInfo::analyze(func, &rpo, interner, literal_pool);
+    for diag in out.iter_mut() {
+        if diag.code != "T102" {
+            continue;
+        }
+        // Pick the block whose temp spans best contain or immediately precede the hole.
+        let mut target_block = None;
+        for block in &func.blocks {
+            for stmt in func.block_stmts(block.id) {
+                let lhs = match stmt {
+                    AmirStmt::Assign { lhs, .. } | AmirStmt::Call { lhs: Some(lhs), .. } => {
+                        Some(*lhs)
+                    }
+                    _ => None,
+                };
+                if let Some(tid) = lhs {
+                    if let Some(temp) = func.temps.get(tid.as_usize()) {
+                        if temp.span.start <= diag.start && temp.span.end >= diag.end {
+                            target_block = Some(block.id);
+                            break;
+                        }
+                    }
+                }
+            }
+            if target_block.is_some() {
+                break;
+            }
+        }
+        let mut blocks_to_scan: Vec<BlockId> = match target_block {
+            Some(bid) => vec![bid],
+            None => rpo.clone(),
+        };
+        if target_block.is_some() {
+            for &bid in &rpo {
+                if !blocks_to_scan.contains(&bid) {
+                    blocks_to_scan.push(bid);
+                }
+            }
+        }
+        let mut facts = Vec::new();
+        for bid in blocks_to_scan {
+            for temp in &func.temps {
+                let tid = temp.id;
+                if let arandu_mir::dataflow::RangeLattice::Range(range) =
+                    vra.range_at_entry(bid, tid)
+                {
+                    if range.min > i64::MIN as i128 || range.max < i64::MAX as i128 {
+                        let entry =
+                            format!("t{} in [{}, {}]", tid.as_usize(), range.min, range.max);
+                        if !facts.contains(&entry) {
+                            facts.push(entry);
+                            if facts.len() >= 4 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if facts.len() >= 4 {
+                break;
+            }
+        }
+        if !facts.is_empty() {
+            let note = format!("inferred value ranges: {}", facts.join(", "));
+            if !diag.notes.contains(&note) {
+                diag.notes.push(note);
+            }
+        }
+    }
 }
 
 /// Diagnostics of the closure bodies `item` creates. A lambda's method and
@@ -193,7 +329,7 @@ pub(super) fn collect_file_ide_diagnostics(
     let mut covered = std::collections::HashSet::new();
 
     if let Ok(program) = &**program_res {
-        let items = arandu_semantics::body_item_symbols(program, signatures.resolved.as_ref());
+        let items = arandu_typeck::body_item_symbols(program, signatures.resolved.as_ref());
         for &item_sym in &items {
             let diags = item_ide_diagnostics(db, file, item_sym);
             for d in diags.iter() {
@@ -404,10 +540,9 @@ pub(super) fn collect_item_flow(
     ) {
         out.push(IdeDiagnostic::from_diag(&d, Some(item_sym), Some(bid)));
     }
-    // Escape / O004: the global `--no-generational-fallback` and the
+    // Escape / O004: the tracked `--no-generational-fallback` Salsa input and the
     // function's own `@NoFallback`, read from the same HIR lowering uses.
-    let no_fallback = arandu_base::NO_GENERATIONAL_FALLBACK
-        .load(std::sync::atomic::Ordering::Relaxed)
+    let no_fallback = *db.memory_policy_config().no_generational_fallback(db)
         || item_forbids_fallback(db, file, item_sym);
     for (bid, d) in arandu_mir::escape_analysis::check_escapes_by_block(
         amir,
@@ -439,4 +574,110 @@ pub(super) fn collect_item_flow(
         out.push(IdeDiagnostic::from_diag(&d, Some(item_sym), Some(bid)));
     }
     HashEq::new(flow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enrich_hole_value_ranges;
+    use crate::dataflow::IdeDiagnostic;
+    use arandu_middle::amir::{
+        AmirBasicBlock, AmirConstant, AmirFunc, AmirRvalue, AmirStmt, AmirStmtTable, AmirTemp,
+        AmirTerminator, BlockId, TempId,
+    };
+    use arandu_middle::cfg::compute_cfg_edges;
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::literal_pool::AmirLiteralPool;
+    use arandu_middle::types::{ArType, Primitive, TypeInterner};
+    use arandu_middle::{Span, SymbolId};
+
+    #[test]
+    fn enrich_hole_value_ranges_attaches_bounded_intervals_only_to_t102() {
+        let interner = TypeInterner::new();
+        let i64_ty = interner.intern(ArType::Primitive(Primitive::I64));
+        let mut pool = AmirLiteralPool::default();
+        let seven = pool.intern_int("7");
+        let mut stmts = AmirStmtTable::default();
+        stmts.push(AmirStmt::Assign {
+            lhs: TempId(0),
+            rhs: AmirRvalue::Use(arandu_middle::amir::AmirOperand::Constant(
+                AmirConstant::Pool(seven),
+            )),
+        });
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(0, 1),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId(1),
+                    args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId(1),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let func = AmirFunc {
+            symbol: SymbolId::new(0, 1),
+            return_type: i64_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: Vec::new(),
+            temps: vec![AmirTemp {
+                id: TempId(0),
+                ty: i64_ty,
+                is_copy: true,
+                is_nullable: false,
+                span: Span::new(0, 0, 10),
+            }],
+            blocks,
+            block_params: Vec::new(),
+            stmts,
+            cfg,
+        };
+        let mut diags = vec![
+            IdeDiagnostic {
+                code: "T102".into(),
+                severity: 0,
+                message: "typed hole: expected 'i64'".into(),
+                start: 2,
+                end: 6,
+                primary_label: None,
+                file_id: 0,
+                func: None,
+                block: None,
+                labels: Vec::new(),
+                notes: Vec::new(),
+                hints: Vec::new(),
+            },
+            IdeDiagnostic {
+                code: "T001".into(),
+                severity: 0,
+                message: "other".into(),
+                start: 2,
+                end: 6,
+                primary_label: None,
+                file_id: 0,
+                func: None,
+                block: None,
+                labels: Vec::new(),
+                notes: Vec::new(),
+                hints: Vec::new(),
+            },
+        ];
+        enrich_hole_value_ranges(&mut diags, &func, &interner, &pool);
+        assert!(
+            diags[0]
+                .notes
+                .iter()
+                .any(|n| n.contains("inferred value ranges: t0 in [7, 7]")),
+            "expected value range note on T102: {:?}",
+            diags[0].notes
+        );
+        assert!(diags[1].notes.is_empty());
+    }
 }

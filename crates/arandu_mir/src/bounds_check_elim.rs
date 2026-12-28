@@ -34,6 +34,355 @@ enum GuardFact {
     GeConst(TempId, u64),
 }
 
+/// Zero-search proof certificate replayed before any `in_bounds = true` edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundsWitness {
+    ConstInArray {
+        k: u64,
+        arr_len: u64,
+    },
+    ConstInSlice {
+        k: u64,
+        len_temp: TempId,
+        min_len: u64,
+    },
+    GuardedLtSlice {
+        len_temp: TempId,
+        nonneg_proven: bool,
+    },
+    GuardedLtConstArray {
+        strict_upper: u64,
+        arr_len: u64,
+        nonneg_proven: bool,
+    },
+    GuardedLtConstSlice {
+        strict_upper: u64,
+        len_temp: TempId,
+        min_len: u64,
+        nonneg_proven: bool,
+    },
+    OffsetSubBound {
+        k: u64,
+        bound: TempId,
+        m: u64,
+        strict_guard: bool,
+    },
+    OffsetInductiveWindow {
+        k: u64,
+        bound: TempId,
+        m: u64,
+        strict_guard: bool,
+    },
+}
+
+/// Persistent Layer-1 bounds-check proof certificate stored under
+/// `CompilerArtifactKind::Proof` in `ARANCAS`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoundsProofCertificate {
+    pub proven_checks: u32,
+    /// Deterministic `(stmt_id, witness)` entries that passed `verify_bounds_witness`.
+    pub witnesses: Vec<(u32, BoundsWitness)>,
+}
+
+impl BoundsProofCertificate {
+    const MAGIC: [u8; 5] = *b"ABND\x01";
+
+    /// Encodes this certificate deterministically as little-endian bytes.
+    #[must_use]
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(13 + self.witnesses.len() * 32);
+        out.extend_from_slice(&Self::MAGIC);
+        out.extend_from_slice(&self.proven_checks.to_le_bytes());
+        out.extend_from_slice(&(self.witnesses.len() as u32).to_le_bytes());
+        for &(stmt_id, witness) in &self.witnesses {
+            out.extend_from_slice(&stmt_id.to_le_bytes());
+            match witness {
+                BoundsWitness::ConstInArray { k, arr_len } => {
+                    out.push(1);
+                    out.extend_from_slice(&k.to_le_bytes());
+                    out.extend_from_slice(&arr_len.to_le_bytes());
+                }
+                BoundsWitness::ConstInSlice {
+                    k,
+                    len_temp,
+                    min_len,
+                } => {
+                    out.push(2);
+                    out.extend_from_slice(&k.to_le_bytes());
+                    out.extend_from_slice(&(len_temp.as_usize() as u32).to_le_bytes());
+                    out.extend_from_slice(&min_len.to_le_bytes());
+                }
+                BoundsWitness::GuardedLtSlice {
+                    len_temp,
+                    nonneg_proven,
+                } => {
+                    out.push(3);
+                    out.extend_from_slice(&(len_temp.as_usize() as u32).to_le_bytes());
+                    out.push(u8::from(nonneg_proven));
+                }
+                BoundsWitness::GuardedLtConstArray {
+                    strict_upper,
+                    arr_len,
+                    nonneg_proven,
+                } => {
+                    out.push(4);
+                    out.extend_from_slice(&strict_upper.to_le_bytes());
+                    out.extend_from_slice(&arr_len.to_le_bytes());
+                    out.push(u8::from(nonneg_proven));
+                }
+                BoundsWitness::GuardedLtConstSlice {
+                    strict_upper,
+                    len_temp,
+                    min_len,
+                    nonneg_proven,
+                } => {
+                    out.push(5);
+                    out.extend_from_slice(&strict_upper.to_le_bytes());
+                    out.extend_from_slice(&(len_temp.as_usize() as u32).to_le_bytes());
+                    out.extend_from_slice(&min_len.to_le_bytes());
+                    out.push(u8::from(nonneg_proven));
+                }
+                BoundsWitness::OffsetSubBound {
+                    k,
+                    bound,
+                    m,
+                    strict_guard,
+                } => {
+                    out.push(6);
+                    out.extend_from_slice(&k.to_le_bytes());
+                    out.extend_from_slice(&(bound.as_usize() as u32).to_le_bytes());
+                    out.extend_from_slice(&m.to_le_bytes());
+                    out.push(u8::from(strict_guard));
+                }
+                BoundsWitness::OffsetInductiveWindow {
+                    k,
+                    bound,
+                    m,
+                    strict_guard,
+                } => {
+                    out.push(7);
+                    out.extend_from_slice(&k.to_le_bytes());
+                    out.extend_from_slice(&(bound.as_usize() as u32).to_le_bytes());
+                    out.extend_from_slice(&m.to_le_bytes());
+                    out.push(u8::from(strict_guard));
+                }
+            }
+        }
+        out
+    }
+
+    /// Decodes a certificate, failing closed (`None`) on any corruption or trailing bytes.
+    #[must_use]
+    pub fn decode_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut cursor = 0usize;
+        let take = |c: &mut usize, n: usize| -> Option<&[u8]> {
+            let slice = bytes.get(*c..c.checked_add(n)?)?;
+            *c += n;
+            Some(slice)
+        };
+        let magic = take(&mut cursor, Self::MAGIC.len())?;
+        if magic != Self::MAGIC {
+            return None;
+        }
+        let read_u32 = |c: &mut usize| -> Option<u32> {
+            let b: [u8; 4] = take(c, 4)?.try_into().ok()?;
+            Some(u32::from_le_bytes(b))
+        };
+        let read_u64 = |c: &mut usize| -> Option<u64> {
+            let b: [u8; 8] = take(c, 8)?.try_into().ok()?;
+            Some(u64::from_le_bytes(b))
+        };
+        let read_bool = |c: &mut usize| -> Option<bool> {
+            match *take(c, 1)?.first()? {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            }
+        };
+        let proven_checks = read_u32(&mut cursor)?;
+        let count = read_u32(&mut cursor)? as usize;
+        if count > bytes.len() {
+            return None;
+        }
+        let mut witnesses = Vec::with_capacity(count);
+        for _ in 0..count {
+            let stmt_id = read_u32(&mut cursor)?;
+            let tag = *take(&mut cursor, 1)?.first()?;
+            let witness = match tag {
+                1 => BoundsWitness::ConstInArray {
+                    k: read_u64(&mut cursor)?,
+                    arr_len: read_u64(&mut cursor)?,
+                },
+                2 => BoundsWitness::ConstInSlice {
+                    k: read_u64(&mut cursor)?,
+                    len_temp: TempId::from_usize(read_u32(&mut cursor)? as usize),
+                    min_len: read_u64(&mut cursor)?,
+                },
+                3 => BoundsWitness::GuardedLtSlice {
+                    len_temp: TempId::from_usize(read_u32(&mut cursor)? as usize),
+                    nonneg_proven: read_bool(&mut cursor)?,
+                },
+                4 => BoundsWitness::GuardedLtConstArray {
+                    strict_upper: read_u64(&mut cursor)?,
+                    arr_len: read_u64(&mut cursor)?,
+                    nonneg_proven: read_bool(&mut cursor)?,
+                },
+                5 => BoundsWitness::GuardedLtConstSlice {
+                    strict_upper: read_u64(&mut cursor)?,
+                    len_temp: TempId::from_usize(read_u32(&mut cursor)? as usize),
+                    min_len: read_u64(&mut cursor)?,
+                    nonneg_proven: read_bool(&mut cursor)?,
+                },
+                6 => BoundsWitness::OffsetSubBound {
+                    k: read_u64(&mut cursor)?,
+                    bound: TempId::from_usize(read_u32(&mut cursor)? as usize),
+                    m: read_u64(&mut cursor)?,
+                    strict_guard: read_bool(&mut cursor)?,
+                },
+                7 => BoundsWitness::OffsetInductiveWindow {
+                    k: read_u64(&mut cursor)?,
+                    bound: TempId::from_usize(read_u32(&mut cursor)? as usize),
+                    m: read_u64(&mut cursor)?,
+                    strict_guard: read_bool(&mut cursor)?,
+                },
+                _ => return None,
+            };
+            witnesses.push((stmt_id, witness));
+        }
+        if cursor != bytes.len() {
+            return None;
+        }
+        Some(Self {
+            proven_checks,
+            witnesses,
+        })
+    }
+}
+
+/// Runs Layer-1 bounds-check proof verification non-destructively and returns
+/// a deterministic [`BoundsProofCertificate`] of every witness that passed
+/// zero-search replay (`verify_bounds_witness`).
+#[must_use]
+pub fn collect_verified_bounds_proofs(
+    func: &AmirFunc,
+    interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
+) -> BoundsProofCertificate {
+    let mut analyses = crate::pass_manager::AnalysisManager::default();
+    let mut out = BoundsProofCertificate::default();
+    eliminate_bounds_checks_inner(
+        func,
+        interner,
+        literal_pool,
+        None,
+        &mut analyses,
+        Some(&mut out),
+    );
+    out
+}
+
+/// Linear, non-allocating, non-recursive witness checker (fail-closed).
+#[must_use]
+fn verify_bounds_witness(
+    witness: BoundsWitness,
+    target: AccessTarget,
+    facts: &[GuardFact],
+    values: &Values<'_>,
+    literal_pool: &AmirLiteralPool,
+) -> bool {
+    match (witness, target) {
+        (BoundsWitness::ConstInArray { k, arr_len }, AccessTarget::Array(actual_len)) => {
+            arr_len == actual_len && k < actual_len
+        }
+        (
+            BoundsWitness::ConstInSlice {
+                k,
+                len_temp,
+                min_len,
+            },
+            AccessTarget::Slice(Some(slice)),
+        ) => {
+            min_len > k
+                && values.len_of(len_temp) == Some(slice)
+                && facts.iter().any(
+                    |f| matches!(*f, GuardFact::GeConst(t, m) if t == len_temp && m == min_len),
+                )
+        }
+        (
+            BoundsWitness::GuardedLtSlice {
+                len_temp,
+                nonneg_proven,
+            },
+            AccessTarget::Slice(Some(slice)),
+        ) => {
+            nonneg_proven
+                && values.len_of(len_temp) == Some(slice)
+                && facts.iter().any(|f| {
+                    matches!(
+                        *f,
+                        GuardFact::Lt(_, t)
+                            | GuardFact::Le(_, t)
+                            | GuardFact::Eq(_, t)
+                            if t == len_temp
+                    ) || matches!(*f, GuardFact::Eq(t, _) if t == len_temp)
+                })
+        }
+        (
+            BoundsWitness::GuardedLtConstArray {
+                strict_upper,
+                arr_len,
+                nonneg_proven,
+            },
+            AccessTarget::Array(actual_len),
+        ) => nonneg_proven && arr_len == actual_len && strict_upper <= actual_len,
+        (
+            BoundsWitness::GuardedLtConstSlice {
+                strict_upper,
+                len_temp,
+                min_len,
+                nonneg_proven,
+            },
+            AccessTarget::Slice(Some(slice)),
+        ) => {
+            nonneg_proven
+                && strict_upper <= min_len
+                && values.len_of(len_temp) == Some(slice)
+                && facts.iter().any(
+                    |f| matches!(*f, GuardFact::GeConst(t, m) if t == len_temp && m == min_len),
+                )
+        }
+        (
+            BoundsWitness::OffsetSubBound {
+                k,
+                bound,
+                m,
+                strict_guard,
+            },
+            _,
+        ) => {
+            let fits = if strict_guard { k <= m } else { k < m };
+            fits && has_ge_const(bound, m, facts)
+                && bound_within_target(bound, target, facts, values, literal_pool)
+        }
+        (
+            BoundsWitness::OffsetInductiveWindow {
+                k,
+                bound,
+                m,
+                strict_guard,
+            },
+            AccessTarget::Slice(Some(_)),
+        ) => {
+            let fits = if strict_guard { k <= m } else { k < m };
+            m > 0
+                && m <= 65_536
+                && fits
+                && bound_within_target(bound, target, facts, values, literal_pool)
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum AccessTarget {
     Slice(Option<TempId>),
@@ -134,6 +483,48 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
     types: Option<&dyn StructLayoutProvider>,
     analyses: &mut crate::pass_manager::AnalysisManager,
 ) -> usize {
+    let (proven, proven_places) =
+        eliminate_bounds_checks_inner(func, interner, literal_pool, types, analyses, None);
+    for stmt_id in &proven {
+        if let AmirStmt::Assign {
+            rhs: AmirRvalue::IndexAccess { in_bounds, .. },
+            ..
+        } = func.stmt_mut(*stmt_id)
+        {
+            *in_bounds = true;
+        }
+    }
+    for &(stmt_id, proj_idx) in &proven_places {
+        match func.stmt_mut(stmt_id) {
+            AmirStmt::Store { lhs: place, .. }
+            | AmirStmt::Assign {
+                rhs:
+                    AmirRvalue::Load(place) | AmirRvalue::Borrow(place) | AmirRvalue::BorrowMut(place),
+                ..
+            } => {
+                if let Some(AmirProjection::Index { in_bounds, .. }) =
+                    place.projections.get_mut(proj_idx)
+                {
+                    *in_bounds = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    proven.len() + proven_places.len()
+}
+
+fn eliminate_bounds_checks_inner(
+    func: &AmirFunc,
+    interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
+    types: Option<&dyn StructLayoutProvider>,
+    analyses: &mut crate::pass_manager::AnalysisManager,
+    mut cert_out: Option<&mut BoundsProofCertificate>,
+) -> (
+    Vec<crate::amir::InstrId>,
+    Vec<(crate::amir::InstrId, usize)>,
+) {
     let values = Values::new(func, interner);
     let guards = guard_facts(func, &values, literal_pool, interner);
 
@@ -197,7 +588,7 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
                         ArType::Array(len, _) => AccessTarget::Array(len),
                         _ => continue,
                     };
-                    if operand_proven_in_bounds(
+                    if let Some(witness) = operand_proven_in_bounds(
                         func,
                         interner,
                         literal_pool,
@@ -208,7 +599,12 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
                         block.id,
                         target,
                         *index,
-                    ) {
+                    ) && verify_bounds_witness(witness, target, &facts, &values, literal_pool)
+                    {
+                        if let Some(cert) = cert_out.as_deref_mut() {
+                            cert.proven_checks = cert.proven_checks.saturating_add(1);
+                            cert.witnesses.push((stmt_id.as_usize() as u32, witness));
+                        }
                         proven.push(stmt_id);
                     }
                 }
@@ -234,7 +630,7 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
                                     ArType::Array(len, _) => AccessTarget::Array(len),
                                     _ => break,
                                 };
-                                if operand_proven_in_bounds(
+                                if let Some(witness) = operand_proven_in_bounds(
                                     func,
                                     interner,
                                     literal_pool,
@@ -245,7 +641,17 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
                                     block.id,
                                     target,
                                     *index,
+                                ) && verify_bounds_witness(
+                                    witness,
+                                    target,
+                                    &facts,
+                                    &values,
+                                    literal_pool,
                                 ) {
+                                    if let Some(cert) = cert_out.as_deref_mut() {
+                                        cert.proven_checks = cert.proven_checks.saturating_add(1);
+                                        cert.witnesses.push((stmt_id.as_usize() as u32, witness));
+                                    }
                                     proven_places.push((stmt_id, proj_idx));
                                 }
                                 let Some(next) =
@@ -270,33 +676,7 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
             }
         }
     }
-    for stmt_id in &proven {
-        if let AmirStmt::Assign {
-            rhs: AmirRvalue::IndexAccess { in_bounds, .. },
-            ..
-        } = func.stmt_mut(*stmt_id)
-        {
-            *in_bounds = true;
-        }
-    }
-    for &(stmt_id, proj_idx) in &proven_places {
-        match func.stmt_mut(stmt_id) {
-            AmirStmt::Store { lhs: place, .. }
-            | AmirStmt::Assign {
-                rhs:
-                    AmirRvalue::Load(place) | AmirRvalue::Borrow(place) | AmirRvalue::BorrowMut(place),
-                ..
-            } => {
-                if let Some(AmirProjection::Index { in_bounds, .. }) =
-                    place.projections.get_mut(proj_idx)
-                {
-                    *in_bounds = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    proven.len() + proven_places.len()
+    (proven, proven_places)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -310,32 +690,36 @@ fn operand_proven_in_bounds(
     facts: &[GuardFact],
     block_id: BlockId,
     target: AccessTarget,
-    index_op: AmirOperand,
-) -> bool {
-    if let Some(k) = const_nonneg_int(&index_op, values, literal_pool) {
+    index_temp: AmirOperand,
+) -> Option<BoundsWitness> {
+    if let Some(k) = const_nonneg_int(&index_temp, values, literal_pool) {
         match target {
             AccessTarget::Array(arr_len) => {
                 if k < arr_len {
-                    return true;
+                    return Some(BoundsWitness::ConstInArray { k, arr_len });
                 }
             }
             AccessTarget::Slice(Some(slice)) => {
-                if facts.iter().any(|f| {
+                if let Some(&GuardFact::GeConst(len_t, min_len)) = facts.iter().find(|f| {
                     matches!(
-                        *f,
+                        **f,
                         GuardFact::GeConst(len_t, min_len)
                             if min_len > k && values.len_of(len_t) == Some(slice)
                     )
                 }) {
-                    return true;
+                    return Some(BoundsWitness::ConstInSlice {
+                        k,
+                        len_temp: len_t,
+                        min_len,
+                    });
                 }
             }
-            AccessTarget::Slice(None) => return false,
+            AccessTarget::Slice(None) => return None,
         }
     }
-    match index_op {
+    match index_temp {
         AmirOperand::Copy(index_temp) | AmirOperand::Move(index_temp) => {
-            if index_proven_in_bounds(
+            if let Some(witness) = index_proven_in_bounds(
                 func,
                 interner,
                 literal_pool,
@@ -346,7 +730,7 @@ fn operand_proven_in_bounds(
                 target,
                 index_temp,
             ) {
-                return true;
+                return Some(witness);
             }
             offset_index_proven_in_bounds(
                 func,
@@ -359,7 +743,7 @@ fn operand_proven_in_bounds(
                 index_temp,
             )
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -651,16 +1035,14 @@ fn offset_index_proven_in_bounds(
     facts: &[GuardFact],
     target: AccessTarget,
     index_temp: TempId,
-) -> bool {
-    let Some(index_root) = values.root(index_temp) else {
-        return false;
-    };
+) -> Option<BoundsWitness> {
+    let index_root = values.root(index_temp)?;
     if !is_unsigned(func, index_temp, interner) {
-        return false;
+        return None;
     }
     let (base, k) = split_add_const(index_root, values, literal_pool).unwrap_or((index_root, 0));
     if !is_unsigned(func, base, interner) {
-        return false;
+        return None;
     }
 
     // Rule 1: `base < (bound - M)` (or `<= bound - M`) with dominating `bound >= M`
@@ -671,7 +1053,12 @@ fn offset_index_proven_in_bounds(
             && has_ge_const(bound, m, facts)
             && bound_within_target(bound, target, facts, values, literal_pool)
         {
-            return true;
+            return Some(BoundsWitness::OffsetSubBound {
+                k,
+                bound,
+                m,
+                strict_guard: is_strict,
+            });
         }
     }
 
@@ -696,12 +1083,17 @@ fn offset_index_proven_in_bounds(
                 && bound_within_target(bound, target, facts, values, literal_pool)
                 && is_inductive_zero_loop_counter(func, base, m, loops, values, literal_pool)
             {
-                return true;
+                return Some(BoundsWitness::OffsetInductiveWindow {
+                    k,
+                    bound,
+                    m,
+                    strict_guard,
+                });
             }
         }
     }
 
-    false
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -715,13 +1107,11 @@ fn index_proven_in_bounds(
     block_id: BlockId,
     target: AccessTarget,
     index_temp: TempId,
-) -> bool {
+) -> Option<BoundsWitness> {
     if matches!(target, AccessTarget::Slice(None)) {
-        return false;
+        return None;
     }
-    let Some(index) = values.root(index_temp) else {
-        return false;
-    };
+    let index = values.root(index_temp)?;
 
     // Reverse-loop non-underflow: `index = k - 1` where `k >= 1` holds on dominating path.
     let reverse_pred = if values.single[index.as_usize()]
@@ -764,16 +1154,21 @@ fn index_proven_in_bounds(
                         .is_some_and(|root| info.is_non_negative(block_id, root))
             }));
     if !non_negative {
-        return false;
+        return None;
     }
 
-    let check_hit = |curr: TempId, is_strict: bool| -> bool {
+    let check_hit = |curr: TempId, is_strict: bool| -> Option<BoundsWitness> {
         if !is_strict {
-            return false;
+            return None;
         }
         match target {
-            AccessTarget::Slice(Some(slice)) => values.len_of(curr) == Some(slice),
-            _ => false,
+            AccessTarget::Slice(Some(slice)) if values.len_of(curr) == Some(slice) => {
+                Some(BoundsWitness::GuardedLtSlice {
+                    len_temp: curr,
+                    nonneg_proven: non_negative,
+                })
+            }
+            _ => None,
         }
     };
 
@@ -783,8 +1178,8 @@ fn index_proven_in_bounds(
     best_strict.insert(index, false);
     let mut frontier: Vec<(TempId, bool)> = vec![(index, false)];
     if let Some(k) = reverse_pred {
-        if check_hit(k, true) {
-            return true;
+        if let Some(w) = check_hit(k, true) {
+            return Some(w);
         }
         best_strict.insert(k, true);
         frontier.push((k, true));
@@ -804,8 +1199,8 @@ fn index_proven_in_bounds(
                             None
                         };
                         if let Some(p) = peer {
-                            if check_hit(p, is_strict) {
-                                return true;
+                            if let Some(w) = check_hit(p, is_strict) {
+                                return Some(w);
                             }
                             let prev = best_strict.get(&p).copied();
                             if prev.is_none() || (is_strict && prev == Some(false)) {
@@ -815,8 +1210,8 @@ fn index_proven_in_bounds(
                         }
                     }
                     GuardFact::Le(a, b) if curr == a => {
-                        if check_hit(b, is_strict) {
-                            return true;
+                        if let Some(w) = check_hit(b, is_strict) {
+                            return Some(w);
                         }
                         let prev = best_strict.get(&b).copied();
                         if prev.is_none() || (is_strict && prev == Some(false)) {
@@ -825,8 +1220,8 @@ fn index_proven_in_bounds(
                         }
                     }
                     GuardFact::Lt(a, b) if curr == a => {
-                        if check_hit(b, true) {
-                            return true;
+                        if let Some(w) = check_hit(b, true) {
+                            return Some(w);
                         }
                         let prev = best_strict.get(&b).copied();
                         if prev.is_none() || prev == Some(false) {
@@ -846,19 +1241,29 @@ fn index_proven_in_bounds(
                         if let AccessTarget::Array(arr_len) = target
                             && strict_upper <= arr_len
                         {
-                            return true;
+                            return Some(BoundsWitness::GuardedLtConstArray {
+                                strict_upper,
+                                arr_len,
+                                nonneg_proven: non_negative,
+                            });
                         }
                         if let AccessTarget::Slice(Some(slice)) = target
-                            && facts.iter().any(|gf| {
-                                matches!(
-                                    *gf,
-                                    GuardFact::GeConst(len_t, min_len)
-                                        if strict_upper <= min_len
-                                            && values.len_of(len_t) == Some(slice)
-                                )
-                            })
+                            && let Some(&GuardFact::GeConst(len_t, min_len)) =
+                                facts.iter().find(|gf| {
+                                    matches!(
+                                        **gf,
+                                        GuardFact::GeConst(len_t, min_len)
+                                            if strict_upper <= min_len
+                                                && values.len_of(len_t) == Some(slice)
+                                    )
+                                })
                         {
-                            return true;
+                            return Some(BoundsWitness::GuardedLtConstSlice {
+                                strict_upper,
+                                len_temp: len_t,
+                                min_len,
+                                nonneg_proven: non_negative,
+                            });
                         }
                     }
                     _ => {}
@@ -871,7 +1276,7 @@ fn index_proven_in_bounds(
         frontier = next_frontier;
     }
 
-    false
+    None
 }
 
 /// Definitions of each temp; only single-definition temps carry facts.
@@ -3379,5 +3784,114 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn witness_verifier_fails_closed_for_invalid_certificates() {
+        let interner = TypeInterner::new();
+        let pool = AmirLiteralPool::default();
+        let func = AmirFunc {
+            symbol: crate::SymbolId::new(0, 1),
+            return_type: interner.intern(ArType::Void),
+            receiver: None,
+            params: Vec::new(),
+            locals: Vec::new(),
+            temps: Vec::new(),
+            cfg: compute_cfg_edges(&[]),
+            blocks: Vec::new(),
+            block_params: Vec::new(),
+            stmts: AmirStmtTable::default(),
+        };
+        let values = Values::new(&func, &interner);
+
+        // Out-of-range array constant fails closed.
+        assert!(!verify_bounds_witness(
+            BoundsWitness::ConstInArray { k: 8, arr_len: 8 },
+            AccessTarget::Array(8),
+            &[],
+            &values,
+            &pool,
+        ));
+        // Mismatched array length fails closed.
+        assert!(!verify_bounds_witness(
+            BoundsWitness::ConstInArray { k: 1, arr_len: 16 },
+            AccessTarget::Array(8),
+            &[],
+            &values,
+            &pool,
+        ));
+        // Valid array constant passes.
+        assert!(verify_bounds_witness(
+            BoundsWitness::ConstInArray { k: 7, arr_len: 8 },
+            AccessTarget::Array(8),
+            &[],
+            &values,
+            &pool,
+        ));
+        // Guarded witness without nonneg proof fails closed.
+        assert!(!verify_bounds_witness(
+            BoundsWitness::GuardedLtConstArray {
+                strict_upper: 4,
+                arr_len: 8,
+                nonneg_proven: false,
+            },
+            AccessTarget::Array(8),
+            &[],
+            &values,
+            &pool,
+        ));
+        // Unknown slice target fails closed.
+        assert!(!verify_bounds_witness(
+            BoundsWitness::GuardedLtSlice {
+                len_temp: TempId(0),
+                nonneg_proven: true,
+            },
+            AccessTarget::Slice(None),
+            &[],
+            &values,
+            &pool,
+        ));
+    }
+
+    #[test]
+    fn bounds_proof_certificate_round_trips_and_fails_closed() {
+        let cert = BoundsProofCertificate {
+            proven_checks: 3,
+            witnesses: vec![
+                (1, BoundsWitness::ConstInArray { k: 2, arr_len: 8 }),
+                (
+                    4,
+                    BoundsWitness::GuardedLtSlice {
+                        len_temp: TempId(7),
+                        nonneg_proven: true,
+                    },
+                ),
+                (
+                    9,
+                    BoundsWitness::OffsetInductiveWindow {
+                        k: 1,
+                        bound: TempId(5),
+                        m: 2,
+                        strict_guard: true,
+                    },
+                ),
+            ],
+        };
+        let encoded = cert.encode_bytes();
+        assert_eq!(BoundsProofCertificate::decode_bytes(&encoded), Some(cert));
+
+        // Truncation fails closed.
+        assert_eq!(
+            BoundsProofCertificate::decode_bytes(&encoded[..encoded.len() - 1]),
+            None
+        );
+        // Trailing bytes fail closed.
+        let mut with_tail = encoded.clone();
+        with_tail.push(0xAA);
+        assert_eq!(BoundsProofCertificate::decode_bytes(&with_tail), None);
+        // Bad magic fails closed.
+        let mut bad_magic = encoded;
+        bad_magic[0] ^= 0xFF;
+        assert_eq!(BoundsProofCertificate::decode_bytes(&bad_magic), None);
     }
 }

@@ -150,7 +150,7 @@ fn residual(
     source: &str,
     primitive: Primitive,
     layout: DataLayout,
-) -> (AmirProgram, arandu_semantics::TypeCheckResult) {
+) -> (AmirProgram, arandu_typeck::TypeCheckResult) {
     let mut db = DatabaseImpl::new();
     db.set_target_config(layout);
     let file = db.new_file("residual.aru".into(), source.into());
@@ -190,11 +190,11 @@ fn residual(
     // integration will eventually supply this replacement before HIR lowering;
     // this test-only selection does not pretend to implement that staging.
     let program = arandu_parser::parse(source).expect("canonical parse");
-    let resolution = arandu_semantics::resolve_for_test(0, &program);
-    let mut tc = arandu_semantics::type_check(
+    let resolution = arandu_resolve::resolve_for_test(0, &program);
+    let mut tc = arandu_typeck::type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo {
+        arandu_typeck::type_checker::TargetInfo {
             pointer_width: u8::try_from(layout.pointer_width() * 8).expect("pointer bits"),
         },
     );

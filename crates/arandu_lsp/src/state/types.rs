@@ -50,6 +50,8 @@ pub struct ServerState {
     pub last_diag_fp: FxHashMap<DocumentId, ([u8; 32], Option<i32>, AnalysisRevision)>,
     /// P3: last per-item IDE diag fingerprints (DocumentId, item local key).
     pub last_item_diag_fp: FxHashMap<(DocumentId, u32, u32), [u8; 32]>,
+    /// Last Layer-1 bounds verification result `(revision, proven_checks)` per document.
+    pub(crate) last_verification: FxHashMap<DocumentId, (AnalysisRevision, usize)>,
     /// Scheduler rejections produced on the event-loop thread itself.
     ///
     /// The loop is the only consumer of the bounded job channel, so sending
@@ -87,6 +89,7 @@ impl ServerState {
             versions: FxHashMap::default(),
             last_diag_fp: FxHashMap::default(),
             last_item_diag_fp: FxHashMap::default(),
+            last_verification: FxHashMap::default(),
             deferred_rejections: VecDeque::new(),
             deferred_cancellations: VecDeque::new(),
             package_aliases: FxHashMap::default(),

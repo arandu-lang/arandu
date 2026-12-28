@@ -121,6 +121,8 @@ pub struct CliInvocation {
     pub project_flags: ProjectFlags,
     /// `--no-daemon`: build in this process even when a daemon could.
     pub no_daemon: bool,
+    /// `--machine`: emit one unified JSON envelope (`arandu.machine.v1`) on stdout.
+    pub machine: bool,
 }
 
 pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvocation {
@@ -137,6 +139,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
     let mut watch = false;
     let mut explain = None;
     let mut no_daemon = false;
+    let mut machine = false;
     let mut color = ColorChoice::Auto;
     let mut args = Vec::new();
     let mut program_args = Vec::new();
@@ -243,6 +246,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
             "-q" | "--quiet" => quiet = true,
             "--watch" => watch = true,
             "--no-daemon" => no_daemon = true,
+            "--machine" => machine = true,
             "--no-color" => {
                 color = ColorChoice::Never;
                 raw_project_flags.push(arg.clone());
@@ -355,6 +359,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
                 || s.starts_with("--target")
                 || s == "--release"
                 || s == "--size"
+                || s == "--freestanding"
                 || s == "-Oz"
                 || ((s == "--lib" || s == "--bin" || s.starts_with("--bin="))
                     && !matches!(args.get(1).map(String::as_str), Some("new" | "init")))
@@ -451,6 +456,7 @@ pub fn parse_invocation(raw_args: impl IntoIterator<Item = String>) -> CliInvoca
         data_layout,
         project_flags,
         no_daemon,
+        machine,
     }
 }
 
@@ -556,7 +562,8 @@ pub fn global_help() -> &'static str {
         "  completions Generate shell completion definitions\n",
         "  doctor     Inspect compiler toolchain and environment\n",
         "  cache      Inspect, prune, and verify compiler caches\n",
-        "  explain    Print the long-form documentation for a diagnostic code\n\n",
+        "  explain    Print the long-form documentation for a diagnostic code\n",
+        "  semver-check Compare public API surface and @Effects against a baseline\n\n",
         "Compiler Inspection (advanced):\n",
         "  lex, parse, hir, amir, graph, emit-c, emit-llvm, emit-wasm, emit-component\n",
         "  hash-file  Compute a BLAKE3 checksum for packaging\n",
@@ -575,6 +582,7 @@ pub fn global_help() -> &'static str {
         "  --vcs=auto|git|none        VCS initialization mode for new projects\n",
         "  -v, --verbose              Enable detailed progress and timing logs\n",
         "  -q, --quiet                Suppress non-error status and progress output\n",
+        "  --machine                  Emit a single unified JSON envelope (`arandu.machine.v1`) on stdout\n",
         "      --watch                Repeat package checks after source changes (check only)\n",
         "      --explain CODE         Print long-form diagnostic documentation\n",
         "  -Werror                    Promote warnings to errors (also: --warnings-as-errors)\n",
@@ -612,16 +620,19 @@ pub fn global_help() -> &'static str {
 pub fn command_help(command: &str) -> Option<&'static str> {
     match command {
         "run" => Some(
-            "Usage: arandu run [path] [-- program-args...]\n\nCompile and execute a package or .aru file. Cranelift JIT is the default; LLVM\nIR execution is experimental and requires `lli` or `clang` on PATH.\n\nOptions:\n  --opt             Optimize AMIR before execution\n  -b, --backend B   Select cranelift (default) or llvm\n  --cpu CPU         LLVM execution CPU/ISA preset (baseline|native|x86-64-v3|...)\n  --target-feature F Comma-separated ISA features (+avx2,+fma)\n  --stdlib-path DIR Override the standard library path\n  -v, --verbose     Show progress and incremental status\n  -q, --quiet       Suppress non-error status output\n\nExamples:\n  arandu run\n  arandu run -b llvm src/main.aru -- hello\n",
+            "Usage: arandu run [path] [-- program-args...]\n\nCompile and execute a package or .aru file. Cranelift JIT is the default; LLVM\nIR execution is experimental and requires `lli` or `clang` on PATH.\n\nOptions:\n  --opt             Optimize AMIR before execution\n  -b, --backend B   Select cranelift (default) or llvm\n  --cpu CPU         LLVM execution CPU/ISA preset (baseline|native|x86-64-v3|...)\n  --target-feature F Comma-separated ISA features (+avx2,+fma)\n  --stdlib-path DIR Override the standard library path\n  --no-daemon       Build and run in this process, not through the project's daemon\n  -v, --verbose     Show progress and incremental status\n  -q, --quiet       Suppress non-error status output\n  --machine         Emit a single unified JSON envelope (arandu.machine.v1) on stdout\n\nExamples:\n  arandu run\n  arandu run -b llvm src/main.aru -- hello\n",
         ),
         "build" => Some(
-            "Usage: arandu build [path] [options]\n\nCompile a package to a native executable, or to a freestanding object.\n\nOptions:\n  --release            Build with speed optimizations\n  -b, --backend B      Select cranelift (default) or llvm (release)\n  --lib                Build the package's `[targets.lib]` entry\n  --bin[=NAME]         Build the package's `[targets.bin]` entry\n  --size, -Oz          Optimize for size and strip native symbols\n  --target TRIPLE      Host, wasm32, thumbv6m-none-eabi, thumbv7em-none-eabihf, or riscv32imc-unknown-none-elf\n  --cpu CPU            Target CPU/ISA preset (baseline, native, x86-64-v2, x86-64-v3, x86-64-v4, ...)\n  --target-feature F   Comma-separated ISA feature overrides (+avx2,+fma,-bmi1)\n  --emit obj|llvm-ir|header  Write an object, LLVM IR, or a C header instead of linking\n  --crate-type staticlib  Archive a bare-metal object (`llvm-ar` or `ar`)\n  --linker-script FILE Link an ELF only with this user-supplied script\n  -o FILE              Write the selected artifact to FILE\n  --layout LAYOUT      Select host, ptr4, ptr8, or i686 layout\n  --locked             Require the lockfile to be current\n  --offline            Resolve from the local cache only\n  -v, --verbose        Show detailed build progress\n  -q, --quiet          Suppress non-error status output\n  --no-daemon          Build in this process, not in the project's daemon\n\nOn Unix, native builds run in a daemon kept per project so the next build\nstarts warm. It stops after 15 idle minutes (ARANDU_DAEMON_IDLE_SECS) or past\nARANDU_DAEMON_MAX_RSS_MB (4096). ARANDU_DAEMON=0 or a CI environment build\nin batch; ARANDU_DAEMON=1 uses the daemon under CI too.\n\nBare-metal LLVM builds publish a relocatable object. The compiler does not\ninvent Flash, RAM, or a vector table. A final ELF requires --linker-script.\n",
+            "Usage: arandu build [path] [options]\n\nCompile a package to a native executable, or to a freestanding object.\n\nOptions:\n  --release            Build with speed optimizations\n  -b, --backend B      Select cranelift (default) or llvm (release)\n  --lib                Build the package's `[targets.lib]` entry\n  --bin[=NAME]         Build the package's `[targets.bin]` entry\n  --size, -Oz          Optimize for size and strip native symbols\n  --freestanding       Reject live code requiring host I/O, allocators, coroutines, or threads\n  --target TRIPLE      Host, wasm32, thumbv6m-none-eabi, thumbv7em-none-eabihf, or riscv32imc-unknown-none-elf\n  --cpu CPU            Target CPU/ISA preset (baseline, native, x86-64-v2, x86-64-v3, x86-64-v4, ...)\n  --target-feature F   Comma-separated ISA feature overrides (+avx2,+fma,-bmi1)\n  --emit obj|llvm-ir|header  Write an object, LLVM IR, or a C header instead of linking\n  --crate-type staticlib  Archive a bare-metal object (`llvm-ar` or `ar`)\n  --linker-script FILE Link an ELF only with this user-supplied script\n  -o FILE              Write the selected artifact to FILE\n  --layout LAYOUT      Select host, ptr4, ptr8, or i686 layout\n  --locked             Require the lockfile to be current\n  --offline            Resolve from the local cache only\n  -v, --verbose        Show detailed build progress\n  -q, --quiet          Suppress non-error status output\n  --no-daemon          Build in this process, not in the project's daemon\n  --machine            Emit a single unified JSON envelope (arandu.machine.v1) on stdout\n\nOn Unix and Windows, native builds and project runs use a daemon kept per\nproject so the next invocation starts warm. It stops after 15 idle minutes\n(ARANDU_DAEMON_IDLE_SECS) or past ARANDU_DAEMON_MAX_RSS_MB (4096).\nARANDU_DAEMON=0 or a CI environment run in batch; ARANDU_DAEMON=1 uses the\ndaemon under CI too.\n\nBare-metal LLVM builds publish a relocatable object. The compiler does not\ninvent Flash, RAM, or a vector table. A final ELF requires --linker-script.\n",
         ),
         "check" => Some(
-            "Usage: arandu check [path] [options]\n\nType-check a package or source file without code generation.\n\nOptions:\n  --parallel       Check source files in parallel\n  --target TRIPLE  Select a compilation target\n  --watch          Repeat checks after source changes\n  -v, --verbose    Show progress and incremental status\n  -q, --quiet      Suppress success and status output\n",
+            "Usage: arandu check [path] [options]\n\nType-check a package or source file without code generation.\n\nOptions:\n  --parallel       Check source files in parallel\n  --target TRIPLE  Select a compilation target\n  --watch          Repeat checks after source changes\n  -v, --verbose    Show progress and incremental status\n  -q, --quiet      Suppress success and status output\n  --machine        Emit a single unified JSON envelope (arandu.machine.v1) on stdout\n",
         ),
         "test" => Some(
-            "Usage: arandu test [package-path] [options]\n\nOptions:\n  --list                  List tests without running them\n  --doc                   Include documentation tests\n  --filter TEXT           Select tests containing this literal text\n  --exact ID              Select one canonical test id\n  --jobs N                Run up to N tests concurrently\n  --timeout SECONDS       Set the per-test timeout\n  --seed N                Set the deterministic test seed\n  --format FORMAT         human, json, or junit\n  --output PATH           Write structured output to a file\n  --fail-fast             Stop after the first failure\n\nExamples:\n  arandu test\n  arandu test --filter parser\n  arandu test --format=json --output results.json\n",
+            "Usage: arandu test [package-path] [options]\n\nOptions:\n  --list                  List tests without running them\n  --doc                   Include documentation tests\n  --filter TEXT           Select tests containing this literal text\n  --exact ID              Select one canonical test id\n  --jobs N                Run up to N tests concurrently\n  --timeout SECONDS       Set the per-test timeout\n  --seed N                Set the deterministic test seed\n  --format FORMAT         human, json, or junit\n  --output PATH           Write structured output to a file\n  --fail-fast             Stop after the first failure\n  --no-cache              Re-run hermetic tests even when cached in ARANCAS\n\nExamples:\n  arandu test\n  arandu test --filter parser\n  arandu test --format=json --output results.json\n",
+        ),
+        "semver-check" => Some(
+            "Usage: arandu semver-check [package-path] [--baseline FILE] [--write-baseline FILE]\n\nExtract and compare a package's public API surface (canonical IDs, signatures,\nand @Effects guarantees) against a JSON baseline snapshot.\n",
         ),
         "bench" => Some(
             "Usage: arandu bench [package-path] [options]\n\nOptions:\n  --list                    List benchmarks\n  --filter TEXT             Select benchmarks by literal substring\n  --exact ID                Select a canonical benchmark id\n  --warmup SECONDS          Set warmup duration\n  --measurement-time SEC    Set measurement duration\n  --samples N               Set sample count (10..10000)\n  --timeout SECONDS         Set the per-case timeout\n  --format FORMAT           human or json\n  --output PATH             Write structured output to a file\n  --save-baseline NAME      Save a named baseline\n  --compare NAME            Compare with a named baseline (alias: --baseline)\n  --strict                  Fail on policy regressions (requires --compare)\n  --dry-run                 Report the comparison without failing\n  --max-regression PCT      Allowed regression floor (requires --compare)\n  --noise-threshold PCT     Ignore differences below this noise floor\n",

@@ -146,7 +146,7 @@ fn serve_connection(
             let _ = write_frame(&mut stream, &Response::Mismatch);
             true
         }
-        Request::Build { .. } => {
+        Request::Build { .. } | Request::Run { .. } => {
             let _ = write_frame(&mut stream, &Response::Unsupported);
             false
         }

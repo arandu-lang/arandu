@@ -320,7 +320,7 @@ impl StructFields {
 }
 
 /// Decoupled metadata provider to resolve struct fields and generic parameters.
-pub trait StructLayoutProvider {
+pub trait StructLayoutProvider: Sync {
     fn get_struct_fields(&self, struct_id: SymbolId) -> Option<&StructFields>;
     fn get_generic_params(&self, struct_id: SymbolId) -> Option<&[SymbolId]>;
     fn get_enum_variants(&self, enum_id: SymbolId) -> Option<Vec<EnumPayloadShape>>;

@@ -300,6 +300,7 @@ fn validate_mutability(checker: &mut TypeChecker<'_>, place: &arandu_parser::Pla
         && let Some(symbol_id) = symbol_id_opt
         && checker.symbols.get(symbol_id).kind == crate::SymbolKind::StaticMut
     {
+        checker.record_observed_effect(arandu_middle::EffectFlags::MUTATES_ARG, place.span);
         if !checker.ctx.is_in_unsafe() {
             checker.diagnostics.push(
                 crate::Diagnostic::error(
@@ -317,6 +318,7 @@ fn validate_mutability(checker: &mut TypeChecker<'_>, place: &arandu_parser::Pla
         if let Some(symbol_id) = symbol_id_opt {
             let symbol = checker.symbols.get(symbol_id);
             if symbol.kind == crate::SymbolKind::StaticMut {
+                checker.record_observed_effect(arandu_middle::EffectFlags::MUTATES_ARG, place.span);
                 if !checker.ctx.is_in_unsafe() {
                     let diag = crate::Diagnostic::error(
                         crate::DiagCode::O017StaticMutRequiresUnsafe,
@@ -394,6 +396,10 @@ fn validate_mutability(checker: &mut TypeChecker<'_>, place: &arandu_parser::Pla
         if let arandu_parser::PlaceSuffix::Deref { span } = suffix {
             match checker.resolve(current_ty_id) {
                 ArType::RefMut(inner) | ArType::Ptr(inner) => {
+                    checker.record_observed_effect(
+                        arandu_middle::EffectFlags::MUTATES_ARG,
+                        place.span,
+                    );
                     is_mutable = true;
                     current_ty_id = inner;
                 }
@@ -427,6 +433,10 @@ fn validate_mutability(checker: &mut TypeChecker<'_>, place: &arandu_parser::Pla
         while check_id != peeled_id {
             match checker.resolve(check_id) {
                 ArType::RefMut(inner) | ArType::Ptr(inner) => {
+                    checker.record_observed_effect(
+                        arandu_middle::EffectFlags::MUTATES_ARG,
+                        place.span,
+                    );
                     is_mutable = true;
                     check_id = inner;
                 }
@@ -457,6 +467,16 @@ fn validate_mutability(checker: &mut TypeChecker<'_>, place: &arandu_parser::Pla
                     return;
                 }
                 ArType::MutSlice(inner) | ArType::Ptr(inner) => {
+                    if matches!(&actual_base_ty, ArType::Ptr(_))
+                        || symbol_id_opt.is_some_and(|s| {
+                            checker.symbols.get(s).kind == crate::SymbolKind::Param
+                        })
+                    {
+                        checker.record_observed_effect(
+                            arandu_middle::EffectFlags::MUTATES_ARG,
+                            place.span,
+                        );
+                    }
                     is_mutable = true;
                     current_ty_id = *inner;
                 }

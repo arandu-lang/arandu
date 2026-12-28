@@ -73,7 +73,7 @@ pub fn item_doc(
     if doc_lines.is_empty() {
         for decl_id in &program.decls {
             let decl = program.pool.decl(*decl_id);
-            if let Some(key) = arandu_semantics::primary_def_key(decl) {
+            if let Some(key) = arandu_typeck::primary_def_key(decl) {
                 if signatures.resolved.definitions.get(&key) == Some(&item_sym) {
                     if let Some(lines) = resolution.docs.get(&NodeKey::from(decl.span())) {
                         doc_lines = lines.clone();

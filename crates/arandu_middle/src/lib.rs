@@ -16,6 +16,7 @@
 pub mod alias_metadata;
 pub mod amir;
 pub mod amir_validate;
+pub mod canonical_id;
 pub mod cfg;
 
 pub mod ctfe;
@@ -33,6 +34,7 @@ pub mod ops;
 pub mod package;
 pub mod remarks;
 pub mod resolved;
+pub mod runtime_requirements;
 pub mod symbol_mangling;
 pub mod symbol_table;
 pub mod target;

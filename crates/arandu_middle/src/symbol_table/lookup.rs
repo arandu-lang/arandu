@@ -115,6 +115,63 @@ impl super::SymbolTable {
         table
     }
 
+    /// A copy stripped of dense non-synthetic body local symbols (`local_id >= body_from`)
+    /// so signature/context tables remain invariant when a function body gains or loses `let`s.
+    #[must_use]
+    pub fn declaration_surface_copy(&self, body_from: u32) -> Self {
+        let mut table = self.clone();
+        let keep_len = (body_from as usize).min(table.symbols.len());
+        table.symbols.truncate(keep_len);
+        let file_id = table.file_id;
+        let is_kept =
+            |id: SymbolId| id.file_id != file_id || id.is_synthetic() || id.local_id.0 < body_from;
+        for scope in &mut table.scopes {
+            scope.symbols.retain(|&id| is_kept(id));
+        }
+        table
+    }
+
+    /// Extends a declaration-surface table (`symbols.len() <= body_from`) with a
+    /// single item's own body local symbols placed densely at `body_from + i`,
+    /// preserving the dense `id.local_id.0 == idx` invariant.
+    ///
+    /// Distinct source `scope` IDs are remapped deterministically in first-seen
+    /// order onto fresh scopes parented to `global_scope_id` so block scopes
+    /// added in other items never shift this item's scope IDs.
+    #[must_use]
+    pub fn with_item_body_locals(
+        &self,
+        body_from: u32,
+        own_body_symbols: &[&Symbol],
+        mut map_span: impl FnMut(&Symbol) -> crate::Span,
+    ) -> Self {
+        let mut table = self.declaration_surface_copy(body_from);
+        let global = table.global_scope_id;
+        let mut scope_remap = rustc_hash::FxHashMap::<ScopeId, ScopeId>::default();
+        for (idx, source) in own_body_symbols.iter().enumerate() {
+            let local = body_from.saturating_add(idx as u32);
+            let id = SymbolId::new(table.file_id, local);
+            let scope = if source.scope == global {
+                global
+            } else {
+                *scope_remap
+                    .entry(source.scope)
+                    .or_insert_with(|| table.new_scope(global))
+            };
+            debug_assert_eq!(table.symbols.len(), local as usize);
+            table.symbols.push(Symbol {
+                id,
+                name: source.name.clone(),
+                kind: source.kind,
+                span: map_span(source),
+                scope,
+                visibility: source.visibility,
+                lang_item: source.lang_item,
+            });
+        }
+        table
+    }
+
     /// Whether `id` is one of the symbols [`Self::iter_own`] yields.
     #[must_use]
     pub fn owns(&self, id: SymbolId) -> bool {

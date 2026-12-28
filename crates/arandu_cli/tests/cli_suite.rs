@@ -39,6 +39,9 @@ mod cli_cgu_incremental;
 #[path = "cli_suite/cli_daemon.rs"]
 mod cli_daemon;
 
+#[path = "cli_suite/cli_machine.rs"]
+mod cli_machine;
+
 #[path = "cli_suite/cli_color_handling.rs"]
 mod cli_color_handling;
 

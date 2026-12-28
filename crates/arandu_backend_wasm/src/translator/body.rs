@@ -73,12 +73,16 @@ impl FuncTranslator<'_> {
             AmirStmt::Destroy(place) => {
                 self.emit_destroy(place);
             }
-            AmirStmt::ArenaRewind(_) => {
-                // Wasm currently shares `GLOBAL_HEAP_PTR` between `ArenaAlloc`
-                // and general aggregate/heap allocations; rewinding it inside a
-                // loop would reclaim live non-arena allocations from the same
-                // iteration. Keep rewind a no-op until Wasm has a disjoint
-                // task-arena region.
+            AmirStmt::ArenaRewind(op) => {
+                let i64_ty = self
+                    .interner
+                    .intern(arandu_middle::types::ArType::Primitive(
+                        arandu_middle::types::Primitive::I64,
+                    ));
+                self.emit_operand(op, i64_ty);
+                self.code.push(Instruction::I32WrapI64);
+                self.code
+                    .push(Instruction::GlobalSet(crate::memory::GLOBAL_TASK_ARENA_PTR));
             }
             AmirStmt::VectorStoreUnaligned { dest, value } => {
                 let value_ty = self.operand_arity_ty(value);

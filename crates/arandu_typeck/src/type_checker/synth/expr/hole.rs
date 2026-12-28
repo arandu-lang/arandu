@@ -80,6 +80,15 @@ pub(super) fn synth_hole(
     if args.is_some() {
         checker.record_expr_type(name, callee_ty);
     }
+    let mut flow_facts: Vec<SmolStr> = Vec::new();
+    for fact in &checker.active_flow_facts {
+        if !flow_facts.contains(fact) {
+            flow_facts.push(fact.clone());
+            if flow_facts.len() >= 6 {
+                break;
+            }
+        }
+    }
     let scope = checker.resolved.hole_scopes.get(&name_span.into()).copied();
     checker
         .infer
@@ -89,6 +98,8 @@ pub(super) fn synth_hole(
             goal,
             reason,
             scope,
+            declared_effects: checker.current_declared_effects,
+            flow_facts,
         });
     goal
 }

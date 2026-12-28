@@ -292,6 +292,13 @@ impl BuildSession {
         std::mem::take(&mut self.superseded)
     }
 
+    /// Path of the native artifact most recently published by this session.
+    pub(crate) fn published_path(&self) -> Option<&Path> {
+        self.published
+            .as_ref()
+            .map(artifact::ArtifactIdentity::path)
+    }
+
     pub(crate) fn build(&mut self) -> CliResult {
         self.refresh()?;
         // The log reports this build only; a long-lived session must not
@@ -536,6 +543,21 @@ impl BuildSession {
             None => &artifacts.amir,
         };
 
+        if flags.freestanding || plan.embedded.is_some() {
+            let target_label = flags
+                .target
+                .as_deref()
+                .or_else(|| plan.embedded.map(|e| e.triple()))
+                .unwrap_or("freestanding");
+            crate::pipeline::validate_freestanding_requirements(
+                amir,
+                type_check.symbols.as_ref(),
+                type_check.type_info.as_ref(),
+                target_label,
+                &filepath,
+            )?;
+        }
+
         if is_wasm {
             return build_emit::emit_wasm_artifact(
                 flags,
@@ -551,6 +573,11 @@ impl BuildSession {
             );
         }
         if is_llvm || plan.stop == LlvmStop::Header {
+            let instances = arandu_query::runtime::runtime_program(db, file)
+                .instances
+                .clone();
+            let (seed_attrs, _) =
+                arandu_query::runtime::collect_program_opt_summaries(db, &instances);
             return build_emit::emit_llvm_artifact(
                 flags,
                 ctx,
@@ -563,6 +590,7 @@ impl BuildSession {
                 type_check,
                 amir,
                 &artifacts.docs,
+                Some(&seed_attrs),
             );
         }
         build_emit::emit_native_artifact(

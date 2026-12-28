@@ -6,22 +6,40 @@ use crate::{ArandCompilerDb, SourceFile};
 use arandu_base::AstId;
 use arandu_middle::{Span, SymbolId};
 use arandu_resolve::ResolvedNames;
-use arandu_semantics::TypeCheckResult;
 use arandu_typeck::type_checker::info::ItemPlacement;
+use arandu_typeck::TypeCheckResult;
 use std::sync::Arc;
 
 /// [`super::declaration_signatures`] without positions: the tables keyed by
 /// source position are empty, the symbols of this file carry the
 /// `Span::new(0, 0, 0)` placeholder, and the declaration diagnostics are left
-/// to [`item_context`]. A body edit that moves later items leaves it equal.
+/// to [`item_context`]. Non-synthetic body locals (`>= body_from`) are also
+/// stripped so adding or removing `let` bindings in any body preserves early
+/// cutoff for this query and sibling items (RFC 0042 §8.13).
 #[salsa::tracked]
 #[tracing::instrument(level = "trace", target = "arandu_query", skip(db), fields(
     query = "signature_context", file = ?file.file_id(db),
 ))]
 pub fn signature_context(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<TypeCheckResult> {
-    HashEq::new(without_positions(
-        super::signatures::declaration_signatures(db, file),
-    ))
+    let body_from = crate::passes::resolved_headers(db, file)
+        .declarations
+        .symbols
+        .iter_own()
+        .filter(|symbol| !symbol.id.is_synthetic())
+        .count() as u32;
+    let file_id = *file.file_id(db);
+    let mut result = without_positions(super::signatures::declaration_signatures(db, file));
+    let is_body_local =
+        |id: SymbolId| id.file_id == file_id && !id.is_synthetic() && id.local_id.0 >= body_from;
+    result.symbols = Arc::new(result.symbols.declaration_surface_copy(body_from));
+    Arc::make_mut(&mut result.resolved)
+        .mutable_symbols
+        .retain(|&id| !is_body_local(id));
+    result
+        .type_info_mut()
+        .decl_types
+        .retain(|&id, _| !is_body_local(id));
+    HashEq::new(result)
 }
 
 /// The symbols the typing of `item_sym` reaches in its file's signature
@@ -204,7 +222,11 @@ pub fn item_context(
     }
     let context = signature_context(db, file);
     let mut checked = (**context).clone();
-    let input = super::local_typing::item_typing_input(db, file, item_sym);
+    let input = if at.body_locals.is_some() {
+        super::local_typing::item_typing_input(db, file, item_sym).as_ref()
+    } else {
+        None
+    };
     // The item reads only what its own typing names and what that reaches
     // (INC.3a): a signature of the file or its imports that the item never
     // reaches leaves its context equal.

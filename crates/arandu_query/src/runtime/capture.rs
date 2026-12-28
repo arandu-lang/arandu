@@ -42,7 +42,7 @@ pub(super) fn closure_function_hir(
 pub(super) fn import_synthetic_captures(
     db: &dyn ArandCompilerDb,
     key: &FunctionInstance,
-    checked: &mut arandu_semantics::TypeCheckResult,
+    checked: &mut arandu_typeck::TypeCheckResult,
     fingerprint: &mut blake3::Hasher,
 ) {
     let mut files = Vec::new();

@@ -1785,3 +1785,106 @@ fn inlining_shared_epilogue_multi_def_temp0_preserves_ssa() {
     crate::verify::verify_ssa(&program.funcs[0])
         .expect("inlined shared-epilogue multi-def caller must preserve strict SSA");
 }
+
+#[test]
+fn task_arena_callee_inlines_into_sync_but_not_suspending_caller() {
+    let interner = TypeInterner::new();
+    let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+    let ptr_ty = interner.intern(ArType::Ptr(int_ty));
+    let mk_temp = |id: u32, ty| AmirTemp {
+        id: TempId(id),
+        ty,
+        is_copy: true,
+        is_nullable: false,
+        span: crate::Span::new(0, 0, 0),
+    };
+
+    let mut pool = AmirLiteralPool::default();
+    let c7 = pool.intern_int("7");
+
+    let callee = make_func(
+        80,
+        vec![(
+            vec![
+                AmirStmt::Assign {
+                    lhs: TempId(1),
+                    rhs: AmirRvalue::ArenaCheckpoint,
+                },
+                AmirStmt::Assign {
+                    lhs: TempId(2),
+                    rhs: AmirRvalue::ArenaAlloc {
+                        size: 16,
+                        align: 8,
+                        payload_ty: int_ty,
+                    },
+                },
+                AmirStmt::ArenaRewind(AmirOperand::Copy(TempId(1))),
+                AmirStmt::Assign {
+                    lhs: TempId(0),
+                    rhs: AmirRvalue::Use(AmirOperand::Constant(AmirConstant::Pool(c7))),
+                },
+            ],
+            AmirTerminator::Return,
+        )],
+        vec![mk_temp(0, int_ty), mk_temp(1, int_ty), mk_temp(2, ptr_ty)],
+        vec![],
+    );
+
+    let call = AmirStmt::Call {
+        lhs: Some(TempId(0)),
+        callee: AmirOperand::FunctionRef(SymbolId::new(0, 80)),
+        args: smallvec::smallvec![],
+        return_borrow: None,
+    };
+
+    let caller_sync = make_func(
+        81,
+        vec![(vec![call.clone()], AmirTerminator::Return)],
+        vec![mk_temp(0, int_ty)],
+        vec![],
+    );
+
+    let caller_async = make_func(
+        82,
+        vec![
+            (
+                vec![call],
+                AmirTerminator::Suspend {
+                    future: AmirOperand::Constant(AmirConstant::Nil),
+                    resume: BlockId::from_usize(1),
+                    args: vec![],
+                },
+            ),
+            (vec![AmirStmt::Nop], AmirTerminator::Return),
+        ],
+        vec![mk_temp(0, int_ty)],
+        vec![],
+    );
+
+    let mut program = AmirProgram {
+        funcs: vec![caller_sync, caller_async, callee],
+        literal_pool: pool,
+        extern_funcs: FxHashMap::default(),
+        debug_bindings: vec![],
+        debug_blocks: vec![],
+        statics: vec![],
+    };
+
+    assert_eq!(inline_leaf_functions(&mut program), 1);
+    assert!(
+        !program.funcs[0]
+            .stmts
+            .payloads
+            .iter()
+            .any(|s| matches!(s, AmirStmt::Call { .. })),
+        "sync caller must inline TaskArena callee"
+    );
+    assert!(
+        program.funcs[1]
+            .stmts
+            .payloads
+            .iter()
+            .any(|s| matches!(s, AmirStmt::Call { .. })),
+        "suspending caller must NOT inline TaskArena callee"
+    );
+}

@@ -135,11 +135,11 @@ pub(super) fn lower_scalar_function(
         let mut source_span = None;
         let mut prerequisite_diagnostics = Vec::new();
         program.for_each_decl_recursive(|_, declaration| {
-            if arandu_semantics::primary_def_key(declaration)
+            if arandu_typeck::primary_def_key(declaration)
                 .and_then(|key| initial.resolved.definitions.get(&key))
                 == Some(&symbol)
             {
-                source_span = Some(arandu_semantics::item_source_span(declaration));
+                source_span = Some(arandu_typeck::item_source_span(declaration));
             }
         });
         if let Some(span) = source_span {
@@ -170,7 +170,7 @@ pub(super) fn lower_scalar_function(
                 );
             }
         }
-        let mut checked = arandu_semantics::check_item_body_only(
+        let mut checked = arandu_typeck::check_item_body_only(
             &initial,
             program,
             symbol,
@@ -199,11 +199,11 @@ pub(super) fn lower_scalar_function(
         let mut checked = (*item).clone();
         let mut span = None;
         program.for_each_decl_recursive(|_, declaration| {
-            if arandu_semantics::primary_def_key(declaration)
+            if arandu_typeck::primary_def_key(declaration)
                 .and_then(|key| checked.resolved.definitions.get(&key))
                 == Some(&symbol)
             {
-                span = Some(arandu_semantics::item_source_span(declaration));
+                span = Some(arandu_typeck::item_source_span(declaration));
             }
         });
         let span = span.ok_or(BuildFailure::MissingFunction)?;

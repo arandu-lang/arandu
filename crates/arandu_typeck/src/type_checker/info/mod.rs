@@ -22,7 +22,7 @@ mod merge;
 mod query;
 mod translate;
 
-pub use merge::{ItemPlacement, PlacedSegment};
+pub use merge::{BodyLocalPlacement, ItemPlacement, PlacedSegment};
 pub use translate::{import_closures, reintern_type_cached, translate_type};
 
 #[derive(Debug, Clone, PartialEq)]

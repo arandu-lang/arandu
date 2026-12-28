@@ -24,6 +24,9 @@ pub(super) fn compiler_artifact_path(
         CompilerArtifactKind::Air => "current.air",
         CompilerArtifactKind::Amir => "current.amir",
         CompilerArtifactKind::Ameta => "current.ameta",
+        CompilerArtifactKind::Proof => "current.proof",
+        CompilerArtifactKind::CguObject => "current.o",
+        CompilerArtifactKind::TestResult => "current.testres",
     };
     incremental_dir
         .join(COMPILER_ARTIFACT_DIRECTORY)

@@ -141,7 +141,7 @@ pub fn ctfe_root_amir<'db>(
         let mut body = None;
         let mut initializer = None;
         program.for_each_decl_recursive(|_, declaration| {
-            if arandu_semantics::primary_def_key(declaration)
+            if arandu_typeck::primary_def_key(declaration)
                 .and_then(|key| declared.resolved.definitions.get(&key))
                 == Some(&owner)
             {

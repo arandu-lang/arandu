@@ -266,6 +266,7 @@ pub fn inline_leaf_functions_with_budget_and_remarks(
 
             // One scan per round: every eligible call site of this caller.
             let caller = &program.funcs[caller_idx];
+            let caller_has_suspend = cost::func_has_suspend(caller);
             let caller_name = symbols
                 .and_then(|s| s.try_get(caller_sym))
                 .map(|def| def.name.clone());
@@ -309,6 +310,43 @@ pub fn inline_leaf_functions_with_budget_and_remarks(
                         continue;
                     }
                     if let Some(&(callee_idx, base_cost)) = eligible.get(callee_sym) {
+                        if caller_has_suspend
+                            && cost::func_uses_task_arena_ops(&program.funcs[callee_idx])
+                        {
+                            if let Some(collector) = remarks.as_deref_mut()
+                                && recorded_misses.insert((
+                                    caller_sym,
+                                    *callee_sym,
+                                    "suspend_task_arena",
+                                ))
+                            {
+                                let callee_name = symbols
+                                    .and_then(|s| s.try_get(*callee_sym))
+                                    .map(|d| d.name.clone())
+                                    .unwrap_or_else(|| smol_str::SmolStr::new_static("<fn>"));
+                                collector.record_missed(
+                                    "inlining",
+                                    caller_span,
+                                    Some(caller_sym),
+                                    caller_name.clone(),
+                                    format!(
+                                        "caller suspends and callee `{callee_name}` uses TaskArena"
+                                    ),
+                                    Some(program.funcs[callee_idx].stmts.len() as u32),
+                                    Some(leaf_budget as u32),
+                                    smallvec![
+                                        ("callee", MetricValue::Text(callee_name)),
+                                        (
+                                            "reason",
+                                            MetricValue::Text(smol_str::SmolStr::new_static(
+                                                "suspend_task_arena"
+                                            ))
+                                        ),
+                                    ],
+                                );
+                            }
+                            continue;
+                        }
                         let cost = call_site_effective_cost(base_cost, args);
                         candidates.push((
                             cost,

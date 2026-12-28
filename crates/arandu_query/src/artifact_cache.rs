@@ -19,6 +19,9 @@ pub enum CompilerArtifactKind {
     Air = 1,
     Amir = 2,
     Ameta = 3,
+    Proof = 4,
+    CguObject = 5,
+    TestResult = 6,
 }
 
 impl CompilerArtifactKind {
@@ -28,6 +31,9 @@ impl CompilerArtifactKind {
             Self::Air => "air",
             Self::Amir => "amir",
             Self::Ameta => "ameta",
+            Self::Proof => "proof",
+            Self::CguObject => "o",
+            Self::TestResult => "testres",
         }
     }
 
@@ -36,6 +42,9 @@ impl CompilerArtifactKind {
             1 => Ok(Self::Air),
             2 => Ok(Self::Amir),
             3 => Ok(Self::Ameta),
+            4 => Ok(Self::Proof),
+            5 => Ok(Self::CguObject),
+            6 => Ok(Self::TestResult),
             other => Err(ArtifactDecodeError::UnknownKind(other)),
         }
     }
@@ -206,6 +215,9 @@ mod tests {
             CompilerArtifactKind::Air,
             CompilerArtifactKind::Amir,
             CompilerArtifactKind::Ameta,
+            CompilerArtifactKind::Proof,
+            CompilerArtifactKind::CguObject,
+            CompilerArtifactKind::TestResult,
         ] {
             let encoded = encode_compiler_artifact(kind, input, b"canonical payload");
             let decoded = decode_compiler_artifact(&encoded, kind).unwrap();
@@ -224,6 +236,14 @@ mod tests {
         );
         assert!(matches!(
             decode_compiler_artifact(&encoded, CompilerArtifactKind::Air),
+            Err(ArtifactDecodeError::WrongKind { .. })
+        ));
+        assert!(matches!(
+            decode_compiler_artifact(&encoded, CompilerArtifactKind::Proof),
+            Err(ArtifactDecodeError::WrongKind { .. })
+        ));
+        assert!(matches!(
+            decode_compiler_artifact(&encoded, CompilerArtifactKind::CguObject),
             Err(ArtifactDecodeError::WrongKind { .. })
         ));
         *encoded.last_mut().unwrap() ^= 1;

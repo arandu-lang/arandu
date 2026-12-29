@@ -111,7 +111,7 @@ pub fn lower_to_amir_with_layout(
     )
 }
 
-/// Lower against the complete target layout and an explicit [`ContractMode`].
+/// Lower against the complete target layout and an explicit [`arandu_base::lang::ContractMode`].
 pub fn lower_to_amir_with_layout_and_contracts(
     tc: &mut TypeCheckResult,
     hir: &HirProgram,

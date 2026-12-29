@@ -67,7 +67,7 @@ pub fn lower_function_unit(
     )
 }
 
-/// Lower one concrete function using an explicit [`ContractMode`].
+/// Lower one concrete function using an explicit [`arandu_base::lang::ContractMode`].
 pub fn lower_function_unit_with_contracts(
     tc: &TypeCheckResult,
     hir: &HirProgram,

@@ -52,7 +52,7 @@ fn decode_semantic_tokens(data: &[u64]) -> Vec<(u32, u32, u32, u32)> {
     let mut line = 0u32;
     let mut col = 0u32;
     let mut out = Vec::new();
-    for chunk in data.chunks_exact(5) {
+    for chunk in data.as_chunks::<5>().0 {
         let dl = chunk[0] as u32;
         let dc = chunk[1] as u32;
         let len = chunk[2] as u32;

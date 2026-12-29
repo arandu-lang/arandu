@@ -334,6 +334,7 @@ fn match_vectorizable_loop(
     let mut body_defs: FxHashMap<TempId, AmirRvalue> = FxHashMap::default();
     let mut body_stores: Vec<(AmirPlace, AmirOperand)> = Vec::new();
     let mut stored_locals: FxHashSet<LocalId> = FxHashSet::default();
+    let mut whole_stored_locals: FxHashSet<LocalId> = FxHashSet::default();
     for stmt in func.block_stmts(body) {
         match stmt {
             AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {}
@@ -370,6 +371,9 @@ fn match_vectorizable_loop(
             }
             AmirStmt::Store { lhs, rhs } => {
                 stored_locals.insert(lhs.local);
+                if lhs.projections.is_empty() {
+                    whole_stored_locals.insert(lhs.local);
+                }
                 body_stores.push((lhs.clone(), *rhs));
             }
             _ => return None,
@@ -423,7 +427,7 @@ fn match_vectorizable_loop(
             &body_defs,
             &header_defs,
             &loop_defs,
-            &stored_locals,
+            &whole_stored_locals,
             alias,
             interner,
         )?
@@ -502,7 +506,7 @@ fn match_elementwise_kernel(
                 func,
                 interner,
             )?;
-            if !is_slice_source_disjoint(&src, dst_local, store_place, func, alias) {
+            if !is_slice_source_safe_for_dst(&src, dst_local, store_place, func, alias) {
                 return None;
             }
             Some(LoopKernel::Elementwise {
@@ -546,8 +550,8 @@ fn match_elementwise_kernel(
             );
             match (left_load, right_load) {
                 (Some(s1), Some(s2)) => {
-                    if !is_slice_source_disjoint(&s1, dst_local, store_place, func, alias)
-                        || !is_slice_source_disjoint(&s2, dst_local, store_place, func, alias)
+                    if !is_slice_source_safe_for_dst(&s1, dst_local, store_place, func, alias)
+                        || !is_slice_source_safe_for_dst(&s2, dst_local, store_place, func, alias)
                     {
                         return None;
                     }
@@ -562,7 +566,7 @@ fn match_elementwise_kernel(
                     })
                 }
                 (Some(s1), None) => {
-                    if !is_slice_source_disjoint(&s1, dst_local, store_place, func, alias)
+                    if !is_slice_source_safe_for_dst(&s1, dst_local, store_place, func, alias)
                         || !is_loop_invariant_operand(right, loop_defs)
                     {
                         return None;
@@ -581,7 +585,7 @@ fn match_elementwise_kernel(
                     })
                 }
                 (None, Some(s2)) => {
-                    if !is_slice_source_disjoint(&s2, dst_local, store_place, func, alias)
+                    if !is_slice_source_safe_for_dst(&s2, dst_local, store_place, func, alias)
                         || !is_loop_invariant_operand(left, loop_defs)
                     {
                         return None;
@@ -621,7 +625,7 @@ fn match_int_reduction_kernel(
     interner: &TypeInterner,
 ) -> Option<LoopKernel> {
     let shape = match interner.resolve(acc_ty) {
-        ArType::Primitive(Primitive::I32) => VectorType::I32x4,
+        ArType::Primitive(Primitive::Int | Primitive::I32) => VectorType::I32x4,
         ArType::Primitive(Primitive::I64) => VectorType::I64x2,
         _ => return None,
     };
@@ -675,8 +679,9 @@ fn match_slice_load(
     match peel_use_map(tid, body_defs)? {
         AmirRvalue::Load(place) => {
             let slice_ty = func.locals.get(place.local.as_usize())?.ty;
-            let ArType::Slice(elem_ty) = interner.resolve(slice_ty) else {
-                return None;
+            let elem_ty = match interner.resolve(slice_ty) {
+                ArType::Slice(elem) | ArType::MutSlice(elem) => elem,
+                _ => return None,
             };
             if elem_ty != expected_elem_ty
                 || !is_in_bounds_iv_index(&place.projections, iv_temp, body_defs)
@@ -704,8 +709,9 @@ fn match_slice_load(
                 && !stored_locals.contains(&place.local)
             {
                 let slice_ty = func.locals.get(place.local.as_usize())?.ty;
-                let ArType::Slice(elem_ty) = interner.resolve(slice_ty) else {
-                    return None;
+                let elem_ty = match interner.resolve(slice_ty) {
+                    ArType::Slice(elem) | ArType::MutSlice(elem) => elem,
+                    _ => return None,
                 };
                 if elem_ty == expected_elem_ty {
                     return Some(SliceSource::Local {
@@ -716,8 +722,9 @@ fn match_slice_load(
             }
             if is_loop_invariant_operand(base, loop_defs) {
                 let slice_ty = func.temps.get(base_tid.as_usize())?.ty;
-                let ArType::Slice(elem_ty) = interner.resolve(slice_ty) else {
-                    return None;
+                let elem_ty = match interner.resolve(slice_ty) {
+                    ArType::Slice(elem) | ArType::MutSlice(elem) => elem,
+                    _ => return None,
                 };
                 if elem_ty == expected_elem_ty {
                     return Some(SliceSource::Operand {
@@ -730,6 +737,21 @@ fn match_slice_load(
         }
         _ => None,
     }
+}
+
+fn is_slice_source_safe_for_dst(
+    src: &SliceSource,
+    dst_local: LocalId,
+    dst_place: &AmirPlace,
+    func: &AmirFunc,
+    alias: &PlaceAliasAnalysis,
+) -> bool {
+    // Exact same-local, same-index elementwise update (`dst[i] = dst[i] op rhs`)
+    // has zero loop-carried dependence and is safe to vectorize in place.
+    if matches!(src, SliceSource::Local { local, .. } if *local == dst_local) {
+        return true;
+    }
+    is_slice_source_disjoint(src, dst_local, dst_place, func, alias)
 }
 
 fn is_slice_source_disjoint(
@@ -968,7 +990,7 @@ fn operand_temp(op: &AmirOperand) -> Option<TempId> {
 fn vector_shape_for_elem(elem_ty: TypeId, interner: &TypeInterner) -> Option<VectorType> {
     match interner.resolve(elem_ty) {
         ArType::Primitive(Primitive::F32) => Some(VectorType::F32x4),
-        ArType::Primitive(Primitive::I32) => Some(VectorType::I32x4),
+        ArType::Primitive(Primitive::Int | Primitive::I32) => Some(VectorType::I32x4),
         ArType::Primitive(Primitive::F64) => Some(VectorType::F64x2),
         ArType::Primitive(Primitive::I64) => Some(VectorType::I64x2),
         _ => None,
@@ -2376,6 +2398,384 @@ mod tests {
                 ..
             }
         )));
+        let errs = validate_amir_func(&func, &symbols, &interner);
+        assert!(errs.is_empty(), "validation errors: {errs:?}");
+    }
+
+    #[test]
+    fn vectorizes_in_place_mut_slice_int_update() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let mut_slice_ty = interner.intern(ArType::MutSlice(int_ty));
+        let span = Span::new(1, 0, 0);
+        let mut symbols = SymbolTable::new(0);
+        let sym = arandu_middle::SymbolId::new(1, 1);
+        symbols.imported_symbols_mut().insert(
+            sym,
+            arandu_middle::symbol_table::Symbol {
+                id: sym,
+                name: "in_place_add".into(),
+                kind: arandu_middle::symbol_table::SymbolKind::Func,
+                span,
+                scope: arandu_middle::symbol_table::ScopeId(0),
+                visibility: arandu_middle::Visibility::Public,
+                lang_item: None,
+            },
+        );
+
+        let mut pool = AmirLiteralPool::default();
+        let c0 = pool.intern(AmirLiteralEntry::Int("0".into()));
+        let c1 = pool.intern(AmirLiteralEntry::Int("1".into()));
+        let c7 = pool.intern(AmirLiteralEntry::Int("7".into()));
+
+        let locals = vec![AmirLocal {
+            id: LocalId::from_usize(0),
+            symbol: None,
+            ty: mut_slice_ty,
+            is_memory: true,
+            span,
+            use_span: None,
+        }];
+        let mut temps = Vec::new();
+        let mut mk = |ty: TypeId| {
+            let id = TempId::from_usize(temps.len());
+            temps.push(AmirTemp {
+                id,
+                ty,
+                is_copy: true,
+                is_nullable: false,
+                span,
+            });
+            id
+        };
+        let _ret = mk(int_ty);
+        let t_slice_h = mk(mut_slice_ty);
+        let t_len = mk(usize_ty);
+        let t_iv = mk(usize_ty);
+        let t_cond = mk(bool_ty);
+        let t_cur = mk(int_ty);
+        let t_sum = mk(int_ty);
+        let t_next = mk(usize_ty);
+
+        let mut stmts = AmirStmtTable::new();
+        let s_ph_slice = stmts.push(AmirStmt::Assign {
+            lhs: t_slice_h,
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(0),
+                projections: smallvec::SmallVec::new(),
+            }),
+        });
+        let s_ph_len = stmts.push(AmirStmt::Assign {
+            lhs: t_len,
+            rhs: AmirRvalue::Len(AmirOperand::Copy(t_slice_h)),
+        });
+        let s_h_cmp = stmts.push(AmirStmt::Assign {
+            lhs: t_cond,
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: AmirOperand::Copy(t_iv),
+                right: AmirOperand::Copy(t_len),
+            },
+        });
+        let s_b_load = stmts.push(AmirStmt::Assign {
+            lhs: t_cur,
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(0),
+                projections: smallvec::smallvec![AmirProjection::Index {
+                    index: AmirOperand::Copy(t_iv),
+                    in_bounds: true,
+                }],
+            }),
+        });
+        let s_b_add = stmts.push(AmirStmt::Assign {
+            lhs: t_sum,
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Add,
+                left: AmirOperand::Copy(t_cur),
+                right: AmirOperand::Constant(AmirConstant::Pool(c7)),
+            },
+        });
+        let s_b_store = stmts.push(AmirStmt::Store {
+            lhs: AmirPlace {
+                local: LocalId::from_usize(0),
+                projections: smallvec::smallvec![AmirProjection::Index {
+                    index: AmirOperand::Copy(t_iv),
+                    in_bounds: true,
+                }],
+            },
+            rhs: AmirOperand::Copy(t_sum),
+        });
+        let s_b_next = stmts.push(AmirStmt::Assign {
+            lhs: t_next,
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Add,
+                left: AmirOperand::Copy(t_iv),
+                right: AmirOperand::Constant(AmirConstant::Pool(c1)),
+            },
+        });
+        let _ = (s_ph_slice, s_b_load, s_b_add, s_b_store, s_b_next);
+
+        let block_params = vec![BlockParam {
+            id: t_iv,
+            local: LocalId::from_usize(0),
+            ty: usize_ty,
+            from: None,
+            moved: false,
+        }];
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(s_ph_slice.as_usize(), 2),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![AmirOperand::Constant(AmirConstant::Pool(c0))],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::new(0, 1),
+                statements: DenseRange::new(s_h_cmp.as_usize(), 1),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(t_cond),
+                    if_true: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(3),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(s_b_load.as_usize(), 4),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![AmirOperand::Copy(t_next)],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange::empty(),
+                statements: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let _ = s_ph_len;
+        let cfg = compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: sym,
+            return_type: int_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals,
+            temps,
+            blocks,
+            block_params,
+            stmts,
+            cfg,
+        };
+
+        let stats = run_once(&mut func, &mut pool, &interner, &symbols);
+        assert_eq!(stats.loops_vectorized, 1);
+        assert_eq!(stats.lanes_vectorized, 4);
+        assert!(
+            func.temps
+                .iter()
+                .any(|t| interner.resolve(t.ty) == ArType::Vector(VectorType::I32x4))
+        );
+        let errs = validate_amir_func(&func, &symbols, &interner);
+        assert!(errs.is_empty(), "validation errors: {errs:?}");
+    }
+
+    #[test]
+    fn vectorizes_int_mut_slice_reduction_i32x4() {
+        let interner = TypeInterner::new();
+        let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let bool_ty = interner.intern(ArType::Primitive(Primitive::Bool));
+        let mut_slice_ty = interner.intern(ArType::MutSlice(int_ty));
+        let span = Span::new(1, 0, 0);
+        let mut symbols = SymbolTable::new(0);
+        let sym = arandu_middle::SymbolId::new(1, 2);
+        symbols.imported_symbols_mut().insert(
+            sym,
+            arandu_middle::symbol_table::Symbol {
+                id: sym,
+                name: "sum_int_mut".into(),
+                kind: arandu_middle::symbol_table::SymbolKind::Func,
+                span,
+                scope: arandu_middle::symbol_table::ScopeId(0),
+                visibility: arandu_middle::Visibility::Public,
+                lang_item: None,
+            },
+        );
+
+        let mut pool = AmirLiteralPool::default();
+        let c0 = pool.intern(AmirLiteralEntry::Int("0".into()));
+        let c1 = pool.intern(AmirLiteralEntry::Int("1".into()));
+
+        let locals = vec![AmirLocal {
+            id: LocalId::from_usize(0),
+            symbol: None,
+            ty: mut_slice_ty,
+            is_memory: true,
+            span,
+            use_span: None,
+        }];
+        let mut temps = Vec::new();
+        let mut mk = |ty: TypeId| {
+            let id = TempId::from_usize(temps.len());
+            temps.push(AmirTemp {
+                id,
+                ty,
+                is_copy: true,
+                is_nullable: false,
+                span,
+            });
+            id
+        };
+        let t_ret = mk(int_ty);
+        let t_slice_h = mk(mut_slice_ty);
+        let t_len = mk(usize_ty);
+        let t_iv = mk(usize_ty);
+        let t_acc = mk(int_ty);
+        let t_cond = mk(bool_ty);
+        let t_elem = mk(int_ty);
+        let t_acc_next = mk(int_ty);
+        let t_iv_next = mk(usize_ty);
+
+        let mut stmts = AmirStmtTable::new();
+        let s_ph_slice = stmts.push(AmirStmt::Assign {
+            lhs: t_slice_h,
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(0),
+                projections: smallvec::SmallVec::new(),
+            }),
+        });
+        let _s_ph_len = stmts.push(AmirStmt::Assign {
+            lhs: t_len,
+            rhs: AmirRvalue::Len(AmirOperand::Copy(t_slice_h)),
+        });
+        let s_h_cmp = stmts.push(AmirStmt::Assign {
+            lhs: t_cond,
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: AmirOperand::Copy(t_iv),
+                right: AmirOperand::Copy(t_len),
+            },
+        });
+        let s_b_elem = stmts.push(AmirStmt::Assign {
+            lhs: t_elem,
+            rhs: AmirRvalue::Load(AmirPlace {
+                local: LocalId::from_usize(0),
+                projections: smallvec::smallvec![AmirProjection::Index {
+                    index: AmirOperand::Copy(t_iv),
+                    in_bounds: true,
+                }],
+            }),
+        });
+        let _s_b_acc = stmts.push(AmirStmt::Assign {
+            lhs: t_acc_next,
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Add,
+                left: AmirOperand::Copy(t_acc),
+                right: AmirOperand::Copy(t_elem),
+            },
+        });
+        let _s_b_next = stmts.push(AmirStmt::Assign {
+            lhs: t_iv_next,
+            rhs: AmirRvalue::Binary {
+                op: BinaryOp::Add,
+                left: AmirOperand::Copy(t_iv),
+                right: AmirOperand::Constant(AmirConstant::Pool(c1)),
+            },
+        });
+        let s_ret = stmts.push(AmirStmt::Assign {
+            lhs: t_ret,
+            rhs: AmirRvalue::Use(AmirOperand::Copy(t_acc)),
+        });
+
+        let block_params = vec![
+            BlockParam {
+                id: t_iv,
+                local: LocalId::from_usize(0),
+                ty: usize_ty,
+                from: None,
+                moved: false,
+            },
+            BlockParam {
+                id: t_acc,
+                local: LocalId::from_usize(0),
+                ty: int_ty,
+                from: None,
+                moved: false,
+            },
+        ];
+        let blocks = vec![
+            AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(s_ph_slice.as_usize(), 2),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![
+                        AmirOperand::Constant(AmirConstant::Pool(c0)),
+                        AmirOperand::Constant(AmirConstant::Pool(c0)),
+                    ],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(1),
+                params: DenseRange::new(0, 2),
+                statements: DenseRange::new(s_h_cmp.as_usize(), 1),
+                terminator: AmirTerminator::Branch {
+                    condition: AmirOperand::Copy(t_cond),
+                    if_true: BlockId::from_usize(2),
+                    true_args: Vec::new(),
+                    if_false: BlockId::from_usize(3),
+                    false_args: Vec::new(),
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(2),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(s_b_elem.as_usize(), 3),
+                terminator: AmirTerminator::Goto {
+                    target: BlockId::from_usize(1),
+                    args: vec![AmirOperand::Copy(t_iv_next), AmirOperand::Copy(t_acc_next)],
+                },
+            },
+            AmirBasicBlock {
+                id: BlockId::from_usize(3),
+                params: DenseRange::empty(),
+                statements: DenseRange::new(s_ret.as_usize(), 1),
+                terminator: AmirTerminator::Return,
+            },
+        ];
+        let cfg = compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: sym,
+            return_type: int_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals,
+            temps,
+            blocks,
+            block_params,
+            stmts,
+            cfg,
+        };
+
+        let stats = run_once(&mut func, &mut pool, &interner, &symbols);
+        assert_eq!(stats.reductions_vectorized, 1);
+        assert_eq!(stats.lanes_vectorized, 4);
+        assert!(
+            func.temps
+                .iter()
+                .any(|t| interner.resolve(t.ty) == ArType::Vector(VectorType::I32x4))
+        );
         let errs = validate_amir_func(&func, &symbols, &interner);
         assert!(errs.is_empty(), "validation errors: {errs:?}");
     }

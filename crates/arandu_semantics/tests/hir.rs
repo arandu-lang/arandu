@@ -1,7 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use arandu_semantics::hir::*;
+use arandu_middle::SymbolTable;
+use arandu_middle::hir::*;
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::lower_to_hir;
 use arandu_semantics::passes::type_checker::types::{Primitive, TypeInterner};
-use arandu_semantics::{SymbolTable, lower_to_hir, resolve_for_test, type_check};
+use arandu_typeck::type_check;
 
 fn lower(src: &str) -> (HirProgram, SymbolTable) {
     let program = arandu_parser::parse(src).expect("parse failed");
@@ -9,7 +12,7 @@ fn lower(src: &str) -> (HirProgram, SymbolTable) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -35,7 +38,7 @@ fn pattern_presentation_uses_names_and_only_explicitly_requested_spans() {
         let mut tc = type_check(
             resolution,
             &program,
-            arandu_semantics::TargetInfo { pointer_width: 64 },
+            arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
         );
         assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
         let hir = lower_to_hir(&mut tc, &program).expect("HIR");
@@ -88,7 +91,7 @@ func Resource.close(own self): void {}
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     lower_to_hir(&mut tc, &program).expect("HIR lowering");
@@ -113,12 +116,12 @@ func Resource.close(mut self): void {}
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let errors = lower_to_hir(&mut tc, &program).expect_err("invalid destructor");
     assert_eq!(
         errors[0].code,
-        arandu_semantics::DiagCode::T035InvalidDestructor
+        arandu_middle::DiagCode::T035InvalidDestructor
     );
 }
 
@@ -165,7 +168,7 @@ func main() {
     let tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let scope = tc.symbols.global_scope();
     assert!(
@@ -660,7 +663,7 @@ fn test_hir_golden_files() {
         let mut tc = type_check(
             resolution,
             &program,
-            arandu_semantics::TargetInfo { pointer_width: 64 },
+            arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
         );
         assert!(
             tc.diagnostics.is_empty(),
@@ -718,7 +721,7 @@ fn test_cyclic_type_alias_safety() {
     let tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     // Since X = Y = X is cyclic, it should result in a compiler error or poison, but not crash!
     assert!(!tc.diagnostics.is_empty() || tc.type_info.expr_types.iter().all(|s| s.is_none()));
@@ -726,20 +729,20 @@ fn test_cyclic_type_alias_safety() {
 
 fn lower_export_result(
     src: &str,
-) -> Result<arandu_semantics::TypeCheckResult, Vec<arandu_semantics::Diagnostic>> {
+) -> Result<arandu_typeck::TypeCheckResult, Vec<arandu_middle::Diagnostic>> {
     let program = arandu_parser::parse(src).expect("parse failed");
     let resolution = resolve_for_test(0, &program);
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     lower_to_hir(&mut tc, &program).map(|_| tc)
 }
 
 fn symbol_named<'a>(
-    tc: &'a arandu_semantics::TypeCheckResult,
+    tc: &'a arandu_typeck::TypeCheckResult,
     name: &str,
 ) -> &'a arandu_middle::Symbol {
     tc.symbols
@@ -788,7 +791,7 @@ fn export_rejects_types_without_a_stable_c_representation() {
             .expect_err("must reject non-C signature");
         assert_eq!(
             errors[0].code,
-            arandu_semantics::DiagCode::T049InvalidFfiExport,
+            arandu_middle::DiagCode::T049InvalidFfiExport,
             "{signature}"
         );
     }
@@ -807,7 +810,7 @@ fn extern_c_rejects_types_without_a_stable_c_representation() {
             .expect_err("must reject non-C signature");
         assert_eq!(
             errors[0].code,
-            arandu_semantics::DiagCode::T049InvalidFfiExport,
+            arandu_middle::DiagCode::T049InvalidFfiExport,
             "{signature}"
         );
         assert!(errors[0].message.contains("to C"), "{}", errors[0].message);
@@ -870,7 +873,7 @@ fn export_rejects_async_generic_and_colliding_symbols() {
         let errors = lower_export_result(source).expect_err("must reject invalid export shape");
         assert_eq!(
             errors[0].code,
-            arandu_semantics::DiagCode::T049InvalidFfiExport
+            arandu_middle::DiagCode::T049InvalidFfiExport
         );
     }
 }
@@ -993,7 +996,7 @@ func f(value: Empty): u32 { return 0 }
         let errors = lower_export_result(source).expect_err("nested non-C field");
         assert_eq!(
             errors[0].code,
-            arandu_semantics::DiagCode::T049InvalidFfiExport
+            arandu_middle::DiagCode::T049InvalidFfiExport
         );
     }
 }

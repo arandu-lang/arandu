@@ -1035,7 +1035,7 @@ mod tests {
             statics: Vec::new(),
         };
         let symbols = arandu_middle::SymbolTable::default();
-        let mut info = arandu_semantics::TypeInfo::new();
+        let mut info = arandu_typeck::TypeInfo::new();
         info.target_identity =
             arandu_middle::db::TargetIdentity::from_triple("x86_64-pc-windows-msvc")
                 .expect("canonical Windows triple");

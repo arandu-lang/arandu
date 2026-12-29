@@ -44,6 +44,12 @@ pub struct FuncMemoryAttrs {
     pub no_alias_params: Vec<TempId>,
     /// Non-exported immutable `ref T` parameters proven not to mutate or escape.
     pub read_only_params: Vec<TempId>,
+    /// Converged inclusive integer return interval `[min, max]` proven across
+    /// every reachable return path, when the return type is an integer scalar.
+    pub return_range: Option<(i128, i128)>,
+    /// `true` when the return type is a pointer/reference and every reachable
+    /// return path produces a provably non-null address.
+    pub returns_non_null: bool,
 }
 
 /// Per-function alias & memory metadata bundle.

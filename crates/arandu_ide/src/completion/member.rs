@@ -3,7 +3,7 @@ use crate::presentation::{display_type, signature_named, symbol_at, symbol_prese
 use arandu_middle::types::{ArType, Primitive};
 use arandu_middle::{SymbolId, SymbolKind};
 use arandu_query::{AnalysisSnapshot, SourceFile};
-use arandu_semantics::{EnumPayloadShape, TypeCheckResult};
+use arandu_typeck::{EnumPayloadShape, TypeCheckResult};
 
 // ── Member completion ───────────────────────────────────────────────
 

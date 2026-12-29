@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use arandu_backend_wasm::emit_wasm;
+use arandu_middle::SymbolTable;
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::amir::block::{AmirBasicBlock, BlockId};
 use arandu_middle::amir::local::{AmirTemp, TempId};
@@ -15,7 +16,6 @@ use arandu_middle::literal_pool::AmirLiteralPool;
 use arandu_middle::ops::BinaryOp;
 use arandu_middle::symbol_table::{Symbol, SymbolId, SymbolKind};
 use arandu_middle::types::{ArType, Primitive, TypeId, TypeInterner};
-use arandu_semantics::SymbolTable;
 
 fn temp(id: usize, ty: TypeId) -> AmirTemp {
     AmirTemp {
@@ -293,7 +293,7 @@ fn task_arena_rewind_reclaims_disjoint_region_without_leaking_in_loop() {
         &program,
         &symbols,
         &interner,
-        &arandu_semantics::TypeInfo::default(),
+        &arandu_typeck::TypeInfo::default(),
         DataLayout::ptr_width(4),
     )
     .expect("task arena loop module must emit");

@@ -1327,6 +1327,15 @@ fn edge_types_compatible(interner: &TypeInterner, actual: TypeId, expected: Type
 
 /// Native vector IR has a closed type/operation matrix. Reject malformed IR
 /// before any backend invokes a verifier or indexes an immediate lane/mask.
+fn vector_lane_matches(ty: &ArType, lane: crate::types::Primitive) -> bool {
+    use crate::types::Primitive;
+    matches!(
+        (ty, lane),
+        (ArType::Primitive(actual), expected)
+            if *actual == expected || (*actual == Primitive::Int && expected == Primitive::I32)
+    )
+}
+
 fn validate_vector_operations(
     func: &AmirFunc,
     interner: &TypeInterner,
@@ -1340,7 +1349,7 @@ fn validate_vector_operations(
             let ok = matches!(
                 (dest_ty, val_ty),
                 (Some(ArType::MutSlice(elem)), Some(ArType::Vector(shape)))
-                    if interner.resolve(elem) == ArType::Primitive(shape.lane())
+                    if vector_lane_matches(&interner.resolve(elem), shape.lane())
             );
             if !ok {
                 diags.push(Diagnostic::ice(
@@ -1387,7 +1396,13 @@ fn validate_vector_operations(
                     && same(if_false)
             }
             AmirRvalue::VectorSplat { value } => {
-                matches!(result, ArType::Vector(shape) if operand(value) == Some(ArType::Primitive(shape.lane())))
+                matches!(
+                    result,
+                    ArType::Vector(shape)
+                        if operand(value)
+                            .as_ref()
+                            .is_some_and(|ty| vector_lane_matches(ty, shape.lane()))
+                )
             }
             AmirRvalue::VectorShuffle { left, right, mask } => {
                 matches!(result, ArType::Vector(_))
@@ -1396,15 +1411,25 @@ fn validate_vector_operations(
                     && mask.iter().all(|index| *index < 32)
             }
             AmirRvalue::VectorExtractLane { vector, lane } => {
-                matches!(operand(vector), Some(ArType::Vector(shape)) if *lane < shape.lanes() && result == ArType::Primitive(shape.lane()))
+                matches!(
+                    operand(vector),
+                    Some(ArType::Vector(shape))
+                        if *lane < shape.lanes() && vector_lane_matches(&result, shape.lane())
+                )
             }
             AmirRvalue::VectorInsertLane {
                 vector,
                 lane,
                 value,
             } => {
-                matches!(result, ArType::Vector(shape) if *lane < shape.lanes() && operand(value) == Some(ArType::Primitive(shape.lane())))
-                    && same(vector)
+                matches!(
+                    result,
+                    ArType::Vector(shape)
+                        if *lane < shape.lanes()
+                            && operand(value)
+                                .as_ref()
+                                .is_some_and(|ty| vector_lane_matches(ty, shape.lane()))
+                ) && same(vector)
             }
             AmirRvalue::VectorBitmask { vector } => {
                 operand(vector) == Some(ArType::Vector(crate::types::VectorType::U8x16))
@@ -1413,8 +1438,10 @@ fn validate_vector_operations(
             AmirRvalue::VectorLoadUnaligned { source } => {
                 matches!(
                     (operand(source), &result),
-                    (Some(ArType::Slice(elem)), ArType::Vector(shape))
-                        if interner.resolve(elem) == ArType::Primitive(shape.lane())
+                    (
+                        Some(ArType::Slice(elem) | ArType::MutSlice(elem)),
+                        ArType::Vector(shape)
+                    ) if vector_lane_matches(&interner.resolve(elem), shape.lane())
                 )
             }
             AmirRvalue::VectorUnary { op, operand: arg } => {
@@ -1433,9 +1460,9 @@ fn validate_vector_operations(
             }
             AmirRvalue::VectorReduce { op, vector } => {
                 matches!(
-                    (operand(vector), &result),
-                    (Some(ArType::Vector(shape)), ArType::Primitive(lane))
-                        if op.supports(shape) && *lane == shape.lane()
+                    operand(vector),
+                    Some(ArType::Vector(shape))
+                        if op.supports(shape) && vector_lane_matches(&result, shape.lane())
                 )
             }
             _ => continue,

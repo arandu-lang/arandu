@@ -4,7 +4,7 @@ use arandu_base::LineIndex;
 use arandu_middle::types::ArType;
 use arandu_middle::SymbolId;
 use arandu_query::{AnalysisSnapshot, SourceFile};
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use lsp_types::{
     DocumentHighlight, DocumentHighlightKind, FoldingRange, FoldingRangeKind, Location, Position,
     SelectionRange, Uri,

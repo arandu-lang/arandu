@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use arandu_backend_wasm::emit_wasm;
+use arandu_middle::SymbolTable;
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::amir::block::{AmirBasicBlock, BlockId};
 use arandu_middle::amir::local::{AmirTemp, TempId};
@@ -13,7 +14,6 @@ use arandu_middle::layout::{DataLayout, DenseRange};
 use arandu_middle::literal_pool::AmirLiteralPool;
 use arandu_middle::symbol_table::{Symbol, SymbolId, SymbolKind};
 use arandu_middle::types::{ArType, Primitive, TypeId, TypeInterner};
-use arandu_semantics::SymbolTable;
 
 fn wasm32() -> DataLayout {
     DataLayout::ptr_width(4)
@@ -63,7 +63,7 @@ fn emit_one(func: AmirFunc, interner: &TypeInterner, pool: &mut AmirLiteralPool)
         &program,
         &symbols,
         interner,
-        &arandu_semantics::TypeInfo::default(),
+        &arandu_typeck::TypeInfo::default(),
         wasm32(),
     )
     .expect("hand-built genref program must emit")

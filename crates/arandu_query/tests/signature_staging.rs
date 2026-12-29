@@ -11,7 +11,7 @@ fn function(db: &DatabaseImpl, file: SourceFile, name: &str) -> SymbolId {
     let signatures = declaration_signatures(db, file);
     let parsed = parse(db, file);
     let program = parsed.as_ref().expect("program");
-    arandu_semantics::body_item_symbols(program, &signatures.resolved)
+    arandu_typeck::body_item_symbols(program, &signatures.resolved)
         .into_iter()
         .find(|symbol| {
             signatures

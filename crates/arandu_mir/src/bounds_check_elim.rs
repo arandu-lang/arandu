@@ -276,6 +276,7 @@ pub fn collect_verified_bounds_proofs(
         literal_pool,
         None,
         &mut analyses,
+        None,
         Some(&mut out),
     );
     out
@@ -476,6 +477,7 @@ pub(crate) fn eliminate_bounds_checks_with_analyses(
 
 /// Like [`eliminate_bounds_checks_with_analyses`], additionally resolving struct
 /// fields in place projections via `types`.
+#[cfg(test)]
 pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
     func: &mut AmirFunc,
     interner: &TypeInterner,
@@ -483,8 +485,29 @@ pub(crate) fn eliminate_bounds_checks_with_analyses_and_types(
     types: Option<&dyn StructLayoutProvider>,
     analyses: &mut crate::pass_manager::AnalysisManager,
 ) -> usize {
-    let (proven, proven_places) =
-        eliminate_bounds_checks_inner(func, interner, literal_pool, types, analyses, None);
+    eliminate_bounds_checks_with_summaries(func, interner, literal_pool, types, analyses, None)
+}
+
+/// Like [`eliminate_bounds_checks_with_analyses_and_types`], additionally
+/// seeding `ValueRangeInfo` and dominating guard facts with interprocedural
+/// `return_range` facts from `call_summaries`.
+pub(crate) fn eliminate_bounds_checks_with_summaries(
+    func: &mut AmirFunc,
+    interner: &TypeInterner,
+    literal_pool: &AmirLiteralPool,
+    types: Option<&dyn StructLayoutProvider>,
+    analyses: &mut crate::pass_manager::AnalysisManager,
+    call_summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+) -> usize {
+    let (proven, proven_places) = eliminate_bounds_checks_inner(
+        func,
+        interner,
+        literal_pool,
+        types,
+        analyses,
+        call_summaries,
+        None,
+    );
     for stmt_id in &proven {
         if let AmirStmt::Assign {
             rhs: AmirRvalue::IndexAccess { in_bounds, .. },
@@ -520,6 +543,7 @@ fn eliminate_bounds_checks_inner(
     literal_pool: &AmirLiteralPool,
     types: Option<&dyn StructLayoutProvider>,
     analyses: &mut crate::pass_manager::AnalysisManager,
+    call_summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
     mut cert_out: Option<&mut BoundsProofCertificate>,
 ) -> (
     Vec<crate::amir::InstrId>,
@@ -527,9 +551,34 @@ fn eliminate_bounds_checks_inner(
 ) {
     let values = Values::new(func, interner);
     let guards = guard_facts(func, &values, literal_pool, interner);
+    let mut block_call_facts: Vec<Vec<GuardFact>> = vec![Vec::new(); func.blocks.len()];
+    if let Some(summaries) = call_summaries {
+        for block in &func.blocks {
+            for stmt_id in func.block_stmt_ids(block.id) {
+                if let AmirStmt::Call {
+                    lhs: Some(lhs),
+                    callee: AmirOperand::FunctionRef(callee_sym),
+                    ..
+                } = func.stmt(stmt_id)
+                    && let Some((min, max)) = summaries
+                        .for_func(*callee_sym)
+                        .and_then(|m| m.memory_attrs.return_range)
+                    && min >= 0
+                    && min <= max
+                    && let Ok(max_u64) = u64::try_from(max)
+                    && let Some(strict_upper) = max_u64.checked_add(1)
+                {
+                    let min_u64 = min as u64;
+                    block_call_facts[block.id.as_usize()].push(GuardFact::GeConst(*lhs, min_u64));
+                    block_call_facts[block.id.as_usize()]
+                        .push(GuardFact::LtConst(*lhs, strict_upper));
+                }
+            }
+        }
+    }
 
     let (dominators, rpo, loops) = analyses.cfg_analyses(func);
-    let mut needs_signed_vra = false;
+    let mut needs_signed_vra = call_summaries.is_some_and(|s| !s.funcs.is_empty());
     for block in &func.blocks {
         for stmt_id in func.block_stmt_ids(block.id) {
             match func.stmt(stmt_id) {
@@ -564,12 +613,17 @@ fn eliminate_bounds_checks_inner(
         }
     }
 
-    let vra = needs_signed_vra.then(|| ValueRangeInfo::analyze(func, rpo, interner, literal_pool));
+    let vra = needs_signed_vra.then(|| {
+        ValueRangeInfo::analyze_with_summaries(func, rpo, interner, literal_pool, call_summaries)
+    });
 
     let mut proven = Vec::new();
     let mut proven_places: Vec<(crate::amir::InstrId, usize)> = Vec::new();
     for block in &func.blocks {
-        let facts = dominating_facts(block.id, dominators, &guards);
+        let mut facts = dominating_facts(block.id, dominators, &guards);
+        if let Some(call_facts) = block_call_facts.get(block.id.as_usize()) {
+            facts.extend_from_slice(call_facts);
+        }
         for stmt_id in func.block_stmt_ids(block.id) {
             match func.stmt(stmt_id) {
                 AmirStmt::Assign {
@@ -1146,6 +1200,9 @@ fn index_proven_in_bounds(
     let non_negative = is_unsigned(func, index_temp, interner)
         || reverse_pred.is_some()
         || nonneg_bitand
+        || facts
+            .iter()
+            .any(|f| matches!(*f, GuardFact::GeConst(t, _) if t == index))
         || (is_signed_integer(func, index_temp, interner)
             && vra.as_ref().is_some_and(|info| {
                 info.is_non_negative(block_id, index_temp)
@@ -3893,5 +3950,114 @@ mod tests {
         let mut bad_magic = encoded;
         bad_magic[0] ^= 0xFF;
         assert_eq!(BoundsProofCertificate::decode_bytes(&bad_magic), None);
+    }
+
+    #[test]
+    fn interprocedural_return_range_discharges_array_bounds_check() {
+        use arandu_middle::SymbolId;
+        use arandu_middle::alias_metadata::{
+            FuncAliasMetadata, FuncMemoryAttrs, ProgramAliasMetadata,
+        };
+        use arandu_middle::layout::DenseRange;
+        use arandu_middle::types::Primitive;
+        use std::collections::BTreeMap;
+
+        let interner = TypeInterner::new();
+        let i32_ty = interner.intern(ArType::Primitive(Primitive::I32));
+        let arr_ty = interner.intern(ArType::Array(8, i32_ty));
+        let span = arandu_middle::Span::new(0, 0, 0);
+        let pool = AmirLiteralPool::default();
+        let helper_sym = SymbolId::new(0, 1);
+
+        let mut stmts = crate::amir::AmirStmtTable::new();
+        let s0 = stmts.push(AmirStmt::Call {
+            lhs: Some(TempId(2)),
+            callee: AmirOperand::FunctionRef(helper_sym),
+            args: smallvec::smallvec![],
+            return_borrow: None,
+        });
+        let s1 = stmts.push(AmirStmt::Assign {
+            lhs: TempId(0),
+            rhs: AmirRvalue::IndexAccess {
+                base: AmirOperand::Copy(TempId(1)),
+                index: AmirOperand::Copy(TempId(2)),
+                in_bounds: false,
+            },
+        });
+        let blocks = vec![AmirBasicBlock {
+            id: BlockId(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::new(s0.as_usize(), 2),
+            terminator: AmirTerminator::Return,
+        }];
+        let cfg = crate::cfg::compute_cfg_edges(&blocks);
+        let mut func = AmirFunc {
+            symbol: SymbolId::new(0, 2),
+            return_type: i32_ty,
+            receiver: None,
+            params: vec![TempId(1)],
+            locals: vec![],
+            temps: vec![
+                crate::amir::AmirTemp {
+                    id: TempId(0),
+                    ty: i32_ty,
+                    is_copy: true,
+                    is_nullable: false,
+                    span,
+                },
+                crate::amir::AmirTemp {
+                    id: TempId(1),
+                    ty: arr_ty,
+                    is_copy: true,
+                    is_nullable: false,
+                    span,
+                },
+                crate::amir::AmirTemp {
+                    id: TempId(2),
+                    ty: i32_ty,
+                    is_copy: true,
+                    is_nullable: false,
+                    span,
+                },
+            ],
+            blocks,
+            block_params: vec![],
+            stmts,
+            cfg,
+        };
+
+        let mut funcs = BTreeMap::new();
+        funcs.insert(
+            helper_sym,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    return_range: Some((0, 4)),
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        let summaries = ProgramAliasMetadata { funcs };
+
+        let mut am = crate::pass_manager::AnalysisManager::default();
+        let discharged = eliminate_bounds_checks_with_summaries(
+            &mut func,
+            &interner,
+            &pool,
+            None,
+            &mut am,
+            Some(&summaries),
+        );
+        assert_eq!(discharged, 1);
+        assert!(matches!(
+            func.stmt(s1),
+            AmirStmt::Assign {
+                rhs: AmirRvalue::IndexAccess {
+                    in_bounds: true,
+                    ..
+                },
+                ..
+            }
+        ));
     }
 }

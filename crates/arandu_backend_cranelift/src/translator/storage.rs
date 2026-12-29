@@ -130,10 +130,10 @@ impl<M: cranelift_module::Module> super::FunctionTranslator<'_, '_, M> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use crate::jit::{AranduModule, builder::create_jit_builder};
-    use arandu_semantics::{
-        OptLevel, lower_to_amir_with_interfaces, lower_to_hir, optimize_amir_checked_with_level,
-        resolve_for_test, type_check,
-    };
+    use arandu_mir::{OptLevel, optimize_amir_checked_with_level};
+    use arandu_resolve::resolve_for_test;
+    use arandu_semantics::{lower_to_amir_with_interfaces, lower_to_hir};
+    use arandu_typeck::type_check;
     use std::cell::Cell;
 
     thread_local! { static ALLOCATIONS: Cell<usize> = const { Cell::new(0) }; }
@@ -189,7 +189,7 @@ mod tests {
         let mut checked = type_check(
             resolution,
             &ast,
-            arandu_semantics::TargetInfo { pointer_width: 64 },
+            arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
         );
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         let hir = lower_to_hir(&mut checked, &ast).unwrap();
@@ -455,7 +455,7 @@ func main(): int {
         let mut checked = type_check(
             resolve_for_test(0, &ast),
             &ast,
-            arandu_semantics::TargetInfo { pointer_width: 64 },
+            arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
         );
         assert!(checked.diagnostics.is_empty());
         let hir = lower_to_hir(&mut checked, &ast).unwrap();

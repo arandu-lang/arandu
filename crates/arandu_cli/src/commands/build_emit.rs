@@ -168,8 +168,6 @@ pub(super) fn emit_llvm_artifact(
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    let temp_ll =
-        std::env::temp_dir().join(format!("arandu-build-{}-{unique}.ll", std::process::id()));
     let temp_obj =
         std::env::temp_dir().join(format!("arandu-build-{}-{unique}.o", std::process::id()));
 
@@ -199,24 +197,6 @@ pub(super) fn emit_llvm_artifact(
         return Ok(CliSuccess::Done);
     }
 
-    if let Err(error) = fs::write(&temp_ll, &ir) {
-        return Err(CliFailure::operational(
-            "build native binary via clang",
-            Some(temp_ll),
-            format!("failed to write temporary LLVM IR: {error}"),
-        ));
-    }
-    // Keep a copy under the package target for direct inspection.
-    let ir_dump = ctx.root.join("target").join("llvm-ir").join(format!(
-        "{}-{}.ll",
-        ctx.name,
-        std::process::id()
-    ));
-    if let Some(parent) = ir_dump.parent() {
-        let _ = fs::create_dir_all(parent);
-        let _ = fs::write(&ir_dump, &ir);
-    }
-
     let cpu_config = arandu_codegen::TargetCpuConfig::parse(
         flags.cpu.as_deref(),
         flags.target_feature.as_deref(),
@@ -235,23 +215,38 @@ pub(super) fn emit_llvm_artifact(
         "-Wno-override-module",
     ]);
     compile.args(&clang_cpu_args);
-    compile.arg(&temp_ll).arg("-o").arg(&temp_obj);
-    let compile_status = compile.status().map_err(|error| {
-        let _ = fs::remove_file(&temp_ll);
+    compile
+        .args(["-x", "ir", "-"])
+        .arg("-o")
+        .arg(&temp_obj)
+        .stdin(std::process::Stdio::piped());
+    let mut child = compile.spawn().map_err(|error| {
         CliFailure::operational(
             "build native binary via clang",
-            Some(temp_ll.clone()),
+            Some(temp_obj.clone()),
             format!("failed to start clang: {error}"),
+        )
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(ir.as_bytes());
+    }
+    let compile_status = child.wait().map_err(|error| {
+        let _ = fs::remove_file(&temp_obj);
+        CliFailure::operational(
+            "build native binary via clang",
+            Some(temp_obj.clone()),
+            format!("failed while waiting for clang: {error}"),
         )
     })?;
     if !compile_status.success() {
         let _ = fs::remove_file(&temp_obj);
-        // Keep the IR next to the failure for `llvm-as` / manual inspection.
+        // Dump the IR only on failure for `llvm-as` / manual inspection.
         let dump = std::env::temp_dir().join(format!(
             "arandu-llvm-failed-{}-{unique}.ll",
             std::process::id()
         ));
-        let _ = fs::rename(&temp_ll, &dump);
+        let _ = fs::write(&dump, &ir);
         return Err(CliFailure::operational(
             "build native binary via clang",
             Some(filepath.into()),
@@ -261,7 +256,6 @@ pub(super) fn emit_llvm_artifact(
             ),
         ));
     }
-    let _ = fs::remove_file(&temp_ll);
 
     let object_bytes = fs::read(&temp_obj).map_err(|error| {
         let _ = fs::remove_file(&temp_obj);

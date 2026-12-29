@@ -2,7 +2,7 @@
 
 use arandu_middle::{NodeKey, Span, ctfe::ConstValue};
 use arandu_parser::{ExprKind, Program, TypeExpr};
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComptimePresentation {

@@ -84,7 +84,7 @@ pub fn call_context(
 pub fn callee_symbol(
     snap: &AnalysisSnapshot,
     source: SourceFile,
-    tc: &arandu_semantics::TypeCheckResult,
+    tc: &arandu_typeck::TypeCheckResult,
     context: &CallContext,
 ) -> Option<arandu_middle::SymbolId> {
     crate::symbol_at(tc, context.callee_start).or_else(|| {

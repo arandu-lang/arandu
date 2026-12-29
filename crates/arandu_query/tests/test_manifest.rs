@@ -17,7 +17,7 @@ fn items(db: &DatabaseImpl, file: SourceFile) -> Vec<arandu_middle::SymbolId> {
     let parsed_result = parsed.as_ref();
     let program = parsed_result.as_ref().expect("parse");
     let signatures = module_signatures(db, file);
-    arandu_semantics::body_item_symbols(program, signatures.resolved.as_ref())
+    arandu_typeck::body_item_symbols(program, signatures.resolved.as_ref())
 }
 
 #[test]

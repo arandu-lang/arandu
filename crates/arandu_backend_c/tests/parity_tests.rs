@@ -2,13 +2,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use arandu_backend_cranelift::CraneliftBackend;
+use arandu_codegen::CodegenBackend;
 use arandu_middle::amir::{AmirConstant, AmirOperand, AmirProgram, AmirRvalue, AmirStmt};
 use arandu_middle::layout::DataLayout;
 use arandu_middle::ops::BinaryOp;
-use arandu_semantics::{
-    CodegenBackend, OptLevel, TypeCheckResult, lower_to_amir_with_interfaces, lower_to_hir,
-    optimize_amir_checked_with_level, resolve_for_test, type_check,
-};
+use arandu_mir::{OptLevel, optimize_amir_checked_with_level};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir_with_interfaces, lower_to_hir};
+use arandu_typeck::{TypeCheckResult, type_check};
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -762,7 +763,7 @@ fn compile_src(src: &str) -> (AmirProgram, TypeCheckResult) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -782,9 +783,8 @@ fn execute_cranelift(amir: &AmirProgram, tc: &TypeCheckResult) -> i32 {
             .expect("cranelift compile failed");
 
     unsafe {
-        let main_fn =
-            arandu_semantics::CompiledCode::get_fn::<unsafe fn() -> i32>(&compiled, "main")
-                .expect("main not found");
+        let main_fn = arandu_codegen::CompiledCode::get_fn::<unsafe fn() -> i32>(&compiled, "main")
+            .expect("main not found");
         main_fn()
     }
 }
@@ -2846,7 +2846,7 @@ fn compile_src_mono(src: &str) -> (AmirProgram, TypeCheckResult) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -2870,15 +2870,14 @@ fn generic_work_thunk_is_host_callable_at_workthunk_abi() {
             .expect("cranelift compile failed");
 
     let via_main = unsafe {
-        let main_fn =
-            arandu_semantics::CompiledCode::get_fn::<unsafe fn() -> i32>(&compiled, "main")
-                .expect("main not found");
+        let main_fn = arandu_codegen::CompiledCode::get_fn::<unsafe fn() -> i32>(&compiled, "main")
+            .expect("main not found");
         main_fn()
     };
     assert_eq!(via_main, 0);
 
     let thunk: arandu_runtime::worker_runtime::WorkThunk = unsafe {
-        arandu_semantics::CompiledCode::get_fn(&compiled, &instance_name)
+        arandu_codegen::CompiledCode::get_fn(&compiled, &instance_name)
             .expect("instance not exported under its host name")
     };
 
@@ -2910,7 +2909,7 @@ fn generic_work_thunk_executes_inside_worker_pool_thread() {
         CodegenBackend::compile(backend, &amir, tc.symbols.as_ref(), tc.type_info.as_ref())
             .expect("cranelift compile failed");
     let thunk: arandu_runtime::worker_runtime::WorkThunk = unsafe {
-        arandu_semantics::CompiledCode::get_fn(&compiled, &instance_name)
+        arandu_codegen::CompiledCode::get_fn(&compiled, &instance_name)
             .expect("instance not exported under its host name")
     };
 
@@ -3145,7 +3144,7 @@ fn parallel_dispatch_chunk_executes_in_worker_pool_and_honors_cancellation() {
         .expect("dispatchChunk instance missing");
 
     let thunk: arandu_runtime::worker_runtime::WorkThunk = unsafe {
-        arandu_semantics::CompiledCode::get_fn(&compiled, &instance_name)
+        arandu_codegen::CompiledCode::get_fn(&compiled, &instance_name)
             .expect("dispatchChunk not exported under its host name")
     };
 
@@ -5500,11 +5499,11 @@ func main(): int {
 }
 "#;
     let (mut amir, tc) = compile_src(source);
-    arandu_semantics::optimize_amir_checked_with_level(
+    arandu_mir::optimize_amir_checked_with_level(
         &mut amir,
         &tc.symbols,
         &tc.type_info.type_interner,
-        arandu_semantics::OptLevel::O1,
+        arandu_mir::OptLevel::O1,
     )
     .expect("O1 optimize failed");
     let emitted = emit_c(&amir, &tc);

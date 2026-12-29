@@ -7,7 +7,7 @@ use arandu_middle::docs::clean_doc_lines;
 use arandu_middle::types::ArType;
 use arandu_middle::{NodeKey, Symbol, SymbolId, SymbolKind};
 use arandu_query::{AnalysisSnapshot, SourceFile};
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use rustc_hash::FxHashMap;
 
 /// Type-check the file (composed P1/P2 view).

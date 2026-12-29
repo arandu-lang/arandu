@@ -210,7 +210,7 @@ fn static_array_passed_as_a_block_argument_keeps_its_materialization() {
     use arandu_middle::literal_pool::AmirLiteralPool;
     use arandu_middle::types::{ArType, Primitive};
 
-    let info = arandu_semantics::TypeInfo::default();
+    let info = arandu_typeck::TypeInfo::default();
     let interner = &info.type_interner;
     let int = interner.intern(ArType::Primitive(Primitive::Int));
     let array = interner.intern(ArType::Array(64, int));
@@ -279,7 +279,7 @@ fn static_array_passed_as_a_block_argument_keeps_its_materialization() {
         debug_blocks: vec![],
         statics: Vec::new(),
     };
-    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let mut symbols = arandu_middle::SymbolTable::new(0);
     common::register_imported_sym(&mut symbols, common::foreign_sym(1), "main");
     let bytes =
         arandu_backend_wasm::emit_wasm(&program, &symbols, interner, &info, common::wasm32())

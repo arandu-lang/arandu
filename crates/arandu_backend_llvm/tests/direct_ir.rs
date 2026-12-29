@@ -6,9 +6,9 @@ use arandu_backend_llvm::{emit_llvm_ir, emit_llvm_ir_with_alias_metadata};
 use arandu_middle::alias_metadata::{FuncAliasMetadata, ProgramAliasMetadata};
 use arandu_middle::amir::{AmirProgram, VectorOp};
 use arandu_middle::types::VectorType;
-use arandu_semantics::{
-    TypeCheckResult, lower_to_amir_with_interfaces, lower_to_hir, resolve_for_test, type_check,
-};
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir_with_interfaces, lower_to_hir};
+use arandu_typeck::{TypeCheckResult, type_check};
 use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,7 +30,7 @@ fn compile_src(src: &str) -> (AmirProgram, TypeCheckResult) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -1100,11 +1100,11 @@ func main(): int {
 }
 "#;
     let (mut amir, tc) = compile_src(src);
-    arandu_semantics::optimize_amir_checked_with_level(
+    arandu_mir::optimize_amir_checked_with_level(
         &mut amir,
         &tc.symbols,
         &tc.type_info.type_interner,
-        arandu_semantics::OptLevel::O1,
+        arandu_mir::OptLevel::O1,
     )
     .expect("O1 optimization failed");
     let ir = emit_llvm_ir(&amir, &tc.symbols, &*tc.type_info).expect("LLVM emission failed");
@@ -1171,11 +1171,11 @@ func main(): int {
 }
 "#;
     let (mut amir, tc) = compile_src(source);
-    arandu_semantics::optimize_amir_checked_with_level(
+    arandu_mir::optimize_amir_checked_with_level(
         &mut amir,
         &tc.symbols,
         &tc.type_info.type_interner,
-        arandu_semantics::OptLevel::O1,
+        arandu_mir::OptLevel::O1,
     )
     .expect("O1 optimization failed");
     let ir = emit_llvm_ir(&amir, &tc.symbols, &*tc.type_info).expect("LLVM emission failed");
@@ -1237,11 +1237,11 @@ func main(): int {
 }
 "#;
     let (mut amir, tc) = compile_src(source);
-    arandu_semantics::optimize_amir_checked_with_level(
+    arandu_mir::optimize_amir_checked_with_level(
         &mut amir,
         &tc.symbols,
         &tc.type_info.type_interner,
-        arandu_semantics::OptLevel::O1,
+        arandu_mir::OptLevel::O1,
     )
     .expect("O1 optimization failed");
     let ir = emit_llvm_ir(&amir, &tc.symbols, &*tc.type_info).expect("LLVM emission failed");
@@ -1767,7 +1767,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     let mut hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
@@ -1856,7 +1856,7 @@ fn contract_violation_trap_emits_named_helper_and_message() {
     use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
     use arandu_middle::types::ArType;
 
-    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let mut symbols = arandu_middle::SymbolTable::new(0);
     let main_sym = SymbolId::new(999, 1);
     symbols.imported_symbols_mut().insert(
         main_sym,
@@ -1870,7 +1870,7 @@ fn contract_violation_trap_emits_named_helper_and_message() {
             lang_item: None,
         },
     );
-    let info = arandu_semantics::TypeInfo::new();
+    let info = arandu_typeck::TypeInfo::new();
     let void_ty = info.type_interner.intern(ArType::Void);
     let blocks = vec![AmirBasicBlock {
         id: BlockId(0),
@@ -1921,7 +1921,7 @@ fn task_arena_fast_state_uses_memory_none_without_coroutines() {
     use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
     use arandu_middle::types::ArType;
 
-    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let mut symbols = arandu_middle::SymbolTable::new(0);
     let fn_sym = SymbolId::new(999, 1);
     symbols.imported_symbols_mut().insert(
         fn_sym,
@@ -1935,7 +1935,7 @@ fn task_arena_fast_state_uses_memory_none_without_coroutines() {
             lang_item: None,
         },
     );
-    let info = arandu_semantics::TypeInfo::new();
+    let info = arandu_typeck::TypeInfo::new();
     let void_ty = info.type_interner.intern(ArType::Void);
     let ptr_ty = info.type_interner.intern(ArType::Ptr(void_ty));
     let mut stmts = AmirStmtTable::default();
@@ -1998,7 +1998,7 @@ fn task_arena_fast_state_uses_inaccessiblemem_read_with_coroutines() {
     use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolId, SymbolKind};
     use arandu_middle::types::ArType;
 
-    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let mut symbols = arandu_middle::SymbolTable::new(0);
     let sync_sym = SymbolId::new(999, 1);
     let coro_sym = SymbolId::new(999, 2);
     for (sym, name) in [(sync_sym, "sync_alloc"), (coro_sym, "coro_alloc")] {
@@ -2015,7 +2015,7 @@ fn task_arena_fast_state_uses_inaccessiblemem_read_with_coroutines() {
             },
         );
     }
-    let info = arandu_semantics::TypeInfo::new();
+    let info = arandu_typeck::TypeInfo::new();
     let void_ty = info.type_interner.intern(ArType::Void);
     let ptr_ty = info.type_interner.intern(ArType::Ptr(void_ty));
 
@@ -2137,5 +2137,34 @@ fn task_arena_fast_state_uses_inaccessiblemem_read_with_coroutines() {
     assert!(
         !coro_body.contains("@ar_task_arena_fast_state"),
         "suspending function must not call @ar_task_arena_fast_state:\n{coro_body}"
+    );
+}
+
+#[test]
+fn emits_nonnull_return_attribute_for_proven_non_null_pointer_returns() {
+    let source = r#"
+func borrow_id(x: ref int): ptr[int] {
+    unsafe { return x as ptr[int] }
+}
+
+func main(): int {
+    let a = 7
+    let p = borrow_id(a)
+    return 0
+}
+"#;
+    let (amir, tc) = compile_src(source);
+    let meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+        &amir,
+        &tc.symbols,
+        &tc.type_info.type_interner,
+        Some(tc.type_info.as_ref()),
+    );
+    let ir = emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, Some(&meta))
+        .expect("LLVM emission failed");
+    verify(&ir);
+    assert!(
+        ir.contains("define ") && ir.contains("nonnull ptr @"),
+        "expected `nonnull ptr` on proven non-null return in:\n{ir}"
     );
 }

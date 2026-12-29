@@ -68,7 +68,7 @@ fn item_positions_cover_doc_comments_and_attributes() {
     let parsed = parsed.as_ref();
     let program = parsed.as_ref().expect("parse");
     for decl in &program.decls {
-        let span = arandu_semantics::item_source_span(program.pool.decl(*decl));
+        let span = arandu_typeck::item_source_span(program.pool.decl(*decl));
         let id = positions.ast_id_containing(span).expect("enclosing item");
         let item = positions.item_span(id).expect("item span");
         assert!(item.start <= span.start && span.end <= item.end);

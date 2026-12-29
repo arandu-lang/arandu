@@ -303,6 +303,7 @@ struct RangeEnv {
 #[derive(Debug, Clone)]
 pub struct ValueRangeInfo {
     block_in: Vec<Option<Vec<RangeLattice>>>,
+    block_out: Vec<Option<Vec<RangeLattice>>>,
 }
 
 impl ValueRangeInfo {
@@ -314,11 +315,25 @@ impl ValueRangeInfo {
         interner: &TypeInterner,
         literal_pool: &AmirLiteralPool,
     ) -> Self {
+        Self::analyze_with_summaries(func, rpo, interner, literal_pool, None)
+    }
+
+    /// Computes deterministic integer value ranges over `func`, seeding call
+    /// results with interprocedural `return_range` facts from `call_summaries`.
+    #[must_use]
+    pub fn analyze_with_summaries(
+        func: &AmirFunc,
+        rpo: &[BlockId],
+        interner: &TypeInterner,
+        literal_pool: &AmirLiteralPool,
+        call_summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+    ) -> Self {
         let n_blocks = func.blocks.len();
         let n_temps = func.temps.len();
         if n_blocks == 0 || n_temps == 0 {
             return Self {
                 block_in: vec![None; n_blocks],
+                block_out: vec![None; n_blocks],
             };
         }
 
@@ -353,6 +368,7 @@ impl ValueRangeInfo {
             interner,
             literal_pool,
             single_def_rhs: &single_def_rhs,
+            call_summaries,
             join_counts: vec![0; n_blocks],
         };
 
@@ -363,12 +379,27 @@ impl ValueRangeInfo {
                 .into_iter()
                 .map(|opt| opt.map(|env| env.values))
                 .collect(),
+            block_out: result
+                .block_out
+                .into_iter()
+                .map(|opt| opt.map(|env| env.values))
+                .collect(),
         }
     }
 
     #[must_use]
     pub fn range_at_entry(&self, block: BlockId, temp: TempId) -> RangeLattice {
         self.block_in
+            .get(block.as_usize())
+            .and_then(|opt| opt.as_ref())
+            .and_then(|vals| vals.get(temp.as_usize()))
+            .copied()
+            .unwrap_or(RangeLattice::Top)
+    }
+
+    #[must_use]
+    pub fn range_at_exit(&self, block: BlockId, temp: TempId) -> RangeLattice {
+        self.block_out
             .get(block.as_usize())
             .and_then(|opt| opt.as_ref())
             .and_then(|vals| vals.get(temp.as_usize()))
@@ -392,6 +423,7 @@ struct RangeSolver<'a> {
     interner: &'a TypeInterner,
     literal_pool: &'a AmirLiteralPool,
     single_def_rhs: &'a [Option<&'a AmirRvalue>],
+    call_summaries: Option<&'a arandu_middle::alias_metadata::ProgramAliasMetadata>,
     join_counts: Vec<u8>,
 }
 
@@ -698,9 +730,30 @@ impl ForwardDataflowAnalysis for RangeSolver<'_> {
                     *slot = val;
                 }
             }
-            AmirStmt::Call { lhs: Some(lhs), .. } => {
+            AmirStmt::Call {
+                lhs: Some(lhs),
+                callee,
+                ..
+            } => {
                 if let Some(slot) = state.values.get_mut(lhs.as_usize()) {
-                    *slot = self.initial_temp_range(*lhs);
+                    let base = self.initial_temp_range(*lhs);
+                    let refined = if let AmirOperand::FunctionRef(callee_sym) = callee
+                        && let Some((min, max)) = self
+                            .call_summaries
+                            .and_then(|s| s.for_func(*callee_sym))
+                            .and_then(|m| m.memory_attrs.return_range)
+                        && min <= max
+                    {
+                        match base {
+                            RangeLattice::Range(b) => b
+                                .intersect(IntRange::from_bounds(min, max))
+                                .map_or(base, RangeLattice::Range),
+                            _ => RangeLattice::Range(IntRange::from_bounds(min, max)),
+                        }
+                    } else {
+                        base
+                    };
+                    *slot = refined;
                 }
             }
             _ => {}

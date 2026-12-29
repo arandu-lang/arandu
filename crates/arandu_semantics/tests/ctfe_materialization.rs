@@ -194,11 +194,11 @@ fn invalid_layout_is_rejected_for_every_value_including_unit() {
 fn residual_literals_round_trip_through_canonical_lowering_and_vm() {
     for layout in [DataLayout::ptr_width(4), DataLayout::ptr_width(8)] {
         let program = arandu_parser::parse("func owner(): void {}").expect("parse");
-        let resolution = arandu_semantics::resolve_for_test(0, &program);
-        let mut tc = arandu_semantics::type_check(
+        let resolution = arandu_resolve::resolve_for_test(0, &program);
+        let mut tc = arandu_typeck::type_check(
             resolution,
             &program,
-            arandu_semantics::TargetInfo {
+            arandu_typeck::type_checker::TargetInfo {
                 pointer_width: u8::try_from(layout.pointer_width() * 8).expect("pointer bits"),
             },
         );

@@ -5,8 +5,8 @@
 mod fixture;
 
 use arandu_backend_cranelift::CraneliftBackend;
-use arandu_semantics::types::VectorType;
-use arandu_semantics::{OptLevel, optimize_amir_checked_with_level};
+use arandu_middle::types::VectorType;
+use arandu_mir::{OptLevel, optimize_amir_checked_with_level};
 
 fn run(mut fixture: fixture::Fixture, shape: VectorType, expected: f64, level: OptLevel) {
     optimize_amir_checked_with_level(
@@ -105,7 +105,7 @@ fn comparison_masks_and_bitselect_preserve_lanes() {
                 run(
                     fixture::comparison_select(
                         shape,
-                        arandu_semantics::amir::VectorCompareOp::Lt,
+                        arandu_middle::amir::VectorCompareOp::Lt,
                         "-7",
                         "3",
                     ),

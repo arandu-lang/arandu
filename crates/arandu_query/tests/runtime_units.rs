@@ -504,7 +504,7 @@ fn changing_a_returned_origin_invalidates_only_final_caller_validation() {
 
 fn symbol(db: &DatabaseImpl, file: SourceFile, name: &str) -> SymbolId {
     let declarations = declaration_signatures(db, file);
-    arandu_semantics::body_item_symbols(
+    arandu_typeck::body_item_symbols(
         parse(db, file).as_ref().expect("source"),
         &declarations.resolved,
     )

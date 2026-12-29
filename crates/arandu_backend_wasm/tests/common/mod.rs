@@ -9,6 +9,7 @@
 //! them inside the wasmtime runtime.
 
 use arandu_backend_wasm::{emit_component, emit_wasm};
+use arandu_middle::SymbolTable;
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::amir::local::{AmirTemp, TempId};
 use arandu_middle::amir::program::AmirFunc;
@@ -18,7 +19,6 @@ use arandu_middle::symbol_table::{Symbol, SymbolId, SymbolKind};
 use arandu_middle::types::{TypeId, TypeInterner};
 use arandu_query::db::DatabaseImpl;
 use arandu_query::passes::lower_amir;
-use arandu_semantics::SymbolTable;
 
 pub fn wasm32() -> DataLayout {
     DataLayout::ptr_width(4)
@@ -249,7 +249,7 @@ pub fn emit_one(func: AmirFunc, interner: &TypeInterner, pool: &mut AmirLiteralP
         &program,
         &symbols,
         interner,
-        &arandu_semantics::TypeInfo::default(),
+        &arandu_typeck::TypeInfo::default(),
         wasm32(),
     )
     .expect("hand-built program must emit")
@@ -288,7 +288,7 @@ pub fn emit_with_imported_intrinsics(
         &program,
         &symbols,
         interner,
-        &arandu_semantics::TypeInfo::default(),
+        &arandu_typeck::TypeInfo::default(),
         wasm32(),
     )
     .expect("hand-built program must emit")

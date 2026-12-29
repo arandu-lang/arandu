@@ -1,19 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use arandu_lexer::Span;
-use arandu_semantics::DenseRange;
-use arandu_semantics::amir::{
+use arandu_middle::DenseRange;
+use arandu_middle::amir::{
     AmirBasicBlock, AmirConstant, AmirFunc, AmirLocal, AmirOperand, AmirPlace, AmirProjection,
     AmirRvalue, AmirStmt, AmirStmtTable, AmirTemp, AmirTerminator, BlockId, BlockParam, Dominators,
     GenArenaDomain, LocalId, TempId, reachable_blocks_dense,
 };
-use arandu_semantics::literal_pool::AmirLiteralPool;
+use arandu_middle::literal_pool::AmirLiteralPool;
+use arandu_middle::{DiagCode, SymbolId, SymbolKind, validate_amir_program};
+use arandu_resolve::resolve_for_test;
 use arandu_semantics::passes::liveness::analyze_local_liveness;
 use arandu_semantics::passes::optimize::optimize_amir_func;
 use arandu_semantics::passes::type_checker::types::ArType;
-use arandu_semantics::{
-    DiagCode, SymbolId, SymbolKind, lower_to_amir, lower_to_hir, resolve_for_test, type_check,
-    validate_amir_program,
-};
+use arandu_semantics::{lower_to_amir, lower_to_hir};
+use arandu_typeck::type_check;
 
 #[test]
 fn test_amir_golden_files() {
@@ -52,12 +52,12 @@ fn test_amir_golden_files() {
         let mut tc = type_check(
             resolution,
             &program,
-            arandu_semantics::TargetInfo { pointer_width: 64 },
+            arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
         );
         let errors: Vec<_> = tc
             .diagnostics
             .iter()
-            .filter(|d| d.severity == arandu_semantics::Severity::Error)
+            .filter(|d| d.severity == arandu_middle::Severity::Error)
             .collect();
         assert!(
             errors.is_empty(),
@@ -96,7 +96,7 @@ func main() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let x_symbol = tc
         .symbols
@@ -140,7 +140,7 @@ func main() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     let hir = lower_to_hir(&mut tc, &program).expect("HIR");
@@ -190,7 +190,7 @@ func main() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     let hir = lower_to_hir(&mut tc, &program).expect("HIR");
@@ -251,7 +251,7 @@ func main() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     let hir = lower_to_hir(&mut tc, &program).expect("HIR");
@@ -305,7 +305,7 @@ func main() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     let hir = lower_to_hir(&mut tc, &program).expect("HIR");
@@ -337,7 +337,7 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(tc.diagnostics.is_empty(), "{:?}", tc.diagnostics);
     let hir = lower_to_hir(&mut tc, &program).expect("HIR");
@@ -368,7 +368,7 @@ func main() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let diagnostics = lower_to_amir(&tc, &hir, 8).expect_err("expected use after move diagnostic");
@@ -395,7 +395,7 @@ func main() {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let amir = lower_to_amir(&tc, &hir, 8).expect("AMIR lowering failed");
@@ -426,7 +426,7 @@ func main(cond: bool) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let diagnostics = lower_to_amir(&tc, &hir, 8).expect_err("expected branch move diagnostic");
@@ -456,7 +456,7 @@ func main(cond: bool) {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let amir = lower_to_amir(&tc, &hir, 8).expect("OSSA lowering failed");
@@ -584,7 +584,7 @@ fn test_func(
     blocks: Vec<AmirBasicBlock>,
     stmts: AmirStmtTable,
 ) -> AmirFunc {
-    let cfg = arandu_semantics::cfg::compute_cfg_edges(&blocks);
+    let cfg = arandu_middle::cfg::compute_cfg_edges(&blocks);
     AmirFunc {
         symbol: symbol(0),
         return_type: intern_ty(ArType::Void),
@@ -714,7 +714,7 @@ fn dce_tracks_used_temps_with_dense_bitsets() {
 
 #[test]
 fn validate_amir_rejects_poison_temp_with_icegen002() {
-    use arandu_semantics::DiagCode;
+    use arandu_middle::DiagCode;
 
     let func_block = AmirBasicBlock {
         id: BlockId::from_usize(0),
@@ -732,7 +732,7 @@ fn validate_amir_rejects_poison_temp_with_icegen002() {
         vec![func_block],
         AmirStmtTable::new(),
     );
-    let mut symbols = arandu_semantics::SymbolTable::new(0);
+    let mut symbols = arandu_middle::SymbolTable::new(0);
     symbols
         .define(
             symbols.global_scope(),
@@ -746,8 +746,8 @@ fn validate_amir_rejects_poison_temp_with_icegen002() {
     assert_eq!(issues[0].code, DiagCode::ICEGEN002);
 }
 
-fn validation_symbols() -> arandu_semantics::SymbolTable {
-    let mut symbols = arandu_semantics::SymbolTable::new(0);
+fn validation_symbols() -> arandu_middle::SymbolTable {
+    let mut symbols = arandu_middle::SymbolTable::new(0);
     symbols
         .define(
             symbols.global_scope(),
@@ -961,14 +961,14 @@ fn validate_amir_rejects_inconsistent_gen_payload_and_handle_types() {
                 span: dummy_span(),
             },
         ],
-        cfg: arandu_semantics::cfg::compute_cfg_edges(&blocks),
+        cfg: arandu_middle::cfg::compute_cfg_edges(&blocks),
         blocks,
 
         block_params: Vec::new(),
 
         stmts,
     };
-    let program = arandu_semantics::amir::AmirProgram {
+    let program = arandu_middle::amir::AmirProgram {
         funcs: vec![func],
         literal_pool: AmirLiteralPool::default(),
         extern_funcs: Default::default(),
@@ -1096,7 +1096,7 @@ fn temp_ids_are_dense_and_positional() {
             let mut tc = type_check(
                 resolution,
                 &program,
-                arandu_semantics::TargetInfo { pointer_width: 64 },
+                arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
             );
             let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
             let amir = lower_to_amir(&tc, &hir, 8).expect("AMIR lowering failed");
@@ -1139,12 +1139,12 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics
             .iter()
-            .all(|d| d.severity != arandu_semantics::Severity::Error),
+            .all(|d| d.severity != arandu_middle::Severity::Error),
         "typeck: {:?}",
         tc.diagnostics
     );
@@ -1216,7 +1216,7 @@ fn validate_amir_rejects_mismatched_suspend_edge_arguments() {
             is_nullable: false,
             span: dummy_span(),
         }],
-        cfg: arandu_semantics::cfg::compute_cfg_edges(&blocks),
+        cfg: arandu_middle::cfg::compute_cfg_edges(&blocks),
         blocks,
         block_params: vec![BlockParam {
             id: temp(0),
@@ -1227,7 +1227,7 @@ fn validate_amir_rejects_mismatched_suspend_edge_arguments() {
         }],
         stmts: AmirStmtTable::new(),
     };
-    let program = arandu_semantics::amir::AmirProgram {
+    let program = arandu_middle::amir::AmirProgram {
         funcs: vec![func],
         literal_pool: AmirLiteralPool::default(),
         extern_funcs: Default::default(),
@@ -1251,7 +1251,7 @@ fn validate_amir_rejects_mismatched_suspend_edge_arguments() {
         resume: BlockId::from_usize(1),
         args: vec![AmirOperand::Copy(temp(0))], // temp(0) has type bool_ty
     };
-    let program_type_mismatch = arandu_semantics::amir::AmirProgram {
+    let program_type_mismatch = arandu_middle::amir::AmirProgram {
         funcs: vec![func_type_mismatch],
         literal_pool: AmirLiteralPool::default(),
         extern_funcs: Default::default(),
@@ -1313,19 +1313,19 @@ func main(): int {
         resolution
             .diagnostics
             .iter()
-            .all(|d| d.severity != arandu_semantics::Severity::Error),
+            .all(|d| d.severity != arandu_middle::Severity::Error),
         "resolve diagnostics: {:?}",
         resolution.diagnostics
     );
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics
             .iter()
-            .all(|d| d.severity != arandu_semantics::Severity::Error),
+            .all(|d| d.severity != arandu_middle::Severity::Error),
         "typeck diagnostics: {:?}",
         tc.diagnostics
     );
@@ -1364,12 +1364,12 @@ func main(): int {
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics
             .iter()
-            .all(|d| d.severity != arandu_semantics::Severity::Error),
+            .all(|d| d.severity != arandu_middle::Severity::Error),
         "typeck diagnostics: {:?}",
         tc.diagnostics
     );
@@ -1401,7 +1401,7 @@ func bad(m: Msg): int {
     let bad_tc = type_check(
         bad_res,
         &bad_prog,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         bad_tc
@@ -1437,7 +1437,7 @@ func nested_loops(): int {
     let mut tc = type_check(
         res,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics.is_empty(),
@@ -1467,7 +1467,7 @@ func bad_label(): void {
     let tc = type_check(
         res,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics
@@ -1478,18 +1478,18 @@ func bad_label(): void {
     );
 }
 
-fn lower_valid_amir_for_test(src: &str) -> arandu_semantics::amir::AmirProgram {
+fn lower_valid_amir_for_test(src: &str) -> arandu_middle::amir::AmirProgram {
     let program = arandu_parser::parse(src).expect("parse");
     let res = resolve_for_test(0, &program);
     let mut tc = type_check(
         res,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics
             .iter()
-            .all(|d| d.severity != arandu_semantics::Severity::Error),
+            .all(|d| d.severity != arandu_middle::Severity::Error),
         "unexpected typecheck errors: {:?}",
         tc.diagnostics
     );
@@ -1695,10 +1695,10 @@ fn cyclic_const_in_amir_lowering_returns_t044_without_overflow() {
     let source = "const A: int = B\nconst B: int = A\nfunc main(): int { return A }\n";
     let program = arandu_parser::parse(source).expect("parse");
     let res = arandu_resolve::resolve_for_test(0, &program);
-    let mut tc = arandu_semantics::type_check(
+    let mut tc = arandu_typeck::type_check(
         res,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     assert!(
         tc.diagnostics

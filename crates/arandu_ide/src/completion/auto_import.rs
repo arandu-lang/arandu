@@ -6,7 +6,7 @@
 use arandu_middle::SymbolKind;
 use arandu_middle::db::SourceDatabase;
 use arandu_query::{AnalysisSnapshot, SourceFile};
-use arandu_semantics::TypeCheckResult;
+use arandu_typeck::TypeCheckResult;
 use rustc_hash::FxHashSet;
 
 use super::{CompletionItem, CompletionKind, TextEdit, accepted, value_kind};

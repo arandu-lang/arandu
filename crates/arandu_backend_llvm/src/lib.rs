@@ -107,7 +107,7 @@ mod tests {
             statics: Vec::new(),
         };
         let symbols = arandu_middle::SymbolTable::default();
-        let mut info = arandu_semantics::TypeInfo::new();
+        let mut info = arandu_typeck::TypeInfo::new();
         info.target_identity =
             arandu_middle::db::TargetIdentity::from_triple("thumbv7em-none-eabihf")
                 .expect("canonical triple");
@@ -131,7 +131,7 @@ mod tests {
             statics: Vec::new(),
         };
         let symbols = arandu_middle::SymbolTable::default();
-        let mut info = arandu_semantics::TypeInfo::new();
+        let mut info = arandu_typeck::TypeInfo::new();
         info.target_identity = arandu_middle::db::TargetIdentity::from_triple("thumbv6m-none-eabi")
             .expect("canonical triple");
         info.target_layout = arandu_middle::DataLayout::ptr_width(4);
@@ -153,7 +153,7 @@ mod tests {
             statics: Vec::new(),
         };
         let symbols = arandu_middle::SymbolTable::default();
-        let info = arandu_semantics::TypeInfo::new();
+        let info = arandu_typeck::TypeInfo::new();
         let ir = crate::emit_llvm_ir(&program, &symbols, &info).expect("empty module");
         assert!(ir.contains("source_filename = \"arandu\"\n"));
         assert!(!ir.contains("target datalayout"));

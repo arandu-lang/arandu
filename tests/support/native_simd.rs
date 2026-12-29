@@ -2,17 +2,18 @@
 #![allow(dead_code, clippy::expect_used, clippy::unwrap_used)]
 
 use arandu_base::Span;
-use arandu_semantics::amir::{
+use arandu_middle::amir::{
     AmirBasicBlock, AmirConstant, AmirFunc, AmirLocal, AmirOperand, AmirPlace, AmirProgram,
     AmirRvalue, AmirStmt, AmirStmtTable, AmirTemp, AmirTerminator, BlockId, LocalId, TempId,
     VectorOp,
 };
-use arandu_semantics::cfg::compute_cfg_edges;
-use arandu_semantics::layout::DenseRange;
-use arandu_semantics::literal_pool::AmirLiteralPool;
-use arandu_semantics::symbol_table::{ScopeId, Symbol, SymbolKind};
-use arandu_semantics::types::{ArType, TypeId, VectorType};
-use arandu_semantics::{SymbolId, SymbolTable, TypeInfo, Visibility};
+use arandu_middle::cfg::compute_cfg_edges;
+use arandu_middle::layout::DenseRange;
+use arandu_middle::literal_pool::AmirLiteralPool;
+use arandu_middle::symbol_table::{ScopeId, Symbol, SymbolKind};
+use arandu_middle::types::{ArType, TypeId, VectorType};
+use arandu_middle::{SymbolId, SymbolTable, Visibility};
+use arandu_typeck::TypeInfo;
 
 pub struct Fixture {
     pub program: AmirProgram,
@@ -218,7 +219,7 @@ pub fn memory_shuffle(shape: VectorType) -> Fixture {
         &mut stmts,
         0,
         AmirRvalue::Binary {
-            op: arandu_semantics::ops::BinaryOp::Add,
+            op: arandu_middle::ops::BinaryOp::Add,
             left: copy(6),
             right: copy(7),
         },
@@ -344,7 +345,7 @@ pub const INTEGER_BOUNDARIES: [(VectorType, VectorOp, &str, &str, f64); 8] = [
 /// Compare mixed unequal/equal lanes, then select distinct values bit-for-bit.
 pub fn comparison_select(
     shape: VectorType,
-    op: arandu_semantics::amir::VectorCompareOp,
+    op: arandu_middle::amir::VectorCompareOp,
     left: &str,
     right: &str,
 ) -> Fixture {
@@ -409,7 +410,7 @@ pub fn comparison_select(
         &mut stmts,
         0,
         AmirRvalue::Binary {
-            op: arandu_semantics::ops::BinaryOp::Add,
+            op: arandu_middle::ops::BinaryOp::Add,
             left: copy(12),
             right: copy(13),
         },
@@ -426,8 +427,8 @@ pub fn comparison_select(
     fixture(vec![main], pool, info)
 }
 
-pub const COMPARISONS: [(arandu_semantics::amir::VectorCompareOp, f64); 6] = {
-    use arandu_semantics::amir::VectorCompareOp::*;
+pub const COMPARISONS: [(arandu_middle::amir::VectorCompareOp, f64); 6] = {
+    use arandu_middle::amir::VectorCompareOp::*;
     [
         (Eq, 30.0),
         (Ne, 30.0),

@@ -2,18 +2,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use arandu_backend_cranelift::CraneliftBackend;
-use arandu_semantics::literal_pool::AmirLiteralEntry;
-use arandu_semantics::{
-    DiagCode, lower_to_amir_with_interfaces, lower_to_hir, resolve_for_test, type_check,
-};
+use arandu_middle::DiagCode;
+use arandu_middle::literal_pool::AmirLiteralEntry;
+use arandu_resolve::resolve_for_test;
+use arandu_semantics::{lower_to_amir_with_interfaces, lower_to_hir};
+use arandu_typeck::type_check;
 use std::sync::Arc;
 
 fn compile_src(
     src: &str,
 ) -> (
-    arandu_semantics::amir::AmirProgram,
-    arandu_semantics::SymbolTable,
-    arandu_semantics::TypeInfo,
+    arandu_middle::amir::AmirProgram,
+    arandu_middle::SymbolTable,
+    arandu_typeck::TypeInfo,
 ) {
     let program = arandu_parser::parse(src).expect("parse failed");
     let mut resolution = resolve_for_test(0, &program);
@@ -21,7 +22,7 @@ fn compile_src(
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let (amir, _) = lower_to_amir_with_interfaces(&mut tc, &hir, 8).expect("AMIR lowering failed");
@@ -35,9 +36,9 @@ fn compile_src(
 fn compile_src_mono(
     src: &str,
 ) -> (
-    arandu_semantics::amir::AmirProgram,
-    arandu_semantics::SymbolTable,
-    arandu_semantics::TypeInfo,
+    arandu_middle::amir::AmirProgram,
+    arandu_middle::SymbolTable,
+    arandu_typeck::TypeInfo,
 ) {
     let program = arandu_parser::parse(src).expect("parse failed");
     let mut resolution = resolve_for_test(0, &program);
@@ -45,7 +46,7 @@ fn compile_src_mono(
     let mut tc = type_check(
         resolution,
         &program,
-        arandu_semantics::TargetInfo { pointer_width: 64 },
+        arandu_typeck::type_checker::TargetInfo { pointer_width: 64 },
     );
     let mut hir = lower_to_hir(&mut tc, &program).expect("HIR lowering failed");
     let _ =
@@ -75,14 +76,14 @@ fn jit_float_to_unsigned_uses_destination_signedness() {
 #[test]
 fn jit_literal_shifts_preserve_left_context_signedness() {
     for level in [
-        arandu_semantics::OptLevel::O0,
-        arandu_semantics::OptLevel::O1,
-        arandu_semantics::OptLevel::O2,
+        arandu_mir::OptLevel::O0,
+        arandu_mir::OptLevel::O1,
+        arandu_mir::OptLevel::O2,
     ] {
         let (mut amir, symbols, info) = compile_src(
             "func unsigned(count: u32): u32 { return 2147483648 >> count } func signed(count: i32): i32 { return -8 >> count }",
         );
-        arandu_semantics::optimize_amir_checked_with_level(
+        arandu_mir::optimize_amir_checked_with_level(
             &mut amir,
             &symbols,
             &info.type_interner,
@@ -114,11 +115,11 @@ fn jit_unit_arguments_preserve_scalar_argument_positions() {
 fn jit_float_literals_preserve_ieee_encodings_after_optimization() {
     for (primitive, cases) in [
         (
-            arandu_semantics::types::Primitive::F32,
+            arandu_middle::types::Primitive::F32,
             &[0_u64, 0x80000000, 1, 0x7f800000, 0xff800000, 0x7fc01234][..],
         ),
         (
-            arandu_semantics::types::Primitive::F64,
+            arandu_middle::types::Primitive::F64,
             &[
                 0_u64,
                 0x8000000000000000,
@@ -131,29 +132,29 @@ fn jit_float_literals_preserve_ieee_encodings_after_optimization() {
     ] {
         for &bits in cases {
             for level in [
-                arandu_semantics::OptLevel::O0,
-                arandu_semantics::OptLevel::O1,
-                arandu_semantics::OptLevel::O2,
+                arandu_mir::OptLevel::O0,
+                arandu_mir::OptLevel::O1,
+                arandu_mir::OptLevel::O2,
             ] {
-                let spelling = if primitive == arandu_semantics::types::Primitive::F32 {
+                let spelling = if primitive == arandu_middle::types::Primitive::F32 {
                     "f32"
                 } else {
                     "f64"
                 };
                 let (mut amir, symbols, info) =
                     compile_src(&format!("func value(): {spelling} {{ return 1.0 }}"));
-                let ty = arandu_semantics::ctfe::FloatType::new(
+                let ty = arandu_middle::ctfe::FloatType::new(
                     primitive,
-                    arandu_semantics::layout::DataLayout::ptr_width(8),
+                    arandu_middle::layout::DataLayout::ptr_width(8),
                 )
                 .unwrap();
-                let value = arandu_semantics::ctfe::ConstFloat::new(ty, bits).unwrap();
+                let value = arandu_middle::ctfe::ConstFloat::new(ty, bits).unwrap();
                 for entry in &mut amir.literal_pool.entries {
                     if matches!(entry, AmirLiteralEntry::FloatBits(_)) {
                         *entry = AmirLiteralEntry::FloatBits(value);
                     }
                 }
-                arandu_semantics::optimize_amir_checked_with_level(
+                arandu_mir::optimize_amir_checked_with_level(
                     &mut amir,
                     &symbols,
                     &info.type_interner,
@@ -164,7 +165,7 @@ fn jit_float_literals_preserve_ieee_encodings_after_optimization() {
                 // SAFETY: the source signature above has exactly this C ABI and
                 // the compiled module remains alive while the function runs.
                 let actual = unsafe {
-                    if primitive == arandu_semantics::types::Primitive::F32 {
+                    if primitive == arandu_middle::types::Primitive::F32 {
                         let function: unsafe extern "C" fn() -> f32 =
                             module.get_fn("value").unwrap();
                         u64::from(function().to_bits())
@@ -730,8 +731,8 @@ fn jit_a3_3_stack_async_block() {
     let has_stack = amir.funcs.iter().any(|f| {
         f.blocks.iter().any(|b| {
             for stmt in f.block_stmts(b.id) {
-                if let arandu_semantics::amir::AmirStmt::Assign {
-                    rhs: arandu_semantics::amir::AmirRvalue::CoroutineReady { stack: true, .. },
+                if let arandu_middle::amir::AmirStmt::Assign {
+                    rhs: arandu_middle::amir::AmirRvalue::CoroutineReady { stack: true, .. },
                     ..
                 } = stmt
                 {
@@ -773,7 +774,7 @@ fn jit_a3_1_suspend_split() {
             f.blocks.iter().any(|b| {
                 matches!(
                     b.terminator,
-                    arandu_semantics::amir::AmirTerminator::Suspend { .. }
+                    arandu_middle::amir::AmirTerminator::Suspend { .. }
                 )
             })
         }),
@@ -1341,8 +1342,8 @@ fn jit_returns_ice_on_invalid_literal_pool() {
 
 #[test]
 fn jit_rejects_invalid_enum_payload_projection_offsets() {
-    use arandu_semantics::amir::{AmirRvalue, AmirStmt};
-    use arandu_semantics::types::{ArType, Primitive};
+    use arandu_middle::amir::{AmirRvalue, AmirStmt};
+    use arandu_middle::types::{ArType, Primitive};
 
     let source = "enum Pair { Values(int, int) } func main(): int { return match Pair.Values(20, 22) { Pair.Values(a, b) => a + b } }";
     for oversized in [false, true] {
@@ -1461,7 +1462,7 @@ fn jit_enum_cross_variant_name_no_collision() {
 
 #[test]
 fn jit_ice_call_through_a_value_that_is_not_a_function() {
-    use arandu_semantics::amir::{AmirConstant, AmirOperand, AmirStmt, InstrId};
+    use arandu_middle::amir::{AmirConstant, AmirOperand, AmirStmt, InstrId};
     let src = "func main(): int { return 0; }";
     let (mut amir, symbols, type_info) = compile_src(src);
 
@@ -1661,15 +1662,15 @@ fn jit_enum_match_main() {
 #[test]
 fn jit_gen_insert_get_copy_tuple() {
     use arandu_base::span::Span;
-    use arandu_semantics::amir::{
+    use arandu_middle::amir::{
         AmirBasicBlock, AmirConstant, AmirFunc, AmirOperand, AmirProgram, AmirRvalue, AmirStmt,
         AmirStmtTable, AmirTemp, AmirTerminator, BlockId, GenArenaDomain, TempId,
     };
-    use arandu_semantics::cfg::compute_cfg_edges;
-    use arandu_semantics::layout::DenseRange;
-    use arandu_semantics::literal_pool::AmirLiteralPool;
-    use arandu_semantics::types::{ArType, Primitive, TypeInterner};
-    use arandu_semantics::{SymbolKind, SymbolTable};
+    use arandu_middle::cfg::compute_cfg_edges;
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::literal_pool::AmirLiteralPool;
+    use arandu_middle::types::{ArType, Primitive, TypeInterner};
+    use arandu_middle::{SymbolKind, SymbolTable};
 
     let interner = TypeInterner::new();
     let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
@@ -1682,12 +1683,12 @@ fn jit_gen_insert_get_copy_tuple() {
         lhs: TempId::from_usize(1),
         rhs: AmirRvalue::Tuple {
             items: vec![
-                AmirOperand::Constant(AmirConstant::Pool(
-                    arandu_semantics::literal_pool::LiteralId(0),
-                )),
-                AmirOperand::Constant(AmirConstant::Pool(
-                    arandu_semantics::literal_pool::LiteralId(1),
-                )),
+                AmirOperand::Constant(AmirConstant::Pool(arandu_middle::literal_pool::LiteralId(
+                    0,
+                ))),
+                AmirOperand::Constant(AmirConstant::Pool(arandu_middle::literal_pool::LiteralId(
+                    1,
+                ))),
             ],
         },
     });
@@ -1787,7 +1788,7 @@ fn jit_gen_insert_get_copy_tuple() {
         debug_blocks: Vec::new(),
         statics: Vec::new(),
     };
-    let type_info = arandu_semantics::TypeInfo {
+    let type_info = arandu_typeck::TypeInfo {
         type_interner: interner,
         ..Default::default()
     };
@@ -1809,15 +1810,15 @@ fn jit_gen_insert_get_copy_tuple() {
 #[test]
 fn jit_vec_legacy_handle_len_abi() {
     use arandu_base::span::Span;
-    use arandu_semantics::amir::{
+    use arandu_middle::amir::{
         AmirBasicBlock, AmirConstant, AmirFunc, AmirOperand, AmirProgram, AmirStmt, AmirStmtTable,
         AmirTemp, AmirTerminator, BlockId, TempId,
     };
-    use arandu_semantics::cfg::compute_cfg_edges;
-    use arandu_semantics::layout::DenseRange;
-    use arandu_semantics::literal_pool::AmirLiteralPool;
-    use arandu_semantics::types::{ArType, Primitive, TypeInterner};
-    use arandu_semantics::{SymbolKind, SymbolTable};
+    use arandu_middle::cfg::compute_cfg_edges;
+    use arandu_middle::layout::DenseRange;
+    use arandu_middle::literal_pool::AmirLiteralPool;
+    use arandu_middle::types::{ArType, Primitive, TypeInterner};
+    use arandu_middle::{SymbolKind, SymbolTable};
 
     let interner = TypeInterner::new();
     let int_ty = interner.intern(ArType::Primitive(Primitive::Int));
@@ -1929,7 +1930,7 @@ fn jit_vec_legacy_handle_len_abi() {
         debug_blocks: Vec::new(),
         statics: Vec::new(),
     };
-    let type_info = arandu_semantics::TypeInfo {
+    let type_info = arandu_typeck::TypeInfo {
         type_interner: interner,
         ..Default::default()
     };
@@ -3206,8 +3207,8 @@ func main_slp(): i32 {
             f.stmts.payloads.iter().any(|s| {
                 matches!(
                     s,
-                    arandu_semantics::amir::AmirStmt::Assign {
-                        rhs: arandu_semantics::amir::AmirRvalue::VectorOp { .. },
+                    arandu_middle::amir::AmirStmt::Assign {
+                        rhs: arandu_middle::amir::AmirRvalue::VectorOp { .. },
                         ..
                     }
                 )
@@ -3261,8 +3262,8 @@ func sum_first_n(n: i32): i32 {
             f.stmts.payloads.iter().any(|s| {
                 matches!(
                     s,
-                    arandu_semantics::amir::AmirStmt::Assign {
-                        rhs: arandu_semantics::amir::AmirRvalue::VectorReduce { .. },
+                    arandu_middle::amir::AmirStmt::Assign {
+                        rhs: arandu_middle::amir::AmirRvalue::VectorReduce { .. },
                         ..
                     }
                 )

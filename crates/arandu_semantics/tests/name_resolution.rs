@@ -1,13 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use arandu_lexer::Span;
-use arandu_semantics::{DiagCode, SymbolKind, SymbolTable, resolve_for_test};
+use arandu_middle::{DiagCode, SymbolKind, SymbolTable};
+use arandu_resolve::resolve_for_test;
 
-fn resolve_source(source: &str) -> arandu_semantics::ResolutionResult {
+fn resolve_source(source: &str) -> arandu_resolve::ResolutionResult {
     let program = arandu_parser::parse(source).expect("parser should accept fixture");
     resolve_for_test(0, &program)
 }
 
-fn codes(result: &arandu_semantics::ResolutionResult) -> Vec<DiagCode> {
+fn codes(result: &arandu_resolve::ResolutionResult) -> Vec<DiagCode> {
     result
         .diagnostics
         .iter()

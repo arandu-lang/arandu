@@ -415,6 +415,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             let value = self.operand(operand, ty)?;
             return Ok(value.value);
         }
+        if let arandu_middle::amir::AmirOperand::Copy(temp)
+        | arandu_middle::amir::AmirOperand::Move(temp) = operand
+            && let Some(slot) = self.temp_slot(*temp)
+            && self.module.llvm_ty(&self.temp_type(*temp))? == self.module.llvm_ty(ty)?
+        {
+            return Ok(slot.to_owned());
+        }
         let value = self.operand(operand, ty)?;
         let slot = self.scratch_alloca(ty)?;
         self.store_value(&slot, &value, ty)?;

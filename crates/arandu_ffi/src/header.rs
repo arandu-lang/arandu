@@ -575,7 +575,12 @@ impl Exports {
                 context.push_doc_comment(&mut header, *symbol);
                 context.push_opaque_handle_comment(&mut header, *symbol);
             }
-            let _ = writeln!(header, "typedef struct {name} {name};");
+            let keyword = if context.provider.is_union(*symbol) {
+                "union"
+            } else {
+                "struct"
+            };
+            let _ = writeln!(header, "typedef {keyword} {name} {name};");
         }
         if !names.is_empty() {
             header.push('\n');
@@ -628,19 +633,27 @@ impl Exports {
         decl: &StructDecl,
     ) -> Result<(), Diagnostic> {
         let name = context.struct_name(decl.symbol).to_owned();
+        let keyword = if context.provider.is_union(decl.symbol) {
+            "union"
+        } else {
+            "struct"
+        };
         let fields = context
             .provider
             .get_struct_fields_for_type(&decl.ty, context.interner)
-            .ok_or_else(|| context.error(decl.symbol, format!("struct {name} has no fields")))?;
+            .ok_or_else(|| context.error(decl.symbol, format!("{keyword} {name} has no fields")))?;
         let layout: TypeLayout = context
             .layout
             .layout_of_type(&decl.ty, context.interner, context.provider)
             .map_err(|error| {
-                context.error(decl.symbol, format!("struct {name} has no layout: {error}"))
+                context.error(
+                    decl.symbol,
+                    format!("{keyword} {name} has no layout: {error}"),
+                )
             })?;
 
         context.push_doc_comment(header, decl.symbol);
-        let _ = writeln!(header, "struct {name} {{");
+        let _ = writeln!(header, "{keyword} {name} {{");
         for field in fields.iter() {
             let field_ty = context.interner.resolve(field.ty);
             let mapped = ffi_type_of(
@@ -866,6 +879,89 @@ mod tests {
         assert!(
             !header.contains("Second line.\n */\nvoid external"),
             "{header}"
+        );
+    }
+
+    #[test]
+    fn renders_union_with_typedef_union_and_zero_field_offsets() {
+        let mut info = TypeInfo::new();
+        info.target_pointer_width = 64;
+        let mut symbols = SymbolTable::new(0);
+
+        let bits = define(&mut symbols, "Bits", SymbolKind::Struct, 0, 10);
+        let from_f64 = define(&mut symbols, "bits_from_f64", SymbolKind::Func, 20, 30);
+        let to_i64 = define(&mut symbols, "bits_to_i64", SymbolKind::Func, 40, 50);
+
+        let bits_ty = info
+            .type_interner
+            .intern(ArType::named(bits, &[], &info.type_interner));
+        let i64_ty = info
+            .type_interner
+            .intern(ArType::Primitive(arandu_middle::types::Primitive::I64));
+        let f64_ty = info
+            .type_interner
+            .intern(ArType::Primitive(arandu_middle::types::Primitive::F64));
+
+        info.struct_unions.insert(bits);
+        info.struct_repr_c.insert(bits);
+        info.struct_fields.insert(
+            bits,
+            std::sync::Arc::new(arandu_middle::layout::StructFields::from_entries([
+                arandu_middle::layout::StructFieldInfo {
+                    name: arandu_middle::SmolStr::new("i"),
+                    symbol: None,
+                    ty: i64_ty,
+                    index: 0,
+                },
+                arandu_middle::layout::StructFieldInfo {
+                    name: arandu_middle::SmolStr::new("f"),
+                    symbol: None,
+                    ty: f64_ty,
+                    index: 1,
+                },
+            ])),
+        );
+
+        let from_ty =
+            info.type_interner
+                .intern(ArType::func(&[f64_ty], bits_ty, &info.type_interner));
+        let to_ty =
+            info.type_interner
+                .intern(ArType::func(&[bits_ty], i64_ty, &info.type_interner));
+        info.decl_types.insert(from_f64, from_ty);
+        info.decl_types.insert(to_i64, to_ty);
+        symbols.exported_functions.extend([from_f64, to_i64]);
+
+        let header =
+            emit_c_header(&info, &symbols, &DocCommentMap::default()).expect("valid union header");
+
+        assert!(
+            header.contains("typedef union Bits Bits;"),
+            "expected union forward typedef:\n{header}"
+        );
+        assert!(
+            !header.contains("typedef struct Bits Bits;"),
+            "union must not emit struct forward typedef:\n{header}"
+        );
+        assert!(
+            header.contains("union Bits {\n"),
+            "expected union definition:\n{header}"
+        );
+        assert!(
+            header.contains("_Static_assert(sizeof(Bits) == 8"),
+            "expected sizeof(Bits) == 8:\n{header}"
+        );
+        assert!(
+            header.contains("_Static_assert(_Alignof(Bits) == 8"),
+            "expected _Alignof(Bits) == 8:\n{header}"
+        );
+        assert!(
+            header.contains("_Static_assert(offsetof(Bits, i) == 0"),
+            "expected offsetof(Bits, i) == 0:\n{header}"
+        );
+        assert!(
+            header.contains("_Static_assert(offsetof(Bits, f) == 0"),
+            "expected offsetof(Bits, f) == 0:\n{header}"
         );
     }
 }

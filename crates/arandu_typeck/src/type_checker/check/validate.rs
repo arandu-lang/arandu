@@ -900,6 +900,39 @@ fn validate_decl_type_constraints(checker: &mut TypeChecker<'_>, decl: &TopLevel
                         d.span,
                     ));
                 }
+                if checker.type_info.struct_unions.contains(&struct_id)
+                    && let Some(fields) = checker.type_info.struct_fields.get(&struct_id).cloned()
+                {
+                    for f in fields.iter() {
+                        let mut union_visited = rustc_hash::FxHashSet::default();
+                        if let Some(reason) = union_field_rejection_reason(
+                            f.ty,
+                            &checker.type_info,
+                            &checker.symbols,
+                            &mut union_visited,
+                        ) {
+                            let field_span = d
+                                .fields
+                                .iter()
+                                .find(|sf| sf.name == f.name.as_str())
+                                .map_or(d.span, |sf| sf.span);
+                            checker.diagnostics.push(
+                                crate::Diagnostic::error(
+                                    crate::DiagCode::T103InvalidUnionField,
+                                    format!(
+                                        "invalid union field '{}' in union '{}': {reason}",
+                                        f.name, d.name
+                                    ),
+                                    field_span,
+                                )
+                                .with_primary_label(reason)
+                                .with_hint(
+                                    "use an `enum` for types requiring drop, `@NoCopy`, or exclusive borrows, or store a `Copy`/POD type or raw pointer instead",
+                                ),
+                            );
+                        }
+                    }
+                }
             }
             for field in &d.fields {
                 validate_type_expr_constraints(checker, field.ty, global);
@@ -1240,5 +1273,143 @@ fn validate_owning_closure_type(
             .with_primary_label("this type is defined by `std.alloc.closure`")
             .with_hint("make the standard library available to the compiler"),
         );
+    }
+}
+
+fn union_field_rejection_reason(
+    ty_id: arandu_middle::types::TypeId,
+    type_info: &crate::type_checker::TypeInfo,
+    symbols: &arandu_middle::SymbolTable,
+    visited: &mut rustc_hash::FxHashSet<arandu_middle::types::TypeId>,
+) -> Option<&'static str> {
+    if !visited.insert(ty_id) {
+        return None;
+    }
+    let interner = &type_info.type_interner;
+    match interner.resolve(ty_id) {
+        ArType::Primitive(_)
+        | ArType::Vector(_)
+        | ArType::Ptr(_)
+        | ArType::Func(_, _)
+        | ArType::Ref(_)
+        | ArType::Slice(_)
+        | ArType::GenRef
+        | ArType::Void
+        | ArType::Never
+        | ArType::Const(_)
+        | ArType::FrozenConst(_)
+        | ArType::ConstParam(_)
+        | ArType::IntLiteral
+        | ArType::FloatLiteral
+        | ArType::Err
+        | ArType::Infer(_)
+        | ArType::Error => None,
+        ArType::RefMut(_) => {
+            Some("contains a mutable reference (`mut ref T`), which cannot share union storage")
+        }
+        ArType::MutSlice(_) => {
+            Some("contains a mutable slice (`mut []T`), which cannot share union storage")
+        }
+        ArType::Coroutine(_) => {
+            Some("contains a coroutine state machine, which owns live resources")
+        }
+        ArType::Option(inner) => {
+            if matches!(interner.resolve(inner), ArType::Ptr(_)) {
+                None
+            } else {
+                union_field_rejection_reason(inner, type_info, symbols, visited)
+            }
+        }
+        ArType::Result(ok, err) => union_field_rejection_reason(ok, type_info, symbols, visited)
+            .or_else(|| union_field_rejection_reason(err, type_info, symbols, visited)),
+        ArType::Poll(inner)
+        | ArType::Range(inner)
+        | ArType::Array(_, inner)
+        | ArType::ConstArray(_, inner) => {
+            union_field_rejection_reason(inner, type_info, symbols, visited)
+        }
+        ArType::Tuple(items) => {
+            let items = interner.type_args(items).to_vec();
+            items
+                .into_iter()
+                .find_map(|item| union_field_rejection_reason(item, type_info, symbols, visited))
+        }
+        ArType::Named(sym, args) => {
+            if symbols
+                .try_get(sym)
+                .is_some_and(|s| s.kind == arandu_middle::SymbolKind::TypeParam)
+            {
+                return if symbols.trusted_stdlib {
+                    None
+                } else {
+                    Some(
+                        "uses an unconstrained generic type parameter; only `Copy`/POD types are allowed in unions",
+                    )
+                };
+            }
+            if type_info.destructors.contains_key(&sym) {
+                return Some("field type has a `@Destructor`");
+            }
+            if type_info.non_copy_types.contains(&sym) {
+                return Some("field type is marked `@NoCopy`");
+            }
+            if type_info.interior_mutable_types.contains(&sym) {
+                return Some("field type has interior mutability");
+            }
+            let args = interner.type_args(args).to_vec();
+            let params = type_info
+                .generic_params
+                .get(&sym)
+                .map_or(&[][..], |p| p.as_slice());
+            let substitution = if params.len() == args.len() && !params.is_empty() {
+                Some(arandu_middle::types::build_subst_ids(
+                    params, &args, interner,
+                ))
+            } else {
+                None
+            };
+            if let Some(fields) = type_info.struct_fields.get(&sym) {
+                for field in fields.iter() {
+                    let field_ty = if let Some(ref subst) = substitution {
+                        arandu_middle::types::substitute_type_id(field.ty, subst, interner)
+                    } else {
+                        field.ty
+                    };
+                    if let Some(reason) =
+                        union_field_rejection_reason(field_ty, type_info, symbols, visited)
+                    {
+                        return Some(reason);
+                    }
+                }
+                return None;
+            }
+            let mut variants: Vec<_> = type_info
+                .enum_variants
+                .iter()
+                .filter(|(_, (owner, _))| *owner == sym)
+                .map(|(variant, _)| *variant)
+                .collect();
+            variants.sort_by_key(|variant| {
+                (
+                    type_info.enum_variant_tags.get(variant).copied(),
+                    variant.file_id,
+                    variant.local_id.0,
+                )
+            });
+            for variant in variants {
+                if let Some(crate::type_checker::EnumPayloadShape::Tuple(payload_tids)) =
+                    type_info.variant_payload_for(variant, &args)
+                {
+                    for payload_ty in payload_tids {
+                        if let Some(reason) =
+                            union_field_rejection_reason(*payload_ty, type_info, symbols, visited)
+                        {
+                            return Some(reason);
+                        }
+                    }
+                }
+            }
+            None
+        }
     }
 }

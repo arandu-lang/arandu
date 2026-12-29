@@ -183,6 +183,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 else {
                     return Err(ice("`static mut` storage is not in the program"));
                 };
+                if self.module.is_multi_cgu && self.module.cgu_index != 0 {
+                    self.module.require_static_declaration(&item.name);
+                }
                 let address = TypedValue::new("ptr", format!("@{}", quote_name(&item.name)));
                 self.assign_coerced(result, address, lhs_ty)
             }

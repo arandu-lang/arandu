@@ -158,7 +158,11 @@ impl<'a> CEmitter<'a> {
                 ) {
                     continue;
                 }
-                let _ = writeln!(&mut self.output, "    t{} = p{};", i, i);
+                if self.is_copy_ro_param(func, arandu_middle::amir::TempId::from_usize(i)) {
+                    let _ = writeln!(&mut self.output, "    t{} = *p{};", i, i);
+                } else {
+                    let _ = writeln!(&mut self.output, "    t{} = p{};", i, i);
+                }
             }
         }
 

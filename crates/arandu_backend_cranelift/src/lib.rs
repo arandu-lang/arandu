@@ -155,6 +155,19 @@ impl CraneliftBackend {
         CodegenBackend::compile(self, program, symbols, type_info)
     }
 
+    /// Compiles `program` with optional interprocedural [`arandu_middle::alias_metadata::ProgramAliasMetadata`]
+    /// so proven read-only large `Copy` parameters can skip defensive stack copies.
+    pub fn compile_with_alias_metadata(
+        self,
+        program: &AmirProgram,
+        symbols: &SymbolTable,
+        type_info: &dyn CodegenTypeContext,
+        alias_metadata: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+    ) -> Result<CompiledModule, Diagnostic> {
+        self.jit
+            .compile_program_with_alias_metadata(program, symbols, type_info, alias_metadata)
+    }
+
     /// Compiles `program` with opt-in runtime recording of entered AMIR blocks.
     ///
     /// Use [`CompiledModule::take_block_coverage`] after execution to retrieve

@@ -38,6 +38,7 @@ pub mod wit_gen;
 use arandu_codegen::{CodegenBackend, CompiledCode};
 use arandu_middle::Diagnostic;
 use arandu_middle::SymbolTable;
+use arandu_middle::alias_metadata::ProgramAliasMetadata;
 use arandu_middle::amir::AmirProgram;
 use arandu_middle::layout::{DataLayout, StructLayoutProvider};
 use arandu_middle::type_context::CodegenTypeContext;
@@ -82,10 +83,30 @@ pub fn emit_wasm(
     provider: &dyn StructLayoutProvider,
     data_layout: DataLayout,
 ) -> Result<Vec<u8>, Diagnostic> {
+    emit_wasm_with_alias_metadata(program, symbols, interner, provider, data_layout, None)
+}
+
+/// Emit a WebAssembly core module binary from `program` with optional AMIR
+/// alias metadata (`ABI.COPY-RO` read-only aggregate parameter elision).
+///
+/// # Errors
+/// Returns a [`Diagnostic`] on ICE / unsupported program structure.
+pub fn emit_wasm_with_alias_metadata(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    provider: &dyn StructLayoutProvider,
+    data_layout: DataLayout,
+    alias_metadata: Option<&ProgramAliasMetadata>,
+) -> Result<Vec<u8>, Diagnostic> {
     if let Some(issue) = first_validation_error(program, symbols, interner) {
         return Err(issue);
     }
-    WasmModuleBuilder::new(program, symbols, interner, provider, data_layout).build()
+    let mut builder = WasmModuleBuilder::new(program, symbols, interner, provider, data_layout);
+    if let Some(meta) = alias_metadata {
+        builder = builder.with_alias_metadata(meta);
+    }
+    builder.build()
 }
 
 /// Emit a WebAssembly **Component** binary from `program`.
@@ -108,11 +129,39 @@ pub fn emit_component(
     data_layout: DataLayout,
     pkg_name: &str,
 ) -> Result<Vec<u8>, Diagnostic> {
+    emit_component_with_alias_metadata(
+        program,
+        symbols,
+        interner,
+        provider,
+        data_layout,
+        pkg_name,
+        None,
+    )
+}
+
+/// Emit a WebAssembly Component binary with optional AMIR alias metadata.
+///
+/// # Errors
+/// Returns a [`Diagnostic`] on ICE / unsupported program structure or if the
+/// component encoding step fails.
+pub fn emit_component_with_alias_metadata(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    provider: &dyn StructLayoutProvider,
+    data_layout: DataLayout,
+    pkg_name: &str,
+    alias_metadata: Option<&ProgramAliasMetadata>,
+) -> Result<Vec<u8>, Diagnostic> {
     if let Some(issue) = first_validation_error(program, symbols, interner) {
         return Err(issue);
     }
-    WasmModuleBuilder::new(program, symbols, interner, provider, data_layout)
-        .build_component(pkg_name)
+    let mut builder = WasmModuleBuilder::new(program, symbols, interner, provider, data_layout);
+    if let Some(meta) = alias_metadata {
+        builder = builder.with_alias_metadata(meta);
+    }
+    builder.build_component(pkg_name)
 }
 
 /// Emit a size-oriented core module. Executable roots, callbacks and drops
@@ -128,12 +177,30 @@ pub fn emit_wasm_for_size(
     provider: &dyn StructLayoutProvider,
     data_layout: DataLayout,
 ) -> Result<Vec<u8>, Diagnostic> {
+    emit_wasm_for_size_with_alias_metadata(program, symbols, interner, provider, data_layout, None)
+}
+
+/// Emit a size-oriented core module with optional AMIR alias metadata.
+///
+/// # Errors
+/// Returns a diagnostic for invalid or unsupported AMIR.
+pub fn emit_wasm_for_size_with_alias_metadata(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    provider: &dyn StructLayoutProvider,
+    data_layout: DataLayout,
+    alias_metadata: Option<&ProgramAliasMetadata>,
+) -> Result<Vec<u8>, Diagnostic> {
     if let Some(issue) = first_validation_error(program, symbols, interner) {
         return Err(issue);
     }
-    WasmModuleBuilder::new(program, symbols, interner, provider, data_layout)
-        .optimize_for_size()
-        .build()
+    let mut builder = WasmModuleBuilder::new(program, symbols, interner, provider, data_layout)
+        .optimize_for_size();
+    if let Some(meta) = alias_metadata {
+        builder = builder.with_alias_metadata(meta);
+    }
+    builder.build()
 }
 
 /// Emit a size-oriented component while retaining its Canonical ABI helpers.
@@ -148,12 +215,39 @@ pub fn emit_component_for_size(
     data_layout: DataLayout,
     pkg_name: &str,
 ) -> Result<Vec<u8>, Diagnostic> {
+    emit_component_for_size_with_alias_metadata(
+        program,
+        symbols,
+        interner,
+        provider,
+        data_layout,
+        pkg_name,
+        None,
+    )
+}
+
+/// Emit a size-oriented component with optional AMIR alias metadata.
+///
+/// # Errors
+/// Returns a diagnostic for invalid AMIR or a component encoding failure.
+pub fn emit_component_for_size_with_alias_metadata(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    interner: &TypeInterner,
+    provider: &dyn StructLayoutProvider,
+    data_layout: DataLayout,
+    pkg_name: &str,
+    alias_metadata: Option<&ProgramAliasMetadata>,
+) -> Result<Vec<u8>, Diagnostic> {
     if let Some(issue) = first_validation_error(program, symbols, interner) {
         return Err(issue);
     }
-    WasmModuleBuilder::new(program, symbols, interner, provider, data_layout)
-        .optimize_for_size()
-        .build_component(pkg_name)
+    let mut builder = WasmModuleBuilder::new(program, symbols, interner, provider, data_layout)
+        .optimize_for_size();
+    if let Some(meta) = alias_metadata {
+        builder = builder.with_alias_metadata(meta);
+    }
+    builder.build_component(pkg_name)
 }
 
 /// Opaque handle for the compiled Wasm bytes.

@@ -147,6 +147,9 @@ pub enum DiagCode {
     /// A `todo` hole is still in the program: it is reported with its
     /// expected type and stops build, run, tests and compile-time evaluation.
     T102TypedHole,
+    /// A `union` / `@Union` field has a type that requires drop tracking,
+    /// exclusive borrowing, or non-`Copy` ownership semantics.
+    T103InvalidUnionField,
 
     // ── Lowering (L) ──
     L001LoweringUnresolvedSymbol,
@@ -327,6 +330,7 @@ impl DiagCode {
             T100BorrowedCallbackEscapes,
             T101StaticWithoutDataImage,
             T102TypedHole,
+            T103InvalidUnionField,
             L001LoweringUnresolvedSymbol,
             G001GenericInstantiationCycle,
             G002GenericInstantiationLimit,
@@ -524,6 +528,7 @@ impl DiagCode {
             DiagCode::T100BorrowedCallbackEscapes => "T100",
             DiagCode::T101StaticWithoutDataImage => "T101",
             DiagCode::T102TypedHole => "T102",
+            DiagCode::T103InvalidUnionField => "T103",
             DiagCode::L001LoweringUnresolvedSymbol => "L001",
             DiagCode::G001GenericInstantiationCycle => "G001",
             DiagCode::G002GenericInstantiationLimit => "G002",

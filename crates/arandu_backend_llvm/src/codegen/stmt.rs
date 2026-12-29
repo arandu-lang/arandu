@@ -279,6 +279,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
         let Some(destructor) = self.module.info.destructor_for_type(type_id) else {
             return Ok(());
         };
+        if self.module.is_internal(destructor) && !self.module.is_defined_in_cgu(destructor) {
+            self.module.require_internal_func_declaration(destructor)?;
+        }
         let destructor_func = self
             .module
             .program

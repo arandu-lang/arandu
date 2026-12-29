@@ -364,10 +364,16 @@ pub(super) fn process_file(
             };
 
             arandu_base::time_pass!("emit-wasm");
+            let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+                amir,
+                type_check.symbols.as_ref(),
+                &type_check.type_info.type_interner,
+                Some(type_check.type_info.as_ref()),
+            );
             let emit = if project_flags.size {
-                arandu_backend_wasm::emit_wasm_for_size
+                arandu_backend_wasm::emit_wasm_for_size_with_alias_metadata
             } else {
-                arandu_backend_wasm::emit_wasm
+                arandu_backend_wasm::emit_wasm_with_alias_metadata
             };
             let wasm_bytes = emit(
                 amir,
@@ -375,6 +381,7 @@ pub(super) fn process_file(
                 &type_check.type_info.type_interner,
                 type_check.type_info.as_ref(),
                 wasm_layout,
+                Some(&alias_meta),
             )
             .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), &filepath));
 
@@ -425,10 +432,16 @@ pub(super) fn process_file(
                 .unwrap_or_else(|| "module".to_owned());
 
             arandu_base::time_pass!("emit-component");
+            let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+                amir,
+                type_check.symbols.as_ref(),
+                &type_check.type_info.type_interner,
+                Some(type_check.type_info.as_ref()),
+            );
             let emit = if project_flags.size {
-                arandu_backend_wasm::emit_component_for_size
+                arandu_backend_wasm::emit_component_for_size_with_alias_metadata
             } else {
-                arandu_backend_wasm::emit_component
+                arandu_backend_wasm::emit_component_with_alias_metadata
             };
             let component_bytes = emit(
                 amir,
@@ -437,6 +450,7 @@ pub(super) fn process_file(
                 type_check.type_info.as_ref(),
                 wasm_layout,
                 &pkg_name,
+                Some(&alias_meta),
             )
             .unwrap_or_else(|diag| print_diagnostics_and_exit(std::iter::once(diag), &filepath));
 

@@ -330,6 +330,18 @@ impl<'a> CEmitter<'a> {
         let _ = writeln!(&mut self.output, ");");
     }
 
+    pub(super) fn is_copy_ro_param(
+        &self,
+        func: &AmirFunc,
+        param: arandu_middle::amir::TempId,
+    ) -> bool {
+        !self.symbols.is_exported(func.symbol)
+            && self
+                .alias_metadata
+                .and_then(|m| m.for_func(func.symbol))
+                .is_some_and(|m| m.memory_attrs.copy_ro_params.contains(&param))
+    }
+
     pub(super) fn emit_func_parameters(&mut self, func: &AmirFunc) {
         let no_alias_params = if self.symbols.is_exported(func.symbol) {
             None
@@ -348,6 +360,15 @@ impl<'a> CEmitter<'a> {
                 let _ = write!(&mut self.output, ", ");
             }
             let ty_str = self.format_type(&ty);
+            if self.is_copy_ro_param(func, *param) {
+                let _ = write!(
+                    &mut self.output,
+                    "const {ty_str} * AR_RESTRICT p{}",
+                    param.as_usize()
+                );
+                emitted = true;
+                continue;
+            }
             let restrict = if ty_str.ends_with('*')
                 && no_alias_params.is_some_and(|list| list.contains(param))
             {
@@ -536,5 +557,107 @@ mod alias_attr_tests {
         );
         assert!(!c.contains("AR_CONST void noop_void"), "{c}");
         assert!(!c.contains("AR_CONST int32_t main("), "{c}");
+    }
+
+    #[test]
+    fn emits_const_restrict_pointer_for_copy_ro_params() {
+        use arandu_middle::{Span, SymbolTable, amir::AmirOperand};
+        let interner = TypeInterner::new();
+        let i64_ty = interner.intern(ArType::Primitive(arandu_middle::types::Primitive::I64));
+        let pair_ty = interner.intern(ArType::Array(4, i64_ty));
+        let mut symbols = SymbolTable::new(1);
+        let root = symbols.global_scope();
+        let s_sum = symbols
+            .define(root, "sum_big", SymbolKind::Func, Span::new(0, 0, 0))
+            .unwrap();
+        let s_main = symbols
+            .define(root, "main", SymbolKind::Func, Span::new(0, 0, 0))
+            .unwrap();
+        let p0 = TempId::from_usize(1);
+        let mk_temp = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span: Span::new(0, 0, 0),
+        };
+        let sum_blocks = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: DenseRange::empty(),
+            terminator: AmirTerminator::Return,
+        }];
+        let sum_cfg = compute_cfg_edges(&sum_blocks);
+        let f_sum = AmirFunc {
+            symbol: s_sum,
+            return_type: i64_ty,
+            receiver: None,
+            params: vec![p0],
+            locals: Vec::new(),
+            temps: vec![mk_temp(0, i64_ty), mk_temp(1, pair_ty)],
+            blocks: sum_blocks,
+            block_params: Vec::new(),
+            stmts: AmirStmtTable::new(),
+            cfg: sum_cfg,
+        };
+        let mut main_stmts = AmirStmtTable::new();
+        let call_id = main_stmts.push(AmirStmt::Call {
+            lhs: Some(TempId::from_usize(0)),
+            callee: AmirOperand::FunctionRef(s_sum),
+            args: std::iter::once(AmirOperand::Copy(TempId::from_usize(1))).collect(),
+            return_borrow: None,
+        });
+        let mut main_range = DenseRange::empty();
+        arandu_middle::amir::program::extend_block_range(&mut main_range, call_id);
+        let i32_ty = interner.intern(ArType::Primitive(arandu_middle::types::Primitive::Int));
+        let main_blocks = vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: main_range,
+            terminator: AmirTerminator::Return,
+        }];
+        let main_cfg = compute_cfg_edges(&main_blocks);
+        let f_main = AmirFunc {
+            symbol: s_main,
+            return_type: i32_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: Vec::new(),
+            temps: vec![mk_temp(0, i32_ty), mk_temp(1, pair_ty)],
+            blocks: main_blocks,
+            block_params: Vec::new(),
+            stmts: main_stmts,
+            cfg: main_cfg,
+        };
+        let program = AmirProgram {
+            funcs: vec![f_sum, f_main],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let mut meta = ProgramAliasMetadata::default();
+        meta.funcs.insert(
+            s_sum,
+            FuncAliasMetadata {
+                memory_attrs: FuncMemoryAttrs {
+                    read_none: true,
+                    copy_ro_params: vec![p0],
+                    ..FuncMemoryAttrs::default()
+                },
+                ..FuncAliasMetadata::default()
+            },
+        );
+        let engine = LayoutEngine::from_data_layout(DataLayout::host());
+        let provider = EmptyProvider;
+        let c = CEmitter::new(&program, &symbols, &engine, &provider, &interner)
+            .with_alias_metadata(&meta)
+            .emit()
+            .expect("emit C with copy_ro_params");
+        assert!(c.contains("* AR_RESTRICT p1)"), "{c}");
+        assert!(c.contains("const "), "{c}");
+        assert!(c.contains("t1 = *p1;"), "{c}");
+        assert!(c.contains("(&t1)"), "{c}");
     }
 }

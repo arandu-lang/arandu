@@ -8,13 +8,10 @@ use arandu_middle::amir::{
 use arandu_middle::types::ArType;
 
 use super::alias_scopes::FuncAliasScopeMap;
-use super::export::lanes_ty;
 use super::{
-    ExportReturn, FuncEmitter, ModuleEmitter, TypedValue, block_label, ice, local_name, quote_name,
-    temp_name,
+    FuncEmitter, ModuleEmitter, TypedValue, block_label, ice, local_name, quote_name, temp_name,
 };
 use crate::writer::IrWriter;
-use arandu_middle::layout::{ReturnAbi, is_export_aggregate};
 
 impl<'a, 'm> FuncEmitter<'a, 'm> {
     pub(super) fn new(
@@ -168,109 +165,10 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
 
     pub(super) fn emit(mut self) -> Result<String, Diagnostic> {
         let declarations_before = self.module.declaration_snapshot();
-        let return_ty = self.module.interner.resolve(self.func.return_type);
         let function_name = self.module.function_name(self.func.symbol);
-        let is_main = function_name == "main";
-        let exported = self.module.symbols.is_exported(self.func.symbol);
-        let span = self.module.symbols.get(self.func.symbol).span;
-        let mut return_text = if is_main && self.module.is_void(&return_ty) {
-            "i32".to_owned()
-        } else {
-            self.module.llvm_ty(&return_ty)?
-        };
-        if exported && !is_main {
-            return_text = format!(
-                "{}{return_text}",
-                super::export::scalar_extension(&return_ty)
-            );
-        }
-        let mut sret = None;
-        if exported && is_export_aggregate(&return_ty) {
-            let info = self.module.classify_export_type(&return_ty, span)?;
-            let (aggregate, align) = self.module.alloca_type(&return_ty)?;
-            return_text = match &info.ret {
-                ReturnAbi::Void => "void".to_owned(),
-                ReturnAbi::Sret => {
-                    sret = Some((aggregate.clone(), align));
-                    "void".to_owned()
-                }
-                ReturnAbi::Direct(lanes) => lanes_ty(lanes),
-            };
-            self.export_return = Some(ExportReturn {
-                info,
-                aggregate,
-                align,
-            });
-        }
-
-        let func_meta = self
-            .module
-            .alias_metadata
-            .and_then(|meta| meta.for_func(self.func.symbol));
-        let mut params = Vec::new();
-        let mut aggregate_params = Vec::new();
-        if let Some((aggregate, align)) = &sret {
-            params.push(format!("ptr sret({aggregate}) align {align} %sret"));
-        }
-        for temp in &self.func.params {
-            let ty = self.temp_type(*temp);
-            if exported && is_export_aggregate(&ty) {
-                let mut info = self.module.classify_export_type(&ty, span)?;
-                // A consuming `@Destructor` receiver is a handle, not a
-                // by-value aggregate: C holds `T *`, so no `byval` applies.
-                if self
-                    .module
-                    .is_exported_destructor_receiver(self.func.symbol, &ty)
-                {
-                    info.param = arandu_middle::layout::ParamAbi::OwnedPointer;
-                }
-                let (aggregate, _) = self.module.alloca_type(&ty)?;
-                let rendered = self.emit_export_param(*temp, &info, &aggregate)?;
-                if !rendered.is_empty() {
-                    params.push(rendered);
-                }
-                aggregate_params.push((*temp, info, aggregate));
-            } else {
-                if self.module.is_void(&ty) {
-                    continue;
-                }
-                let param_llvm_ty = self.module.llvm_ty(&ty)?;
-                let attribute = match &ty {
-                    ArType::Ref(inner) | ArType::RefMut(inner) if param_llvm_ty == "ptr" => {
-                        if let Some(meta) = func_meta {
-                            let mut attr = String::new();
-                            if meta.memory_attrs.no_alias_params.contains(temp) {
-                                attr.push_str("noalias ");
-                            }
-                            if meta.memory_attrs.read_only_params.contains(temp) {
-                                attr.push_str("readonly ");
-                            }
-                            attr.push_str("nonnull ");
-                            let inner_ar = self.module.interner.resolve(*inner);
-                            if let Ok(layout) = self.module.layout.layout_of_type(
-                                &inner_ar,
-                                self.module.interner,
-                                self.module.info,
-                            ) && layout.size > 0
-                            {
-                                attr.push_str(&format!(
-                                    "align {} dereferenceable({}) ",
-                                    layout.align.max(1),
-                                    layout.size
-                                ));
-                            }
-                            attr
-                        } else {
-                            "nonnull ".to_owned()
-                        }
-                    }
-                    ArType::Ref(_) | ArType::RefMut(_) => "nonnull ".to_owned(),
-                    _ if exported => super::export::scalar_extension(&ty).to_owned(),
-                    _ => String::new(),
-                };
-                params.push(format!("{param_llvm_ty} {attribute}{}", temp_name(*temp)));
-            }
-        }
+        let sig = self.module.format_func_signature_parts(self.func, true)?;
+        self.export_return = sig.export_return;
+        let aggregate_params = sig.aggregate_params;
 
         let linkage = self
             .module
@@ -299,32 +197,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             .module
             .require_target_features_attr(target_features)
             .map_or_else(String::new, |id| format!("#{id} "));
-        let mem_attr = if let Some(meta) = func_meta {
-            if meta.memory_attrs.read_none {
-                "memory(none) "
-            } else if meta.memory_attrs.arg_mem_read_only {
-                "memory(argmem: read) "
-            } else if meta.memory_attrs.read_only {
-                "memory(read) "
-            } else if meta.memory_attrs.arg_mem_read_write {
-                "memory(argmem: readwrite) "
-            } else {
-                ""
-            }
-        } else {
-            ""
-        };
-        let nonnull_ret = if func_meta.is_some_and(|meta| meta.memory_attrs.returns_non_null)
-            && return_text == "ptr"
-        {
-            "nonnull "
-        } else {
-            ""
-        };
         self.writer.line(format!(
-            "define {linkage}{nonnull_ret}{return_text} @{}({}) {cold_attr}{tf_noinline}{mem_attr}nounwind {tf_attr_ref}{{",
+            "define {linkage}{}{} @{}({}) {cold_attr}{tf_noinline}{}nounwind {tf_attr_ref}{{",
+            sig.nonnull_ret,
+            sig.return_text,
             quote_name(&function_name),
-            params.join(", ")
+            sig.params.join(", "),
+            sig.mem_attr,
         ));
 
         let Some(entry) = self.func.blocks.first() else {
@@ -353,8 +232,14 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 local_name(local.id)
             ));
         }
+        let copy_ro_params = sig.copy_ro_params;
+        for &temp in &copy_ro_params {
+            self.temp_slots[temp.as_usize()] = Some(temp_name(temp));
+        }
         for temp in 0..self.func.temps.len() {
-            if self.temp_slots[temp].is_some() {
+            if self.temp_slots[temp].is_some()
+                && !copy_ro_params.iter().any(|t| t.as_usize() == temp)
+            {
                 let ty = self.module.interner.resolve(self.func.temps[temp].ty);
                 let (alloca, align) = self.module.alloca_type(&ty)?;
                 let slot = self.new_value();
@@ -435,6 +320,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 for alloca_line in &self.entry_allocas {
                     self.writer.line(alloca_line);
                 }
+                self.emit_entry_noalias_decls();
             }
             self.emit_block_phis(block)?;
             self.writer.append_raw(&body);

@@ -18,7 +18,7 @@ use crate::{
     inst_simplify::inst_simplify, licm::licm_with_analyses_and_summaries,
     loop_deletion::delete_dead_loops_with_analyses, memory_opt::run_memory_opt_with_summaries,
     partial_escape::run_partial_escape, sccp::sccp, simplify_cfg::simplify_cfg_with_interner,
-    sroa::sroa,
+    sroa::sroa_with_context,
 };
 
 fn outcome(changed: bool, preserved: PreservedAnalyses) -> PassOutcome {
@@ -130,7 +130,17 @@ impl FunctionPass for SroaPass {
         func: &mut AmirFunc,
         resources: &mut PassResources<'_>,
     ) -> Result<PassOutcome, Diagnostic> {
-        let changed = sroa(func);
+        let (doms, alias, _) =
+            resources
+                .analyses
+                .mem_opt_analyses(func, resources.interner, resources.symbols, false);
+        let changed = sroa_with_context(
+            func,
+            Some(doms),
+            Some(alias),
+            Some(resources.literal_pool),
+            resources.interner,
+        );
         if changed && let Some(collector) = resources.remarks.as_deref_mut() {
             collector.record_passed(
                 "sroa",
@@ -672,6 +682,52 @@ impl FunctionPass for LastUseMovePass {
     }
 }
 
+/// Eliminates runtime boolean drop flags that are constant on every reachable path.
+struct DropFlagCleanupPass;
+
+impl FunctionPass for DropFlagCleanupPass {
+    fn name(&self) -> &'static str {
+        "drop_flag_cleanup"
+    }
+
+    fn run(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<bool, Diagnostic> {
+        Ok(self.run_with_preservation(func, resources)?.changed())
+    }
+
+    fn run_with_preservation(
+        &self,
+        func: &mut AmirFunc,
+        resources: &mut PassResources<'_>,
+    ) -> Result<PassOutcome, Diagnostic> {
+        let Some(interner) = resources.interner else {
+            return Ok(PassOutcome::Unchanged);
+        };
+        let changes = crate::drop_elaborate::eliminate_constant_drop_flags(func, interner);
+        if changes > 0 {
+            crate::simplify_cfg::remove_unreachable_blocks(func, resources.bump)?;
+        }
+        if changes > 0
+            && let Some(collector) = resources.remarks.as_deref_mut()
+        {
+            collector.record_passed(
+                "drop_flag_cleanup",
+                func_remark_span(func),
+                Some(func.symbol),
+                func_remark_name(resources.symbols, func.symbol),
+                format!("eliminated {changes} constant drop-flag op(s)"),
+                None,
+                None,
+                smallvec![("changes", MetricValue::Uint(changes as u64))],
+            );
+        }
+        Ok(outcome(changes > 0, PreservedAnalyses::none()))
+    }
+}
+
 /// Builds the standard pass sequence for `level`.
 ///
 /// O1 runs baseline simplification (`SCCP` -> `InstSimplify` -> `MemoryOpt`
@@ -688,6 +744,7 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
             }),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),
+            Box::new(DropFlagCleanupPass),
             Box::new(MarkSweepDcePass),
             Box::new(SimplifyCfgPass),
             Box::new(LastUseMovePass),
@@ -700,6 +757,7 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
             }),
             Box::new(BoundsCheckElimPass),
             Box::new(LoopDeletionPass),
+            Box::new(DropFlagCleanupPass),
             Box::new(MarkSweepDcePass),
             Box::new(TailMergePass),
             Box::new(SimplifyCfgPass),
@@ -719,6 +777,7 @@ pub fn pipeline_for_level(level: OptLevel) -> Vec<Box<dyn FunctionPass>> {
             Box::new(LoopVectorizePass),
             Box::new(SlpVectorizePass),
             Box::new(LoopDeletionPass),
+            Box::new(DropFlagCleanupPass),
             Box::new(MarkSweepDcePass),
             Box::new(TailMergePass),
             Box::new(SimplifyCfgPass),

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use arandu_backend_cranelift::CraneliftBackend;
-use arandu_backend_llvm::{emit_llvm_ir, emit_llvm_ir_with_alias_metadata};
+use arandu_backend_llvm::{emit_llvm_cgus, emit_llvm_ir, emit_llvm_ir_with_alias_metadata};
 use arandu_middle::alias_metadata::{FuncAliasMetadata, ProgramAliasMetadata};
 use arandu_middle::amir::{AmirProgram, VectorOp};
 use arandu_middle::types::VectorType;
@@ -2167,4 +2167,181 @@ func main(): int {
         ir.contains("define ") && ir.contains("nonnull ptr @"),
         "expected `nonnull ptr` on proven non-null return in:\n{ir}"
     );
+}
+
+#[test]
+fn emits_valid_multi_cgu_modules_with_cross_cgu_calls_function_values_and_statics() {
+    let source = r#"
+static mut COUNTER: int = 10
+
+struct Guard { delta: int }
+
+@Destructor
+func Guard.drop(own self): void {
+    unsafe {
+        COUNTER = COUNTER + self.delta
+    }
+}
+
+func double_val(x: int): int {
+    return x + x
+}
+
+func apply_fn(f: func(int) int, x: int): int {
+    let a = f(x)
+    let b = f(a)
+    return b
+}
+
+func bump_counter(d: int): int {
+    let g = Guard { delta: d }
+    unsafe {
+        COUNTER = COUNTER + 1
+        return COUNTER
+    }
+}
+
+func read_counter(): int {
+    unsafe {
+        return COUNTER
+    }
+}
+
+func main(): int {
+    let _ = bump_counter(3)
+    let v = apply_fn(double_val, 2)
+    return read_counter() + v
+}
+"#;
+    let (mut amir, tc) = compile_src(source);
+    let static_sym = amir
+        .funcs
+        .iter()
+        .flat_map(|f| f.stmts.payloads.iter())
+        .find_map(|s| match s {
+            arandu_middle::amir::AmirStmt::Assign {
+                rhs: arandu_middle::amir::AmirRvalue::StaticAddr(sym),
+                ..
+            } => Some(*sym),
+            _ => None,
+        })
+        .expect("expected StaticAddr for COUNTER");
+    let int_ty = tc
+        .type_info
+        .type_interner
+        .intern(arandu_middle::types::ArType::Primitive(
+            arandu_middle::types::Primitive::Int,
+        ));
+    let int_ctfe_ty = arandu_middle::ctfe::IntegerType::new(
+        arandu_middle::types::Primitive::Int,
+        arandu_middle::layout::DataLayout::ptr_width(8),
+    )
+    .expect("ctfe int type");
+    amir.statics.push(arandu_middle::amir::AmirStatic {
+        symbol: static_sym,
+        name: "COUNTER".into(),
+        ty: int_ty,
+        init: arandu_middle::ctfe::ConstValue::Integer(
+            arandu_middle::ctfe::ConstInt::new(int_ctfe_ty, 10).expect("ctfe int value"),
+        ),
+    });
+    let cgus_a = emit_llvm_cgus(&amir, &tc.symbols, &*tc.type_info, None, 2)
+        .expect("first multi-CGU emit failed");
+    let cgus_b = emit_llvm_cgus(&amir, &tc.symbols, &*tc.type_info, None, 2)
+        .expect("second multi-CGU emit failed");
+    assert_eq!(cgus_a, cgus_b, "multi-CGU emission must be deterministic");
+    assert_eq!(cgus_a.len(), 2, "expected 2 CGUs");
+
+    for cgu in &cgus_a {
+        verify(&cgu.ir);
+    }
+
+    // CGU 0 owns external static definitions; secondary CGUs referencing COUNTER declare it external.
+    assert!(
+        cgus_a[0].ir.contains("@COUNTER = global "),
+        "expected external definition of @COUNTER in CGU 0:\n{}",
+        cgus_a[0].ir
+    );
+    let secondary_uses_counter = cgus_a[1..]
+        .iter()
+        .any(|cgu| cgu.ir.contains("@COUNTER = external global i8"));
+    assert!(
+        secondary_uses_counter,
+        "expected at least one secondary CGU to declare `@COUNTER = external global i8`"
+    );
+
+    // Every cross-CGU `declare` for an Arandu function must match a non-internal `define` elsewhere.
+    let all_ir: Vec<&str> = cgus_a.iter().map(|c| c.ir.as_str()).collect();
+    for (ci, ir) in all_ir.iter().enumerate() {
+        for line in ir.lines() {
+            if let Some(rest) = line.strip_prefix("declare ")
+                && let Some(at) = rest.find('@')
+                && let Some(paren) = rest[at..].find('(')
+            {
+                let sym = &rest[at + 1..at + paren];
+                if sym.starts_with("llvm.") || sym == "write" || sym.starts_with("ar_") {
+                    continue;
+                }
+                let defined_externally = all_ir.iter().enumerate().any(|(oi, other)| {
+                    oi != ci
+                        && other.lines().any(|dl| {
+                            dl.starts_with("define ")
+                                && !dl.starts_with("define internal ")
+                                && dl.contains(&format!("@{sym}("))
+                        })
+                });
+                assert!(
+                    defined_externally,
+                    "CGU {ci} declares @{sym} without a non-internal definition in another CGU:\n{ir}"
+                );
+            }
+        }
+    }
+
+    let Some(clang) = tool("clang") else {
+        return;
+    };
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "arandu-multicgu-test-{}-{}",
+        std::process::id(),
+        NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let mut objs = Vec::with_capacity(cgus_a.len());
+    for cgu in &cgus_a {
+        let obj = tmp_dir.join(format!("{}.o", cgu.name));
+        let mut child = Command::new(&clang)
+            .args(["-c", "-O3", "-Wno-override-module", "-x", "ir", "-"])
+            .arg("-o")
+            .arg(&obj)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn clang");
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            stdin.write_all(cgu.ir.as_bytes()).expect("write IR");
+        }
+        let status = child.wait().expect("wait clang");
+        assert!(status.success(), "clang failed on {}", cgu.name);
+        objs.push(obj);
+    }
+    let exe = tmp_dir.join("multi_cgu_bin");
+    let status = Command::new(&clang)
+        .args(&objs)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .expect("link multi-CGU objects");
+    assert!(status.success(), "clang link failed");
+    let run_status = Command::new(&exe).status().expect("run multi-CGU binary");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let llvm_code = run_status.code().expect("multi-CGU binary exit code");
+    let module = CraneliftBackend::try_new()
+        .expect("Cranelift backend")
+        .compile(&amir, &tc.symbols, &*tc.type_info)
+        .expect("Cranelift compile");
+    let main = unsafe { module.get_fn::<unsafe fn() -> i32>("main") }.expect("main export");
+    let cranelift_code = unsafe { main() };
+    assert_eq!(llvm_code, cranelift_code, "LLVM multi-CGU vs Cranelift");
+    assert_eq!(llvm_code, 22);
 }

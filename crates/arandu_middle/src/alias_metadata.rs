@@ -44,6 +44,10 @@ pub struct FuncMemoryAttrs {
     pub no_alias_params: Vec<TempId>,
     /// Non-exported immutable `ref T` parameters proven not to mutate or escape.
     pub read_only_params: Vec<TempId>,
+    /// Non-exported, non-address-taken internal large `Copy` (>16B) aggregate
+    /// parameters proven read-only and non-escaping, passed indirectly as
+    /// `readonly noalias` (`ABI.COPY-RO`).
+    pub copy_ro_params: Vec<TempId>,
     /// Converged inclusive integer return interval `[min, max]` proven across
     /// every reachable return path, when the return type is an integer scalar.
     pub return_range: Option<(i128, i128)>,
@@ -56,6 +60,9 @@ pub struct FuncMemoryAttrs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FuncAliasMetadata {
     pub memory_attrs: FuncMemoryAttrs,
+    /// Scopes declared unconditionally at function entry (`bb0`, when it has no
+    /// predecessors), used for disjoint non-escaping `mut []T` slice parameters.
+    pub entry_scopes: Vec<AliasScopeId>,
     pub windows: Vec<ExclusiveBorrowWindow>,
     pub stmt_alias_scopes: BTreeMap<InstrId, Vec<AliasScopeId>>,
     pub stmt_noalias_scopes: BTreeMap<InstrId, Vec<AliasScopeId>>,

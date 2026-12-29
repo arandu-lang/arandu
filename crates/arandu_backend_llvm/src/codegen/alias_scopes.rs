@@ -9,6 +9,8 @@ use super::{FuncEmitter, ModuleEmitter, quote_name};
 
 #[derive(Default)]
 pub(super) struct FuncAliasScopeMap {
+    /// Singleton metadata lists `!N` declared at function entry (`bb0`).
+    entry_decl_lists: Vec<usize>,
     /// Metadata list `!N` for each `AliasScopeId` singleton used in `@llvm.experimental.noalias.scope.decl`.
     decl_lists: BTreeMap<InstrId, Vec<usize>>,
     /// Maps each statement `InstrId` to its `!alias.scope !N` metadata ID.
@@ -24,7 +26,8 @@ impl FuncAliasScopeMap {
         meta: &FuncAliasMetadata,
     ) -> Self {
         let mut out = Self::default();
-        if meta.windows.is_empty()
+        if meta.entry_scopes.is_empty()
+            && meta.windows.is_empty()
             && meta.stmt_alias_scopes.is_empty()
             && meta.stmt_noalias_scopes.is_empty()
         {
@@ -45,6 +48,11 @@ impl FuncAliasScopeMap {
                 (s, l)
             }
         };
+
+        for &sid in &meta.entry_scopes {
+            let (_, singleton_list) = get_scope(sid);
+            out.entry_decl_lists.push(singleton_list);
+        }
 
         for window in &meta.windows {
             let (_, singleton_list) = get_scope(window.scope_id);
@@ -121,6 +129,18 @@ impl<'a> ModuleEmitter<'a> {
 }
 
 impl<'a, 'm> FuncEmitter<'a, 'm> {
+    pub(super) fn emit_entry_noalias_decls(&mut self) {
+        if self.alias_scopes.entry_decl_lists.is_empty() {
+            return;
+        }
+        self.module.require_noalias_scope_decl();
+        for list_id in &self.alias_scopes.entry_decl_lists {
+            self.writer.line(format!(
+                "call void @llvm.experimental.noalias.scope.decl(metadata !{list_id})"
+            ));
+        }
+    }
+
     pub(super) fn emit_noalias_decl_if_window(&mut self, stmt_id: InstrId) {
         let Some(lists) = self.alias_scopes.decl_lists.get(&stmt_id).cloned() else {
             return;

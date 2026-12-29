@@ -823,6 +823,7 @@ mod tests {
                 "memory_opt",
                 "bounds_check_elim",
                 "loop_deletion",
+                "drop_flag_cleanup",
                 "mark_sweep_dce",
                 "simplify_cfg",
                 "last_use_move"
@@ -836,6 +837,7 @@ mod tests {
                 "memory_opt",
                 "bounds_check_elim",
                 "loop_deletion",
+                "drop_flag_cleanup",
                 "mark_sweep_dce",
                 "tail_merge",
                 "simplify_cfg",
@@ -856,6 +858,7 @@ mod tests {
                 "loop_vectorize",
                 "slp_vectorize",
                 "loop_deletion",
+                "drop_flag_cleanup",
                 "mark_sweep_dce",
                 "tail_merge",
                 "simplify_cfg",

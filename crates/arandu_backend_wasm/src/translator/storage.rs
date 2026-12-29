@@ -64,6 +64,17 @@ impl FuncTranslator<'_> {
                 Some(AmirStmt::Assign {
                     lhs,
                     rhs:
+                        AmirRvalue::Use(
+                            arandu_middle::amir::AmirOperand::Copy(t)
+                            | arandu_middle::amir::AmirOperand::Move(t),
+                        ),
+                }) if self.is_copy_ro_param(*t) => {
+                    let _ = lhs;
+                    None
+                }
+                Some(AmirStmt::Assign {
+                    lhs,
+                    rhs:
                         AmirRvalue::Array { .. }
                         | AmirRvalue::Tuple { .. }
                         | AmirRvalue::StructLiteral { .. }
@@ -74,6 +85,12 @@ impl FuncTranslator<'_> {
                         | AmirRvalue::Load(_)
                         | AmirRvalue::EnumConstruct { .. },
                 }) => self.func.temps.get(lhs.as_usize()).map(|t| t.ty),
+                Some(AmirStmt::Store {
+                    lhs,
+                    rhs:
+                        arandu_middle::amir::AmirOperand::Copy(t)
+                        | arandu_middle::amir::AmirOperand::Move(t),
+                }) if lhs.projections.is_empty() && self.is_copy_ro_param(*t) => None,
                 Some(AmirStmt::Store { lhs, .. }) if lhs.projections.is_empty() => {
                     self.func.locals.get(lhs.local.as_usize()).map(|l| l.ty)
                 }

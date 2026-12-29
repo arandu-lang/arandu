@@ -379,12 +379,16 @@ impl BuildSession {
             semantic_source: false,
         });
 
-        let cpu_config_key = arandu_codegen::TargetCpuConfig::parse(
+        let mut cpu_config_key = arandu_codegen::TargetCpuConfig::parse(
             flags.cpu.as_deref(),
             flags.target_feature.as_deref(),
         )
         .map_err(CliFailure::usage)?
         .fingerprint_key();
+        if is_llvm && plan.stop == llvm_product::LlvmStop::Executable {
+            let (cgus, lto) = build_emit::resolve_llvm_cgu_and_lto(flags);
+            cpu_config_key = format!("{cpu_config_key};cgu={cgus};lto={}", lto.as_str());
+        }
         let session_backend_base = if is_wasm {
             if ctx.target_kind == project::TargetKind::Component {
                 "wasm-component"

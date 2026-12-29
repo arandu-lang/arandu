@@ -86,6 +86,7 @@ pub struct FunctionTranslator<'a, 'b, M: Module> {
     pub(crate) debug_locations: Option<&'b mut Vec<Span>>,
     debug_temp_locals: Option<FxHashMap<TempId, Vec<LocalId>>>,
     current_debug_location: Option<u32>,
+    alias_metadata: Option<&'b arandu_middle::alias_metadata::ProgramAliasMetadata>,
     pub(crate) error: Option<Diagnostic>,
 }
 
@@ -137,6 +138,7 @@ impl<'a, 'b, M: Module> FunctionTranslator<'a, 'b, M> {
         debug_locations: Option<&'b mut Vec<Span>>,
         debug_bindings: &'b [AmirDebugBinding],
         block_coverage: Option<(FuncId, u32, i64)>,
+        alias_metadata: Option<&'b arandu_middle::alias_metadata::ProgramAliasMetadata>,
     ) -> Self {
         let debug_temp_locals = debug_locations.as_ref().map(|_| {
             let mut by_temp = FxHashMap::<TempId, Vec<LocalId>>::default();
@@ -194,6 +196,7 @@ impl<'a, 'b, M: Module> FunctionTranslator<'a, 'b, M> {
             debug_locations,
             debug_temp_locals,
             current_debug_location: None,
+            alias_metadata,
             error: None,
         }
     }

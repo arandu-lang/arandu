@@ -388,3 +388,170 @@ func main(): int {
         assert_eq!(clang_exit, expected);
     }
 }
+
+#[test]
+fn slice_mut_and_readonly_params_emit_entry_alias_scopes_and_match_cranelift() {
+    let src = r#"
+extern "arandu-intrinsic" {
+    func mutSliceFromRaw<Owner, T>(owner: mut ref Owner, data: ptr[T], len: usize): mut []T
+    func addressOf<T>(value: mut ref T): ptr[T]
+}
+
+func saxpy_step(dst: mut []f64, x: []f64, a: f64, n: usize): void {
+    let mut i: usize = 0
+    while i < n {
+        dst[i] = dst[i] + a * x[i]
+        i = i + 1
+    }
+}
+
+func main(): int {
+    let mut dst: [4]f64 = [1.0, 2.0, 3.0, 4.0]
+    let x: [4]f64 = [10.0, 20.0, 30.0, 40.0]
+    let dst_view = unsafe {
+        let p = addressOf<f64>(mut ref dst[0])
+        mutSliceFromRaw<[4]f64, f64>(mut ref dst, p, 4 as usize)
+    }
+    saxpy_step(dst_view, x[0..4], 2.0, 4 as usize)
+    return (dst[0] + dst[3]) as int
+}
+"#;
+    let (amir, tc) = compile_src(src);
+    let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+        &amir,
+        &tc.symbols,
+        &tc.type_info.type_interner,
+        Some(tc.type_info.as_ref()),
+    );
+    let ir =
+        emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, Some(&alias_meta))
+            .expect("emit LLVM IR");
+    let saxpy_ir = ir
+        .split("define internal void @saxpy_step")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .unwrap_or_else(|| panic!("missing @saxpy_step definition:\n{ir}"));
+    assert!(
+        saxpy_ir.contains("@llvm.experimental.noalias.scope.decl"),
+        "expected entry alias scope decl inside @saxpy_step:\n{saxpy_ir}"
+    );
+    assert!(
+        saxpy_ir.contains("!alias.scope") && saxpy_ir.contains("!noalias"),
+        "expected !alias.scope and !noalias metadata inside @saxpy_step:\n{saxpy_ir}"
+    );
+    verify_opt_o3(&ir);
+    let expected = run_cranelift(&amir, &tc);
+    assert_eq!(expected, 105);
+    if let Some(clang_exit) = run_clang_o3(&ir) {
+        assert_eq!(clang_exit, expected);
+    }
+}
+
+#[test]
+fn large_copy_aggregate_uses_readonly_noalias_indirect_abi_and_keeps_export_and_fnptr_by_value() {
+    let src = r#"
+@Repr("C")
+public struct BigVec4 {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+}
+
+func sum_internal(v: BigVec4): i64 {
+    return v.a + v.b + v.c + v.d
+}
+
+@Export
+public func sum_exported(v: BigVec4): i64 {
+    return v.a + v.b + v.c + v.d
+}
+
+func sum_via_ptr_target(v: BigVec4): i64 {
+    return v.a + v.b + v.c + v.d + 1
+}
+
+func apply_big(f: func(BigVec4) i64, v: BigVec4): i64 {
+    return f(v)
+}
+
+func main(): int {
+    let mut v = BigVec4 { a: 1, b: 2, c: 3, d: 4 }
+    let r1 = sum_internal(v)
+    v.a = 10
+    let r2 = sum_internal(v)
+    let r3 = apply_big(sum_via_ptr_target, v)
+    return (r1 + r2 + r3) as int
+}
+"#;
+    let (amir, tc) = compile_src(src);
+    let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+        &amir,
+        &tc.symbols,
+        &tc.type_info.type_interner,
+        Some(tc.type_info.as_ref()),
+    );
+    let find_sym = |name: &str| {
+        amir.funcs
+            .iter()
+            .find(|f| tc.symbols.host_func_name(tc.symbols.get(f.symbol)) == name)
+            .unwrap_or_else(|| panic!("missing function {name}"))
+            .symbol
+    };
+    let s_internal = find_sym("sum_internal");
+    let s_exported = find_sym("sum_exported");
+    let s_fnptr = find_sym("sum_via_ptr_target");
+    assert!(
+        !alias_meta
+            .for_func(s_internal)
+            .unwrap()
+            .memory_attrs
+            .copy_ro_params
+            .is_empty(),
+        "expected internal read-only BigVec4 helper to get copy_ro_params"
+    );
+    assert!(
+        alias_meta
+            .for_func(s_exported)
+            .unwrap()
+            .memory_attrs
+            .copy_ro_params
+            .is_empty(),
+        "expected @Export BigVec4 function to stay by-value"
+    );
+    assert!(
+        alias_meta
+            .for_func(s_fnptr)
+            .unwrap()
+            .memory_attrs
+            .copy_ro_params
+            .is_empty(),
+        "expected address-taken BigVec4 function to stay by-value"
+    );
+
+    let ir =
+        emit_llvm_ir_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, Some(&alias_meta))
+            .expect("emit LLVM IR");
+    let internal_header = ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@sum_internal("))
+        .unwrap_or_else(|| panic!("missing @sum_internal header:\n{ir}"));
+    assert!(
+        internal_header.contains("ptr noalias readonly nonnull align"),
+        "expected readonly noalias indirect ABI on @sum_internal:\n{internal_header}"
+    );
+    verify_opt_o3(&ir);
+
+    let expected_default = run_cranelift(&amir, &tc);
+    let clif_ro = CraneliftBackend::try_new()
+        .expect("Cranelift backend")
+        .compile_with_alias_metadata(&amir, &tc.symbols, &*tc.type_info, Some(&alias_meta))
+        .expect("Cranelift compile with alias metadata");
+    let main_ro = unsafe { clif_ro.get_fn::<unsafe fn() -> i32>("main") }.expect("main export");
+    let expected_ro = unsafe { main_ro() };
+    assert_eq!(expected_default, 49);
+    assert_eq!(expected_ro, expected_default);
+    if let Some(clang_exit) = run_clang_o3(&ir) {
+        assert_eq!(clang_exit, expected_default);
+    }
+}

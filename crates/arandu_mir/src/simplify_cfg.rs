@@ -778,7 +778,7 @@ fn if_convert_diamonds(
 // Unreachable block removal
 // ---------------------------------------------------------------------------
 
-fn remove_unreachable_blocks(
+pub(crate) fn remove_unreachable_blocks(
     func: &mut AmirFunc,
     bump: &bumpalo::Bump,
 ) -> Result<bool, Diagnostic> {

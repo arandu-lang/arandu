@@ -1928,7 +1928,9 @@ fn compute_func_alias_metadata(
             known_attrs,
             def_info: (&single_temp_defs, &single_rvalue_defs),
         });
-    let arg_mem_read_only = read_only && arg_mem_only;
+    let mut read_none = read_none;
+    let mut read_only = read_only;
+    let mut arg_mem_read_only = read_only && arg_mem_only;
     let arg_mem_read_write = !read_none && !read_only && writes_caller_memory && arg_mem_only;
     if !writes_caller_memory {
         for &p in &read_only_params {
@@ -1957,6 +1959,17 @@ fn compute_func_alias_metadata(
                 copy_ro_params.push(p);
             }
         }
+    }
+    // `copy_ro_params` turns large Copy parameters into read-only pointers in
+    // C (`const T * AR_RESTRICT`) and LLVM (`ptr noalias readonly`). A function
+    // that dereferences a pointer argument must not be marked `read_none`
+    // (`__attribute__((const))` / `memory(none)`), or compilers may CSE/hoist
+    // calls across caller writes to the same stack slot. Downgrade to
+    // `arg_mem_read_only` (`AR_PURE` / `memory(argmem: read)`).
+    if !copy_ro_params.is_empty() && read_none {
+        read_none = false;
+        read_only = true;
+        arg_mem_read_only = true;
     }
     let memory_attrs = FuncMemoryAttrs {
         read_none,

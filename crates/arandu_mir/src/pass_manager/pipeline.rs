@@ -707,6 +707,9 @@ impl FunctionPass for DropFlagCleanupPass {
             return Ok(PassOutcome::Unchanged);
         };
         let changes = crate::drop_elaborate::eliminate_constant_drop_flags(func, interner);
+        if changes > 0 {
+            crate::simplify_cfg::remove_unreachable_blocks(func, resources.bump)?;
+        }
         if changes > 0
             && let Some(collector) = resources.remarks.as_deref_mut()
         {

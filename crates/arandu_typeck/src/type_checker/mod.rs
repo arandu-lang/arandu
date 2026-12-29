@@ -191,6 +191,11 @@ pub struct TypeChecker<'a> {
     pub(crate) consumed_result_bindings: rustc_hash::FxHashSet<arandu_middle::SymbolId>,
     /// Active dominating guard/condition facts (AST-level) surfaced on `T102` holes.
     pub(crate) active_flow_facts: Vec<smol_str::SmolStr>,
+    /// Contract kind currently being type-checked (enables `.old`/`.new` rules).
+    pub(crate) active_contract_kind: Option<arandu_parser::ContractKind>,
+    /// True while checking a `@Spec` body, `ghost { ... }`, `ghost let` init,
+    /// or contract clause (permits referencing `@Spec` functions & `ghost` bindings).
+    pub(crate) in_ghost_context: bool,
 }
 
 /// Identity of the item that encloses a closure.
@@ -322,6 +327,8 @@ impl<'a> TypeChecker<'a> {
             pending_result_bindings: Vec::new(),
             consumed_result_bindings: rustc_hash::FxHashSet::default(),
             active_flow_facts: Vec::new(),
+            active_contract_kind: None,
+            in_ghost_context: false,
         }
     }
 
@@ -337,6 +344,47 @@ impl<'a> TypeChecker<'a> {
         if !eff.is_empty() {
             self.current_observed_effects = self.current_observed_effects.union(eff);
             self.current_effect_sites.push((eff, span));
+        }
+    }
+
+    pub(crate) fn check_ghost_access(
+        &mut self,
+        symbol_id: arandu_middle::SymbolId,
+        span: arandu_middle::Span,
+    ) {
+        if self.in_ghost_context {
+            return;
+        }
+        if self.type_info.ghost_symbols.contains(&symbol_id) {
+            let name = self
+                .symbols
+                .try_get(symbol_id)
+                .map_or("ghost", |s| s.name.as_str())
+                .to_string();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    crate::DiagCode::V007GhostValueInRuntime,
+                    format!("ghost binding '{name}' cannot be used in runtime code"),
+                    span,
+                )
+                .with_primary_label("ghost value referenced from runtime code")
+                .with_hint("move this reference inside a contract clause, a `ghost { ... }` block, or a `@Spec` function"),
+            );
+        } else if self.type_info.spec_functions.contains(&symbol_id) {
+            let name = self
+                .symbols
+                .try_get(symbol_id)
+                .map_or("spec", |s| s.name.as_str())
+                .to_string();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    crate::DiagCode::V007GhostValueInRuntime,
+                    format!("@Spec function '{name}' cannot be called from runtime code"),
+                    span,
+                )
+                .with_primary_label("specification-only function used in runtime code")
+                .with_hint("call `@Spec` functions only inside contracts, `ghost` blocks, or other `@Spec` functions"),
+            );
         }
     }
 

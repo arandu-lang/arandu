@@ -37,8 +37,28 @@ pub struct ParameterPresentation {
 pub struct SymbolPresentation {
     pub signature: String,
     pub capabilities: Vec<String>,
+    pub contracts: Vec<String>,
     pub documentation: Option<String>,
     pub parameters: Vec<ParameterPresentation>,
+}
+
+impl SymbolPresentation {
+    /// Renders doc comment and contract clauses together in a single shared
+    /// Markdown format for hover, signature help, and completion.
+    #[must_use]
+    pub fn documentation_with_contracts(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.contracts.is_empty() {
+            parts.push(format!(
+                "**Contracts**\n```arandu\n{}\n```",
+                self.contracts.join("\n")
+            ));
+        }
+        if let Some(doc) = &self.documentation {
+            parts.push(doc.clone());
+        }
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
 }
 
 pub fn display_type(tc: &TypeCheckResult, ty: &ArType) -> String {
@@ -118,9 +138,11 @@ pub fn symbol_presentation(
         ),
     };
     let capabilities = nominal_capabilities(tc, symbol);
+    let contracts = symbol_contracts(snap, source, symbol);
     SymbolPresentation {
         signature,
         capabilities,
+        contracts,
         documentation: symbol_documentation(snap, source, symbol),
         parameters,
     }
@@ -191,6 +213,80 @@ pub fn symbol_documentation(
         .1;
     let text = clean_doc_lines(docs).join("\n");
     (!text.is_empty()).then_some(text)
+}
+
+/// Extracts normalized contract lines (`requires ...`, `ensures ...`, `in lo..=hi`)
+/// from the defining file's AST and source text.
+pub fn symbol_contracts(
+    snap: &AnalysisSnapshot,
+    source: SourceFile,
+    symbol: &Symbol,
+) -> Vec<String> {
+    let target_source = snap
+        .db
+        .source_file_by_id(symbol.id.file_id)
+        .unwrap_or(source);
+    let text = target_source.text(&snap.db);
+    let program = match arandu_query::passes::parse(&snap.db, target_source).as_ref() {
+        Ok(program) => std::sync::Arc::clone(program),
+        Err(_) => {
+            let tree = arandu_query::passes::syntax_tree(&snap.db, target_source);
+            let file_id = *target_source.file_id(&snap.db);
+            let output = arandu_parser::syntax::lower_syntax_to_program_recovering(tree, file_id);
+            std::sync::Arc::new(output.program)
+        }
+    };
+    let span_slice = |span: arandu_middle::Span| -> Option<String> {
+        let s = usize::try_from(span.start).ok()?;
+        let e = usize::try_from(span.end).ok()?;
+        Some(
+            text.get(s..e)?
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    };
+    let mut out = Vec::new();
+    program.for_each_decl_recursive(|_decl_id, decl| {
+        if !out.is_empty() {
+            return;
+        }
+        match decl {
+            arandu_parser::TopLevelDecl::Func(func) => {
+                let (span, name) = match &func.name {
+                    arandu_parser::FuncName::Free { span, name }
+                    | arandu_parser::FuncName::Method { span, name, .. } => (*span, name),
+                };
+                if span == symbol.span && name.as_str() == symbol.name.as_str() {
+                    for clause in &func.contracts {
+                        let kw = match clause.kind {
+                            arandu_parser::ContractKind::Requires => "requires",
+                            arandu_parser::ContractKind::Ensures => "ensures",
+                            arandu_parser::ContractKind::Invariant => "invariant",
+                            arandu_parser::ContractKind::Decreases => "decreases",
+                        };
+                        if let Some(expr) = span_slice(program.pool.expr_span(clause.expr)) {
+                            out.push(format!("{kw} {expr}"));
+                        }
+                    }
+                }
+            }
+            arandu_parser::TopLevelDecl::TypeAlias(ta) => {
+                if ta.name.as_str() == symbol.name.as_str()
+                    && ta.span.start <= symbol.span.start
+                    && symbol.span.end <= ta.span.end
+                    && let Some(range) = &ta.range
+                {
+                    let op = if range.inclusive { "..=" } else { ".." };
+                    let low = span_slice(program.pool.expr_span(range.low)).unwrap_or_default();
+                    let high = span_slice(program.pool.expr_span(range.high)).unwrap_or_default();
+                    out.push(format!("in {low}{op}{high}"));
+                }
+            }
+            _ => {}
+        }
+    });
+    out
 }
 
 pub fn function_parameter_names(

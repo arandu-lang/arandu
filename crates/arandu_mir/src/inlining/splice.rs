@@ -1021,6 +1021,12 @@ fn remap_stmt(stmt: &AmirStmt, temp_map: &[TempId], local_map: &[LocalId]) -> Am
             dest: remap_op(dest, temp_map),
             value: remap_op(value, temp_map),
         },
+        AmirStmt::Assert { condition, trap } => AmirStmt::Assert {
+            condition: remap_op(condition, temp_map),
+            trap: *trap,
+        },
+        AmirStmt::Assume(condition) => AmirStmt::Assume(remap_op(condition, temp_map)),
+        AmirStmt::ObserveContractViolation => AmirStmt::ObserveContractViolation,
         AmirStmt::StorageLive(l) => AmirStmt::StorageLive(local_map[l.as_usize()]),
         AmirStmt::StorageDead(l) => AmirStmt::StorageDead(local_map[l.as_usize()]),
         AmirStmt::Destroy(p) => AmirStmt::Destroy(remap_place(p, temp_map, local_map)),

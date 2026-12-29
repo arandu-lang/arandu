@@ -7,7 +7,9 @@ use super::stmt::try_hand_lower_block;
 use super::ty::{parse_result_type, parse_type};
 use crate::ast::ast_pool::AstPool;
 use crate::syntax::kind::{SyntaxKind, SyntaxNode};
-use crate::{FuncDecl, FuncName, FuncSignature, Ownership, Param, TypeName};
+use crate::{
+    ContractClause, ContractKind, FuncDecl, FuncName, FuncSignature, Ownership, Param, TypeName,
+};
 use arandu_lexer::{Span, Token, TokenKind};
 use smallvec::smallvec;
 use smol_str::SmolStr;
@@ -54,6 +56,13 @@ pub fn try_hand_lower_func_item(
         None
     };
     let where_clause = parse_where_clause(&mut ctx, &mut cur)?;
+    let contracts = parse_func_contracts(&mut ctx, &mut cur)?;
+    while cur
+        .peek()
+        .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+    {
+        cur.bump();
+    }
     if !cur.at_end() {
         return None;
     }
@@ -91,6 +100,7 @@ pub fn try_hand_lower_func_item(
         params,
         result,
         where_clause,
+        contracts,
         body,
     })
 }
@@ -275,11 +285,15 @@ pub(super) fn parse_func_signature_with_receiver(
         None
     };
     let where_clause = parse_where_clause(ctx, cur)?;
-    let end = result
-        .as_ref()
-        .map(|r| match r {
-            crate::ResultType::Single { span, .. } => span.end,
-            crate::ResultType::Multi { span, .. } => span.end,
+    let contracts = parse_func_contracts(ctx, cur)?;
+    let end = contracts
+        .last()
+        .map(|c| c.span.end)
+        .or_else(|| {
+            result.as_ref().map(|r| match r {
+                crate::ResultType::Single { span, .. } => span.end,
+                crate::ResultType::Multi { span, .. } => span.end,
+            })
         })
         .unwrap_or(name_tok.start + name_tok.len);
     Some(FuncSignature {
@@ -290,5 +304,110 @@ pub(super) fn parse_func_signature_with_receiver(
         params,
         result,
         where_clause,
+        contracts,
     })
+}
+
+fn func_contract_kind(ctx: &HandCtx<'_>, tok: &Token) -> Option<ContractKind> {
+    if tok.kind != TokenKind::IdentValue {
+        return None;
+    }
+    match ctx.text(tok)? {
+        "requires" => Some(ContractKind::Requires),
+        "ensures" => Some(ContractKind::Ensures),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_func_contracts(
+    ctx: &mut HandCtx<'_>,
+    cur: &mut Cursor<'_>,
+) -> Option<Vec<ContractClause>> {
+    let mut clauses = Vec::new();
+    loop {
+        let mut look = 0usize;
+        while cur
+            .peek_at(look)
+            .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+        {
+            look += 1;
+        }
+        let Some(kw_tok) = cur.peek_at(look) else {
+            break;
+        };
+        let Some(kind) = func_contract_kind(ctx, kw_tok) else {
+            break;
+        };
+        for _ in 0..look {
+            cur.bump();
+        }
+        let start = cur.bump()?.start;
+        // Slice until the next depth-0 `requires`/`ensures` (or end of header / `;`).
+        let rem = cur.remaining();
+        let mut depth = 0i32;
+        let mut end_idx = rem.len();
+        for (i, t) in rem.iter().enumerate() {
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::Semicolon if depth == 0 && !t.inserted => {
+                    end_idx = i;
+                    break;
+                }
+                TokenKind::Semicolon if depth == 0 && t.inserted => {
+                    let mut after = i + 1;
+                    while rem
+                        .get(after)
+                        .is_some_and(|nt| nt.kind == TokenKind::Semicolon && nt.inserted)
+                    {
+                        after += 1;
+                    }
+                    if rem
+                        .get(after)
+                        .is_some_and(|nt| func_contract_kind(ctx, nt).is_some())
+                    {
+                        end_idx = i;
+                        break;
+                    }
+                }
+                TokenKind::IdentValue if depth == 0 && func_contract_kind(ctx, t).is_some() => {
+                    end_idx = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let mut expr_toks = &rem[..end_idx];
+        while expr_toks
+            .last()
+            .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+        {
+            expr_toks = &expr_toks[..expr_toks.len() - 1];
+        }
+        let mut ecur = Cursor::new(expr_toks);
+        let expr = super::expr::try_hand_lower_expr(ctx, &mut ecur, 0)?;
+        if !ecur.at_end() {
+            return None;
+        }
+        for _ in 0..end_idx {
+            cur.bump();
+        }
+        let end = ctx.pool.expr_span(expr).end;
+        clauses.push(ContractClause {
+            span: ctx.span(start, end),
+            kind,
+            expr,
+        });
+    }
+    if !clauses.is_empty() {
+        while cur
+            .peek()
+            .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+        {
+            cur.bump();
+        }
+    }
+    Some(clauses)
 }

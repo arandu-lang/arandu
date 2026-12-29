@@ -35,13 +35,71 @@ pub(super) fn lower_field(
                 HirExprKind::Path { symbol }
             } else {
                 let base_vid = super::lower_expr(type_check, pool, hir_pool, base_id)?;
-                HirExprKind::Field {
-                    base: base_vid,
-                    field: field.clone(),
+                if hir_pool.active_contract_kind == Some(arandu_base::lang::ContractKind::Ensures)
+                    && matches!(field.as_str(), "old" | "new")
+                    && !has_real_struct_field(type_check, hir_pool.expr(base_vid).ty, field)
+                {
+                    let peeled_vid = peel_contract_prophecy_refs(
+                        type_check,
+                        hir_pool,
+                        base_vid,
+                        pool.expr_span(expr),
+                    );
+                    if field == "old" {
+                        HirExprKind::ContractOld(peeled_vid)
+                    } else {
+                        hir_pool.expr(peeled_vid).kind.clone()
+                    }
+                } else {
+                    HirExprKind::Field {
+                        base: base_vid,
+                        field: field.clone(),
+                    }
                 }
             }
         }
     })
+}
+
+fn has_real_struct_field(
+    type_check: &TypeCheckResult,
+    base_ty_id: arandu_middle::types::TypeId,
+    field: &str,
+) -> bool {
+    let peeled = peel_ref_ty_id(type_check, base_ty_id);
+    match type_check.type_info.type_interner.resolve(peeled) {
+        arandu_middle::types::ArType::Named(sym, _) => type_check
+            .type_info
+            .struct_fields
+            .get(&sym)
+            .is_some_and(|sf| sf.get(field).is_some()),
+        _ => false,
+    }
+}
+
+fn peel_contract_prophecy_refs(
+    type_check: &TypeCheckResult,
+    hir_pool: &mut crate::hir::HirPool,
+    mut current: crate::hir::HirExprId,
+    span: arandu_middle::Span,
+) -> crate::hir::HirExprId {
+    use arandu_middle::types::ArType;
+    for _ in 0..8 {
+        let ty = hir_pool.expr(current).ty;
+        let inner = match type_check.type_info.type_interner.resolve(ty) {
+            ArType::Ref(inner) | ArType::RefMut(inner) => inner,
+            _ => break,
+        };
+        current = hir_pool.alloc_expr(crate::hir::HirExpr {
+            kind: HirExprKind::Unary {
+                op: arandu_middle::ops::UnaryOp::Deref,
+                expr: current,
+            },
+            ty: inner,
+            span,
+        });
+    }
+    current
 }
 
 pub(super) fn lower_safe_field(
@@ -397,7 +455,11 @@ fn scoped_range_index(
         span: value_span,
     }]);
     let bind = hir_pool.alloc_stmt(HirStmt {
-        kind: HirStmtKind::VarDecl { bindings, value },
+        kind: HirStmtKind::VarDecl {
+            bindings,
+            value,
+            is_ghost: false,
+        },
         span: value_span,
     });
     hir_pool.hoisted_values.insert(value_span, (local, ty));

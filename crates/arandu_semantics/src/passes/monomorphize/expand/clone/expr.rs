@@ -357,6 +357,9 @@ pub(in crate::passes::monomorphize::expand) fn clone_expr_kind(
         ToStr { value } => ToStr {
             value: clone_expr(hir, *value, subst, symbol_map, tc, name_prefix)?,
         },
+        ContractOld(inner) => {
+            ContractOld(clone_expr(hir, *inner, subst, symbol_map, tc, name_prefix)?)
+        }
         Nil => Nil,
         Error => Error,
         ResultCtor { variant, value } => ResultCtor {

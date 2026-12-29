@@ -94,7 +94,11 @@ pub(super) fn lower_call_with_temporaries(
             span: value_span,
         }]);
         statements.push(hir_pool.alloc_stmt(HirStmt {
-            kind: HirStmtKind::VarDecl { bindings, value },
+            kind: HirStmtKind::VarDecl {
+                bindings,
+                value,
+                is_ghost: false,
+            },
             span: value_span,
         }));
         hir_pool.hoisted_values.insert(value_span, (local, ty));

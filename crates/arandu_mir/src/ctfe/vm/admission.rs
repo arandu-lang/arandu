@@ -167,6 +167,9 @@ impl Admission {
                             | AmirStmt::Free(_)
                             | AmirStmt::ArenaRewind(_)
                             | AmirStmt::VectorStoreUnaligned { .. }
+                            | AmirStmt::Assert { .. }
+                            | AmirStmt::Assume(_)
+                            | AmirStmt::ObserveContractViolation
                             | AmirStmt::Destroy(_) => {
                                 return Err(site.error(EvalErrorKind::UnsupportedOperation));
                             }

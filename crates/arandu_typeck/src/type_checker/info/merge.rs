@@ -349,6 +349,10 @@ impl TypeInfo {
         // Symbol safety contracts are independent of expression-type shards.
         self.unsafe_functions
             .extend(other.unsafe_functions.iter().copied().map(&remap));
+        self.spec_functions
+            .extend(other.spec_functions.iter().copied().map(&remap));
+        self.ghost_symbols
+            .extend(other.ghost_symbols.iter().copied().map(&remap));
         self.exported_functions
             .extend(other.exported_functions.iter().copied().map(&remap));
         self.cold_functions
@@ -875,6 +879,8 @@ fn context_shard_is_empty(other: &TypeInfo) -> bool {
         && other.destructor_instances.is_empty()
         && other.generic_params.is_empty()
         && other.unsafe_functions.is_empty()
+        && other.spec_functions.is_empty()
+        && other.ghost_symbols.is_empty()
         && other.exported_functions.is_empty()
         && other.cold_functions.is_empty()
         && other.target_feature_functions.is_empty()

@@ -312,9 +312,19 @@ pub fn stmt_memory_effects_with_summaries(
     summaries: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
 ) -> MemoryEffects {
     match stmt {
-        AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {
-            MemoryEffects::pure(0)
-        }
+        AmirStmt::Nop
+        | AmirStmt::Assume(_)
+        | AmirStmt::StorageLive(_)
+        | AmirStmt::StorageDead(_) => MemoryEffects::pure(0),
+        AmirStmt::Assert { .. } | AmirStmt::ObserveContractViolation => MemoryEffects {
+            global: ModRef::ModRef,
+            arg_effects: SmallVec::new(),
+            may_trap: true,
+            may_diverge: false,
+            allocates: false,
+            frees: false,
+            touches_gen_arena: false,
+        },
         AmirStmt::Store { .. } | AmirStmt::VectorStoreUnaligned { .. } => MemoryEffects {
             global: ModRef::Mod,
             arg_effects: SmallVec::new(),
@@ -526,6 +536,9 @@ pub fn stmt_mod_ref_place_with_summaries(
             } else {
                 ModRef::ModRef
             }
+        }
+        AmirStmt::Assert { .. } | AmirStmt::Assume(_) | AmirStmt::ObserveContractViolation => {
+            ModRef::None
         }
         AmirStmt::Call { callee, args, .. } => {
             let effects = classify_call_with_summaries(callee, args.len(), symbols, summaries);

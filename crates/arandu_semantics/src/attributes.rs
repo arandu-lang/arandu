@@ -24,6 +24,7 @@ pub enum AnnotationId {
     UnsafeSync,
     Destructor,
     Unsafe,
+    Spec,
     Effects,
     NoSuspend,
     Specialize,
@@ -362,6 +363,20 @@ pub static BUILTIN_ANNOTATIONS: &[AnnotationSpec] = &[
         repeatable: true,
         availability: AnnotationAvailability::Implemented,
         summary: "Generates built-in trait implementations (PartialEq, Eq, Ord, Clone, Hash, Debug).",
+    },
+    AnnotationSpec {
+        id: AnnotationId::Spec,
+        canonical_name: "Spec",
+        renamed_from: &[],
+        targets: &[
+            AnnotationTarget::Function,
+            AnnotationTarget::Method,
+            AnnotationTarget::InterfaceMethod,
+        ],
+        arguments: AnnotationArguments::None,
+        repeatable: false,
+        availability: AnnotationAvailability::Implemented,
+        summary: "Marks a pure specification-only function callable only from contracts and ghost code.",
     },
 ];
 

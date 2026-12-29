@@ -146,10 +146,73 @@ pub(super) fn check_if_stmt(
     }
 }
 
+fn check_loop_contracts(
+    checker: &mut TypeChecker<'_>,
+    contracts: &[arandu_parser::ContractClause],
+) {
+    if contracts.is_empty() {
+        return;
+    }
+    let bool_ty = ArType::Primitive(Primitive::Bool);
+    let bool_id = checker.intern(bool_ty.clone());
+    let prev = checker.active_contract_kind;
+    let prev_ghost = checker.in_ghost_context;
+    checker.in_ghost_context = true;
+    for clause in contracts {
+        checker.active_contract_kind = Some(clause.kind);
+        match clause.kind {
+            arandu_parser::ContractKind::Invariant => {
+                let expr_ty_id = super::super::super::synth::synth_expr_expected(
+                    checker,
+                    clause.expr,
+                    Some(bool_id),
+                );
+                let expr_ty = checker.resolve(expr_ty_id);
+                if !expr_ty.is_error()
+                    && !super::super::super::types::unify(
+                        &expr_ty,
+                        &bool_ty,
+                        &checker.type_info.type_interner,
+                    )
+                {
+                    checker.add_constraint(
+                        bool_ty.clone(),
+                        expr_ty,
+                        ConstraintOrigin::Condition {
+                            span: checker.pool.expr_span(clause.expr),
+                        },
+                    );
+                }
+            }
+            arandu_parser::ContractKind::Decreases => {
+                let expr_ty_id = super::super::super::synth::synth_expr(checker, clause.expr);
+                let expr_ty = checker.resolve(expr_ty_id);
+                let is_int = matches!(expr_ty, ArType::Primitive(p) if p.is_integer())
+                    || matches!(expr_ty, ArType::IntLiteral | ArType::Error);
+                if !is_int {
+                    checker.diagnostics.push(crate::Diagnostic::error(
+                        crate::DiagCode::T002IncompatibleAssignment,
+                        format!(
+                            "`decreases` expression must have an integer type, found '{}'",
+                            expr_ty.display(&checker.symbols, &checker.type_info.type_interner)
+                        ),
+                        checker.pool.expr_span(clause.expr),
+                    ));
+                }
+            }
+            arandu_parser::ContractKind::Requires | arandu_parser::ContractKind::Ensures => {}
+        }
+        super::super::contract_purity::check_contract_expr_purity(checker, clause.expr);
+    }
+    checker.in_ghost_context = prev_ghost;
+    checker.active_contract_kind = prev;
+}
+
 pub(super) fn check_while_stmt(
     checker: &mut TypeChecker<'_>,
     pool: &AstPool,
     condition: &arandu_parser::Condition,
+    contracts: &[arandu_parser::ContractClause],
     body: &arandu_parser::Block,
     label: Option<smol_str::SmolStr>,
 ) {
@@ -158,6 +221,7 @@ pub(super) fn check_while_stmt(
     checker
         .active_flow_facts
         .extend(extract_condition_facts(pool, condition, false));
+    check_loop_contracts(checker, contracts);
     checker.ctx.enter_loop_with_label(label);
     check_void_block(checker, pool, body);
     checker.ctx.exit_loop();
@@ -168,6 +232,7 @@ pub(super) fn check_for_stmt(
     checker: &mut TypeChecker<'_>,
     pool: &AstPool,
     clause: &arandu_parser::ForClause,
+    contracts: &[arandu_parser::ContractClause],
     body: &arandu_parser::Block,
     label: Option<smol_str::SmolStr>,
 ) {
@@ -289,6 +354,7 @@ pub(super) fn check_for_stmt(
             }
             let saved = checker.active_flow_facts.len();
             checker.active_flow_facts.extend(c_style_facts);
+            check_loop_contracts(checker, contracts);
             checker.ctx.enter_loop_with_label(label);
             check_void_block(checker, pool, body);
             checker.ctx.exit_loop();
@@ -296,6 +362,7 @@ pub(super) fn check_for_stmt(
             return;
         }
     }
+    check_loop_contracts(checker, contracts);
     checker.ctx.enter_loop_with_label(label);
     check_void_block(checker, pool, body);
     checker.ctx.exit_loop();
@@ -317,6 +384,7 @@ fn check_simple_stmt(
                 pool,
                 &Stmt::VarDecl {
                     span: *span,
+                    is_ghost: false,
                     bindings: bindings.clone(),
                     value: *value,
                 },

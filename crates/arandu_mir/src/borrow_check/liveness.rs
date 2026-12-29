@@ -78,6 +78,10 @@ fn reverse_transfer_stmt(stmt: &AmirStmt, live: &mut BitSet<TempId>, _num_temps:
             mark_use(dest, live);
             mark_use(value, live);
         }
+        AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+            mark_use(condition, live);
+        }
+        AmirStmt::ObserveContractViolation => {}
         AmirStmt::Destroy(place) => mark_place_index_uses(place, live),
         AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
     }

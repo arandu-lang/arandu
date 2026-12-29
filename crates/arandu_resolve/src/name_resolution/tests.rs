@@ -432,6 +432,7 @@ fn collect_top_level_type_alias() {
         name: "MyInt".into(),
         generic_params: Vec::new().into(),
         ty: arandu_parser::TypeExprId::new(0),
+        range: None,
     });
     r.collect_top_level(ScopeId(0), &decl);
     let sym = r.symbols.lookup_type(ScopeId(0), "MyInt");
@@ -454,6 +455,7 @@ fn collect_top_level_func_free() {
         params: Vec::new(),
         result: None,
         where_clause: Vec::new().into(),
+        contracts: Vec::new(),
         body: dummy_block(),
     });
     r.collect_top_level(ScopeId(0), &decl);
@@ -479,6 +481,7 @@ fn collect_top_level_method() {
         params: Vec::new(),
         result: None,
         where_clause: Vec::new().into(),
+        contracts: Vec::new(),
         body: dummy_block(),
     });
     r.collect_top_level(ScopeId(0), &decl);
@@ -579,6 +582,7 @@ fn collect_top_level_extern() {
             params: Vec::new(),
             result: None,
             where_clause: Vec::new().into(),
+            contracts: Vec::new(),
         }],
     });
     r.collect_top_level(ScopeId(0), &decl);
@@ -745,5 +749,100 @@ fn resolve_namespace_member_undefined_member() {
     assert_eq!(
         r.diagnostics[0].code,
         DiagCode::M002UndefinedNamespaceMember
+    );
+}
+
+#[test]
+fn contract_scoping_keeps_result_inside_ensures_only() {
+    let ok_src = r#"
+type Percent = u8 in 0..=100
+
+func inc(x: int): int
+    requires x >= 0
+    ensures result == x + 1
+{
+    let mut i = 0
+    while i < x
+        invariant i <= x
+        decreases x - i
+    {
+        i = i + 1
+    }
+    return i + 1
+}
+
+func use_keywords(): int {
+    let requires = 1
+    let ensures = 2
+    let invariant = 3
+    let decreases = 4
+    return requires + ensures + invariant + decreases
+}
+"#;
+    let ok_prog = arandu_parser::parse(ok_src).expect("should parse");
+    let ok_res = crate::resolve_for_test(0, &ok_prog);
+    assert!(
+        ok_res.diagnostics.is_empty(),
+        "valid contracts and contextual keyword locals must resolve cleanly: {:?}",
+        ok_res.diagnostics
+    );
+
+    let bad_req = r#"
+func bad_req(x: int): int
+    requires result > 0
+{
+    return x
+}
+"#;
+    let bad_req_prog = arandu_parser::parse(bad_req).expect("should parse");
+    let bad_req_res = crate::resolve_for_test(0, &bad_req_prog);
+    assert!(
+        bad_req_res
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::N001UndefinedValue),
+        "`result` must not be in scope inside `requires`: {:?}",
+        bad_req_res.diagnostics
+    );
+
+    let bad_body = r#"
+func bad_body(x: int): int
+    ensures result > 0
+{
+    return result
+}
+"#;
+    let bad_body_prog = arandu_parser::parse(bad_body).expect("should parse");
+    let bad_body_res = crate::resolve_for_test(0, &bad_body_prog);
+    assert!(
+        bad_body_res
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::N001UndefinedValue),
+        "`result` must not leak from `ensures` into function body: {:?}",
+        bad_body_res.diagnostics
+    );
+}
+
+#[test]
+fn for_loop_contracts_see_loop_bindings() {
+    let src = r#"
+func sum(n: int): int {
+    let mut acc = 0
+    for i in 0..n
+        invariant acc >= 0 && i >= 0
+        decreases n - i
+    {
+        acc = acc + i
+    }
+    return acc
+}
+"#;
+    let prog = arandu_parser::parse(src).expect("should parse");
+    let res = crate::resolve_for_test(0, &prog);
+    assert!(
+        res.diagnostics.is_empty(),
+        "for-loop contracts must see loop binding `i`: {:?}",
+        res.diagnostics
     );
 }

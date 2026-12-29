@@ -11,8 +11,9 @@ pub(crate) mod validation;
 
 pub use crate::ops::{BinaryOp, SetOp, UnaryOp};
 pub use decl::{
-    HirConst, HirDecl, HirEnum, HirEnumVariant, HirExtern, HirFunc, HirFuncSignature, HirInterface,
-    HirParam, HirStruct, HirStructField, HirTypeAlias, ReceiverKind,
+    HirConst, HirContractClause, HirDecl, HirEnum, HirEnumVariant, HirExtern, HirFunc,
+    HirFuncSignature, HirInterface, HirParam, HirStruct, HirStructField, HirTypeAlias,
+    HirTypeRange, ReceiverKind,
 };
 pub use expr::{
     HirCatchHandler, HirExpr, HirExprKind, HirFieldInit, HirLambdaBody, HirLambdaParam,

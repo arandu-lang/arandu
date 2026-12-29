@@ -365,6 +365,7 @@ impl Shift {
         match stmt {
             Stmt::VarDecl {
                 span,
+                is_ghost: _,
                 bindings,
                 value,
             } => {
@@ -420,9 +421,11 @@ impl Shift {
                 label: _,
                 is_comptime: _,
                 clause,
+                contracts,
                 body,
             } => {
                 self.span(span);
+                self.contracts(contracts);
                 match clause {
                     ForClause::In {
                         span,
@@ -462,17 +465,19 @@ impl Shift {
                 span,
                 label: _,
                 condition,
+                contracts,
                 body,
             } => {
                 self.span(span);
                 self.condition(condition);
+                self.contracts(contracts);
                 self.block(body);
             }
             Stmt::Defer { span, body } | Stmt::ErrDefer { span, body } => {
                 self.span(span);
                 self.defer_body(body);
             }
-            Stmt::Unsafe { span, block } => {
+            Stmt::Unsafe { span, block } | Stmt::Ghost { span, block } => {
                 self.span(span);
                 self.block(block);
             }
@@ -683,6 +688,13 @@ impl Shift {
         }
     }
 
+    fn contracts(&self, contracts: &mut [ContractClause]) {
+        for clause in contracts {
+            self.span(&mut clause.span);
+            self.expr_id(&mut clause.expr);
+        }
+    }
+
     fn signature(&self, signature: &mut FuncSignature) {
         let FuncSignature {
             span,
@@ -692,6 +704,7 @@ impl Shift {
             params,
             result,
             where_clause,
+            contracts,
         } = signature;
         self.span(span);
         self.attributes(attrs);
@@ -700,6 +713,7 @@ impl Shift {
         if let Some(result) = result {
             self.result_type(result);
         }
+        self.contracts(contracts);
     }
 
     fn fields(&self, fields: &mut [FieldDecl]) {
@@ -742,11 +756,17 @@ impl Shift {
                 name: _,
                 generic_params,
                 ty,
+                range,
             }) => {
                 self.span(span);
                 self.attributes(attrs);
                 self.generics(generic_params, &mut []);
                 self.type_expr_id(ty);
+                if let Some(range) = range {
+                    self.span(&mut range.span);
+                    self.expr_id(&mut range.low);
+                    self.expr_id(&mut range.high);
+                }
             }
             TopLevelDecl::Func(FuncDecl {
                 span,
@@ -758,6 +778,7 @@ impl Shift {
                 params,
                 result,
                 where_clause,
+                contracts,
                 body,
             }) => {
                 self.span(span);
@@ -778,6 +799,7 @@ impl Shift {
                 if let Some(result) = result {
                     self.result_type(result);
                 }
+                self.contracts(contracts);
                 self.block(body);
             }
             TopLevelDecl::Struct(StructDecl {

@@ -124,6 +124,7 @@ impl<'a> Parser<'a> {
             let m_where = self.parse_where_clause("LBRACE")?;
             let mut all_where = where_clause.clone();
             all_where.extend(m_where);
+            let contracts = self.parse_func_contracts()?;
 
             let body = self.parse_block()?;
             self.finish_node(); // FUNC_ITEM
@@ -138,6 +139,7 @@ impl<'a> Parser<'a> {
                 params,
                 result,
                 where_clause: all_where,
+                contracts,
                 body,
             };
             methods.push(func_decl);

@@ -1099,7 +1099,11 @@ fn validate_borrowed_gen_result(
                 AmirStmt::VectorStoreUnaligned { dest, value } => {
                     references(dest) || references(value)
                 }
-                AmirStmt::Destroy(_)
+                AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+                    references(condition)
+                }
+                AmirStmt::ObserveContractViolation
+                | AmirStmt::Destroy(_)
                 | AmirStmt::StorageLive(_)
                 | AmirStmt::StorageDead(_)
                 | AmirStmt::Nop => false,
@@ -1343,6 +1347,21 @@ fn validate_vector_operations(
     diags: &mut Vec<Diagnostic>,
 ) {
     for stmt in func.stmts.payloads.iter() {
+        if let AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) = stmt {
+            let cond_ty = operand_type(func, condition, interner).map(|id| interner.resolve(id));
+            if !matches!(
+                cond_ty,
+                Some(ArType::Primitive(Primitive::Bool) | ArType::Error)
+            ) {
+                diags.push(Diagnostic::ice(
+                    DiagCode::ICEGEN002,
+                    "contract Assert/Assume condition must have bool type (CONTRACT-TYPE)"
+                        .to_string(),
+                    span,
+                ));
+            }
+            continue;
+        }
         if let AmirStmt::VectorStoreUnaligned { dest, value } = stmt {
             let dest_ty = operand_type(func, dest, interner).map(|id| interner.resolve(id));
             let val_ty = operand_type(func, value, interner).map(|id| interner.resolve(id));

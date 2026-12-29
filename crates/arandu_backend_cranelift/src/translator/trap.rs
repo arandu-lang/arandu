@@ -7,8 +7,26 @@ use cranelift_codegen::ir::{InstBuilder, TrapCode, Value};
 impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
     /// Prints the message of `kind`, then traps. Ends the current block.
     pub(super) fn trap_with_message(&mut self, kind: TrapKind) {
-        self.print_trap_message(kind);
+        if kind != TrapKind::ContractViolationQuick {
+            self.print_trap_message(kind);
+        }
         self.builder.ins().trap(TrapCode::unwrap_user(1));
+    }
+
+    /// Writes `contract violation observed\n` on stderr without trapping.
+    pub(super) fn emit_observe_contract_violation(&mut self) {
+        const MSG: &[u8] = b"contract violation observed\n";
+        if let (Some(message), Some(eprint)) = (
+            self.declare_readonly_bytes("ar_contract_observe", MSG),
+            self.resolve_function("eprint"),
+        ) {
+            let length = self
+                .builder
+                .ins()
+                .iconst(cranelift_codegen::ir::types::I64, MSG.len() as i64);
+            let eprint = self.module.declare_func_in_func(eprint, self.builder.func);
+            self.builder.ins().call(eprint, &[message, length]);
+        }
     }
 
     /// Writes `panic: <message>` on the standard error stream.

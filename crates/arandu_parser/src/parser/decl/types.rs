@@ -49,6 +49,39 @@ impl<'a> Parser<'a> {
         let generic_params = self.parse_generic_params()?;
         self.expect_name("EQUAL")?;
         let ty = self.parse_type()?;
+        let range = if self.eat_name("KW_IN") {
+            let range_start = self.pos.saturating_sub(1);
+            let range_expr = self.parse_expr_without_block_calls(0)?;
+            match self.pool.expr(range_expr) {
+                crate::ExprKind::Binary {
+                    op: crate::BinaryOp::RangeExclusive | crate::BinaryOp::RangeInclusive,
+                    left,
+                    right,
+                } => Some(crate::TypeRangeConstraint {
+                    span: self.span_from_mark(range_start),
+                    low: *left,
+                    high: *right,
+                    inclusive: matches!(
+                        self.pool.expr(range_expr),
+                        crate::ExprKind::Binary {
+                            op: crate::BinaryOp::RangeInclusive,
+                            ..
+                        }
+                    ),
+                }),
+                _ => {
+                    return Err(ParseError::new(
+                        ParseErrorCode::ExpectedToken,
+                        "expected range expression (`lo..hi` or `lo..=hi`) after `in` in type alias",
+                        self.previous(),
+                        self.file_id,
+                        self.source,
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         self.expect_semicolon()?;
         Ok(TypeAliasDecl {
             span: self.span_from_mark(start),
@@ -57,6 +90,7 @@ impl<'a> Parser<'a> {
             name,
             generic_params,
             ty,
+            range,
         })
     }
 

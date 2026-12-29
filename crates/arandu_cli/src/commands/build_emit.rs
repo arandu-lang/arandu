@@ -295,6 +295,8 @@ pub(super) fn emit_llvm_artifact(
             hasher.update(b"\0");
         }
         hasher.update(effective_lto.as_str().as_bytes());
+        hasher.update(b"\0contracts=");
+        hasher.update(session_config.contracts_mode.as_bytes());
         hasher.update(b"\0");
         hasher.update(cgu.ir.as_bytes());
         let digest = hasher.finalize().to_hex().to_string();
@@ -486,14 +488,15 @@ pub(super) fn emit_native_artifact(
 ) -> CliResult {
     let toolchain_fingerprint = {
         arandu_base::time_pass!("toolchain-fingerprint");
-        if let Some(fingerprint) = reusable_input_fingerprints
+        let base = if let Some(fingerprint) = reusable_input_fingerprints
             .as_ref()
             .and_then(|inputs| inputs.get("toolchain/compiler"))
         {
             std::borrow::Cow::Borrowed(fingerprint.content_hash.as_str())
         } else {
             std::borrow::Cow::Owned(crate::incremental::content_digest(compiler_path)?)
-        }
+        };
+        format!("{base};contracts={}", session_config.contracts_mode)
     };
 
     let (target, optimization) = {
@@ -545,7 +548,7 @@ pub(super) fn emit_native_artifact(
                 &target,
                 optimization,
                 &cpu_config,
-                toolchain_fingerprint.as_ref(),
+                toolchain_fingerprint.as_str(),
                 &cgu_cache_dir,
                 cgu_trust,
                 cas.as_ref(),

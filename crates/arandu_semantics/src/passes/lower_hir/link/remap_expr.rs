@@ -183,6 +183,7 @@ pub(super) fn remap_expr(
         HirExprKind::ToStr { value } => HirExprKind::ToStr {
             value: offs.expr_id(*value),
         },
+        HirExprKind::ContractOld(inner) => HirExprKind::ContractOld(offs.expr_id(*inner)),
         HirExprKind::Nil => HirExprKind::Nil,
         HirExprKind::Error => HirExprKind::Error,
     };

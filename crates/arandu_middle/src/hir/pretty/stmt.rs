@@ -18,13 +18,19 @@ impl HirStmt {
     pub(super) fn pretty_print_to(&self, out: &mut String, indent: usize, ctx: &HirPrettyCtx<'_>) {
         let ind = "  ".repeat(indent);
         match &self.kind {
-            HirStmtKind::VarDecl { bindings, value } => {
+            HirStmtKind::VarDecl {
+                bindings,
+                value,
+                is_ghost,
+            } => {
                 let bindings_slice = ctx.pool.bindings_list(*bindings);
+                let tag = if *is_ghost { "GhostVar" } else { "Var" };
                 if bindings_slice.len() == 1 {
                     let b = &bindings_slice[0];
                     out.push_str(&format!(
-                        "{}Var {}: {} =\n",
+                        "{}{} {}: {} =\n",
                         ind,
+                        tag,
                         symbol_name(ctx.symbols, b.symbol),
                         display_type(b.ty, ctx)
                     ));
@@ -39,7 +45,7 @@ impl HirStmt {
                             )
                         })
                         .collect();
-                    out.push_str(&format!("{}Var ({}) =\n", ind, b_strs.join(", ")));
+                    out.push_str(&format!("{}{} ({}) =\n", ind, tag, b_strs.join(", ")));
                 }
                 value.pretty_print_to(out, indent + 1, ctx);
             }
@@ -113,6 +119,7 @@ impl HirStmt {
                 label,
                 condition,
                 body,
+                ..
             } => {
                 let lbl = label
                     .as_deref()
@@ -128,6 +135,7 @@ impl HirStmt {
                 body,
                 comptime_bounds,
                 comptime_bodies,
+                ..
             } => {
                 if let Some((lower, upper)) = comptime_bounds {
                     out.push_str(&format!(
@@ -184,6 +192,10 @@ impl HirStmt {
             }
             HirStmtKind::Unsafe(block) => {
                 out.push_str(&format!("{ind}Unsafe\n"));
+                ctx.pool.block(*block).pretty_print_to(out, indent + 1, ctx);
+            }
+            HirStmtKind::Ghost(block) => {
+                out.push_str(&format!("{ind}Ghost\n"));
                 ctx.pool.block(*block).pretty_print_to(out, indent + 1, ctx);
             }
             HirStmtKind::Scope(block) => {

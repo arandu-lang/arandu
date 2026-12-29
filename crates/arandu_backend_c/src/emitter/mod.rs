@@ -590,8 +590,13 @@ impl<'a> CEmitter<'a> {
 }
 
 /// `ar_trap("panic: <message>\n")`: prints the failed check, then traps.
+/// `ContractViolationQuick` traps immediately via `AR_ABORT()` with no stderr output.
 pub(crate) fn trap_call(kind: arandu_middle::amir::TrapKind) -> String {
-    format!("ar_trap({:?})", kind.report())
+    if kind == arandu_middle::amir::TrapKind::ContractViolationQuick {
+        "AR_ABORT()".to_owned()
+    } else {
+        format!("ar_trap({:?})", kind.report())
+    }
 }
 
 #[cfg(test)]

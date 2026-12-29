@@ -252,6 +252,17 @@ fn render_main_category(out: &mut String, title: &str, items: &[&DocItem]) {
         out.push_str(&escape_html(&item.signature));
         out.push_str("</code></pre>\n</div>\n");
 
+        if !item.contracts.is_empty() {
+            out.push_str("<div class=\"contract-block\">\n<h4>Contratos</h4>\n<pre><code>");
+            for (idx, contract) in item.contracts.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                out.push_str(&escape_html(contract));
+            }
+            out.push_str("</code></pre>\n</div>\n");
+        }
+
         if let Some(summary) = &item.summary {
             out.push_str(&format!(
                 "<p class=\"item-summary\">{}</p>\n",
@@ -574,12 +585,21 @@ body {
   background-color: rgba(245, 158, 11, 0.03);
 }
 
-.members-block, .examples-block { margin-top: 16px; }
-.members-block h4, .examples-block h4 {
+.members-block, .examples-block, .contract-block { margin-top: 16px; }
+.members-block h4, .examples-block h4, .contract-block h4 {
   font-size: 0.85rem;
   text-transform: uppercase;
   color: var(--text-muted);
   margin-bottom: 8px;
+}
+.contract-block pre {
+  background-color: var(--bg-code);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+  overflow-x: auto;
 }
 .members-list { list-style: disc inside; font-size: 0.9rem; }
 .members-list li { padding: 3px 0; }
@@ -636,6 +656,7 @@ mod tests {
                 signature: "func copy(dst: ptr[u8], src: ptr[u8], count: uint)".to_string(),
                 effect_badges: vec![EffectBadge::Pure, EffectBadge::ZeroAlloc],
                 capabilities: vec![],
+                contracts: vec!["requires count > 0".to_string()],
                 summary: Some("Copies memory buffer.".to_string()),
                 sections: DocSections {
                     description: None,
@@ -660,6 +681,8 @@ mod tests {
         assert!(html.contains("Buffers must not overlap."));
         assert!(html.contains("application/ld+json"));
         assert!(html.contains("TechArticle"));
+        assert!(html.contains("contract-block"));
+        assert!(html.contains("requires count &gt; 0"));
     }
     #[test]
     #[allow(clippy::unwrap_used)]

@@ -138,6 +138,8 @@ pub struct DocItem {
     pub effect_badges: Vec<EffectBadge>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<String>,
     pub summary: Option<String>,
     pub sections: DocSections,
     pub fields: Vec<DocField>,

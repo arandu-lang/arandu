@@ -126,6 +126,24 @@ pub struct ProjectFlags {
     pub output: Option<PathBuf>,
     /// Explicit target override when a package defines multiple targets (`--lib` / `--bin`).
     pub target_selection: Option<TargetSelection>,
+    /// Explicit runtime contract evaluation mode (`--contracts=<mode>`).
+    pub contracts: Option<arandu_base::lang::ContractMode>,
+}
+
+impl ProjectFlags {
+    /// Effective runtime contract evaluation mode for this invocation:
+    /// defaults to `Enforce` in dev/test and neutral `Ignore` in release/size.
+    #[must_use]
+    pub fn effective_contract_mode(
+        &self,
+        is_release_profile: bool,
+    ) -> arandu_base::lang::ContractMode {
+        self.contracts.unwrap_or(if is_release_profile {
+            arandu_base::lang::ContractMode::Ignore
+        } else {
+            arandu_base::lang::ContractMode::Enforce
+        })
+    }
 }
 
 fn missing_option_value(args: &[String], index: usize) -> bool {
@@ -277,6 +295,20 @@ pub fn parse_project_flags(args: &[String]) -> Result<(ProjectFlags, Vec<String>
             }
             i += 1;
             flags.target = Some(args[i].clone());
+        } else if let Some(v) = a.strip_prefix("--contracts=") {
+            let mode = arandu_base::lang::ContractMode::parse(v)
+                .ok_or("--contracts requires one of: enforce, quick_enforce, observe, ignore")?;
+            flags.contracts = Some(mode);
+        } else if a == "--contracts" {
+            if missing_option_value(args, i) {
+                return Err(
+                    "--contracts requires one of: enforce, quick_enforce, observe, ignore".into(),
+                );
+            }
+            i += 1;
+            let mode = arandu_base::lang::ContractMode::parse(&args[i])
+                .ok_or("--contracts requires one of: enforce, quick_enforce, observe, ignore")?;
+            flags.contracts = Some(mode);
         } else if let Some(v) = a.strip_prefix("--emit=") {
             if v.is_empty() {
                 return Err("--emit requires obj or llvm-ir".into());

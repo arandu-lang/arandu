@@ -364,6 +364,33 @@ impl<'a> Parser<'a> {
                 block,
             }));
         }
+        if self.current().kind == TokenKind::IdentValue
+            && self.token_text(self.current()) == "ghost"
+        {
+            let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
+            if next_kind == Some(TokenKind::KwLet) {
+                let start = self.mark();
+                self.advance();
+                self.expect_name("KW_LET")?;
+                let (bindings, value) = self.parse_var_decl_parts()?;
+                self.expect_semicolon()?;
+                return Ok(self.pool.alloc_stmt(Stmt::VarDecl {
+                    span: self.span_from_mark(start),
+                    is_ghost: true,
+                    bindings,
+                    value,
+                }));
+            }
+            if next_kind == Some(TokenKind::LBrace) {
+                let start = self.mark();
+                self.advance();
+                let block = self.parse_block()?;
+                return Ok(self.pool.alloc_stmt(Stmt::Ghost {
+                    span: self.span_from_mark(start),
+                    block,
+                }));
+            }
+        }
         if self.at_kind_name("KW_LET") {
             return self.parse_var_decl();
         }
@@ -457,6 +484,7 @@ impl<'a> Parser<'a> {
         self.expect_semicolon()?;
         Ok(self.pool.alloc_stmt(Stmt::VarDecl {
             span: self.span_from_mark(start),
+            is_ghost: false,
             bindings,
             value,
         }))
@@ -740,19 +768,123 @@ impl<'a> Parser<'a> {
     fn condition_has_top_level_is(&self) -> bool {
         let mut paren_depth = 0u32;
         let mut bracket_depth = 0u32;
-        for token in &self.tokens[self.pos..] {
+        let mut idx = self.pos;
+        while idx < self.tokens.len() {
+            let token = &self.tokens[idx];
             match token.kind {
                 TokenKind::LParen => paren_depth = paren_depth.saturating_add(1),
                 TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
                 TokenKind::LBracket => bracket_depth = bracket_depth.saturating_add(1),
                 TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
                 TokenKind::LBrace if paren_depth == 0 && bracket_depth == 0 => break,
+                TokenKind::Semicolon
+                    if paren_depth == 0 && bracket_depth == 0 && token.inserted =>
+                {
+                    let mut look = idx + 1;
+                    while self
+                        .tokens
+                        .get(look)
+                        .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+                    {
+                        look += 1;
+                    }
+                    if self.is_loop_contract_kw_at(look) {
+                        break;
+                    }
+                }
+                TokenKind::IdentValue
+                    if paren_depth == 0
+                        && bracket_depth == 0
+                        && idx > self.pos
+                        && self.is_loop_contract_kw_at(idx) =>
+                {
+                    break;
+                }
                 TokenKind::KwIs if paren_depth == 0 && bracket_depth == 0 => return true,
                 TokenKind::Eof => break,
                 _ => {}
             }
+            idx += 1;
         }
         false
+    }
+
+    fn is_loop_contract_kw_at(&self, idx: usize) -> bool {
+        let Some(tok) = self.tokens.get(idx) else {
+            return false;
+        };
+        if tok.kind != TokenKind::IdentValue
+            || !matches!(tok.lexeme(self.source), "invariant" | "decreases")
+        {
+            return false;
+        }
+        // Check token after keyword isn't starting a continuation of a plain variable.
+        if let Some(next) = self.tokens.get(idx + 1)
+            && matches!(
+                next.kind,
+                TokenKind::LBrace
+                    | TokenKind::Semicolon
+                    | TokenKind::Equal
+                    | TokenKind::EqualEqual
+                    | TokenKind::BangEqual
+                    | TokenKind::Lt
+                    | TokenKind::Gt
+                    | TokenKind::LtEqual
+                    | TokenKind::GtEqual
+                    | TokenKind::LogicalAnd
+                    | TokenKind::LogicalOr
+                    | TokenKind::Comma
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::Dot
+            )
+        {
+            return false;
+        }
+        true
+    }
+
+    fn parse_loop_contracts(
+        &mut self,
+    ) -> Result<smallvec::SmallVec<[crate::ContractClause; 2]>, ParseError> {
+        let mut clauses = smallvec::SmallVec::new();
+        loop {
+            let mut look = self.pos;
+            while self
+                .tokens
+                .get(look)
+                .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+            {
+                look += 1;
+            }
+            if !self.is_loop_contract_kw_at(look) {
+                break;
+            }
+            let kind = match self.tokens[look].lexeme(self.source) {
+                "invariant" => crate::ContractKind::Invariant,
+                "decreases" => crate::ContractKind::Decreases,
+                _ => break,
+            };
+            self.pos = look;
+            let start = self.mark();
+            self.advance();
+            let expr = self.parse_expr_without_block_calls(0)?;
+            clauses.push(crate::ContractClause {
+                span: self.span_from_mark(start),
+                kind,
+                expr,
+            });
+        }
+        if !clauses.is_empty() {
+            while self
+                .tokens
+                .get(self.pos)
+                .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+            {
+                self.pos += 1;
+            }
+        }
+        Ok(clauses)
     }
 
     pub(super) fn parse_while(&mut self) -> Result<crate::ast_pool::StmtId, ParseError> {
@@ -767,11 +899,13 @@ impl<'a> Parser<'a> {
     ) -> Result<crate::ast_pool::StmtId, ParseError> {
         self.expect_name("KW_WHILE")?;
         let condition = self.parse_condition()?;
+        let contracts = self.parse_loop_contracts()?;
         let body = self.parse_block()?;
         Ok(self.pool.alloc_stmt(Stmt::While {
             span: self.span_from_mark(start),
             label,
             condition,
+            contracts,
             body,
         }))
     }
@@ -832,12 +966,14 @@ impl<'a> Parser<'a> {
                 step,
             }
         };
+        let contracts = self.parse_loop_contracts()?;
         let body = self.parse_block()?;
         Ok(self.pool.alloc_stmt(Stmt::For {
             span: self.span_from_mark(start),
             label,
             is_comptime,
             clause,
+            contracts,
             body,
         }))
     }

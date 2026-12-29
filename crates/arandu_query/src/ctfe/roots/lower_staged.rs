@@ -406,9 +406,11 @@ pub(super) fn lower_staged_root<'db, 'prog>(
         params: hir.pool.alloc_param_list(&[]),
         return_type: typed.return_type,
         body: None,
+        contracts: Vec::new(),
         span,
         is_async: false,
         no_fallback: false,
+        is_spec: false,
     };
     let header = hir
         .decls

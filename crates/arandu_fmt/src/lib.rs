@@ -288,6 +288,7 @@ fn reindent_item(item_src: &str) -> String {
 
     let mut lines_iter = item_src.lines().peekable();
     let mut emitted_any = false;
+    let mut expect_contract_clause = false;
     while let Some(line) = lines_iter.next() {
         let trimmed = line.trim_matches(is_arandu_ws);
         if trimmed.is_empty() {
@@ -313,13 +314,16 @@ fn reindent_item(item_src: &str) -> String {
             }
         }
 
-        let indent_depth = (depth - leading_closes).max(0) as usize;
+        let is_contract_clause = expect_contract_clause && starts_contract_clause(&formatted);
+        let hanging = usize::from(is_contract_clause);
+        let indent_depth = (depth - leading_closes).max(0) as usize + hanging;
         for _ in 0..indent_depth {
             out.push_str("    ");
         }
         out.push_str(&formatted);
         out.push('\n');
 
+        let old_depth = depth;
         // Update depth from full line braces, ignoring strings, characters, and comments.
         let mut chars = formatted.chars().peekable();
         while let Some(ch) = chars.next() {
@@ -358,12 +362,43 @@ fn reindent_item(item_src: &str) -> String {
                 _ => {}
             }
         }
+        // Track whether the next non-empty line can be a hanging contract clause
+        // between a function/loop header (or prior contract clause) and `{`.
+        if in_string || in_char || block_comment || depth > old_depth {
+            expect_contract_clause = false;
+        } else {
+            expect_contract_clause =
+                is_contract_clause || header_allows_contract_clause(&formatted);
+        }
     }
     // Trim final newline for join logic of caller (caller adds one).
     if out.ends_with('\n') {
         out.pop();
     }
     out
+}
+
+fn starts_contract_clause(line: &str) -> bool {
+    ["requires ", "ensures ", "invariant ", "decreases "]
+        .iter()
+        .any(|kw| line.starts_with(kw))
+}
+
+fn header_allows_contract_clause(line: &str) -> bool {
+    let code = line.split("//").next().unwrap_or(line).trim_end();
+    if code.ends_with('{') || code.ends_with(';') || code.ends_with('}') {
+        return false;
+    }
+    let trimmed = code.trim_start();
+    trimmed.starts_with("func ")
+        || trimmed.starts_with("public func ")
+        || trimmed.starts_with("private func ")
+        || trimmed.starts_with("async func ")
+        || trimmed.starts_with("public async func ")
+        || trimmed.starts_with("private async func ")
+        || trimmed.starts_with("while ")
+        || trimmed.starts_with("for ")
+        || (trimmed.starts_with('\'') && (trimmed.contains(" while ") || trimmed.contains(" for ")))
 }
 
 /// Normalize spacing around `:` (type annotations, struct literal keys, variant
@@ -1011,6 +1046,63 @@ mod tests {
     fn colon_spacing_keeps_tight_colon_after_closers() {
         let out = format_source("func f() : int{\nreturn 1\n}\n");
         assert!(out.contains("func f(): int{"), "{out}");
+    }
+
+    #[test]
+    fn contracts_type_ranges_and_ghost_format_idempotently() {
+        let src = "\
+type Percent = u8 in 0..=100
+
+func clamp(x: int): int
+requires x >= 0
+ensures result <= 100
+{
+    ghost let snapshot = x
+    ghost {
+        let _ = snapshot
+    }
+    let mut i = x
+    while i > 100
+invariant i >= 0
+decreases i
+    {
+        i = i - 1
+    }
+    for j in 0..10
+invariant j >= 0
+    {
+        let _ = j
+    }
+    return i
+}
+";
+        let once = format_source(src);
+        assert!(parses_clean(&once), "formatted source must parse:\n{once}");
+        assert!(
+            once.contains("type Percent = u8 in 0..=100\n"),
+            "type range must be preserved:\n{once}"
+        );
+        assert!(
+            once.contains("\n    requires x >= 0\n    ensures result <= 100\n{"),
+            "function contracts must have +1 hanging indent:\n{once}"
+        );
+        assert!(
+            once.contains(
+                "    while i > 100\n        invariant i >= 0\n        decreases i\n    {"
+            ),
+            "while contracts must have +1 hanging indent:\n{once}"
+        );
+        assert!(
+            once.contains("    for j in 0..10\n        invariant j >= 0\n    {"),
+            "for contracts must have +1 hanging indent:\n{once}"
+        );
+        assert!(
+            once.contains(
+                "    ghost let snapshot = x\n    ghost {\n        let _ = snapshot\n    }"
+            ),
+            "ghost syntax must format cleanly:\n{once}"
+        );
+        assert_eq!(once, format_source(&once), "formatting must be idempotent");
     }
 
     #[test]

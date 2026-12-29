@@ -408,6 +408,9 @@ fn slice_param_never_escapes(
                     }
                     let _ = dest;
                 }
+                AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::ObserveContractViolation => {}
                 AmirStmt::Call {
                     callee: AmirOperand::FunctionRef(callee_sym),
                     args,
@@ -1346,9 +1349,12 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
                 },
                 AmirStmt::Call { .. }
                 | AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::Assert { .. }
+                | AmirStmt::ObserveContractViolation
                 | AmirStmt::Destroy(_)
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_) => return false,
+                AmirStmt::Assume(_) => {}
             }
         }
     }
@@ -1715,7 +1721,12 @@ fn copy_param_is_read_only_and_non_escaping(
                         return false;
                     }
                 }
-                AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {}
+                AmirStmt::Nop
+                | AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::ObserveContractViolation
+                | AmirStmt::StorageLive(_)
+                | AmirStmt::StorageDead(_) => {}
             }
         }
 
@@ -1809,7 +1820,8 @@ fn compute_func_alias_metadata(
                 AmirStmt::Destroy(_)
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_)
-                | AmirStmt::VectorStoreUnaligned { .. } => {
+                | AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::ObserveContractViolation => {
                     has_write_or_effect = true;
                     writes_caller_memory = true;
                 }
@@ -1907,7 +1919,11 @@ fn compute_func_alias_metadata(
                     }
                     has_memory_read = true;
                 }
-                AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {}
+                AmirStmt::Nop
+                | AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::StorageLive(_)
+                | AmirStmt::StorageDead(_) => {}
             }
         }
     }

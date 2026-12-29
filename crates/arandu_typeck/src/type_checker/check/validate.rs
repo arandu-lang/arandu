@@ -414,7 +414,11 @@ fn validate_block(checker: &mut TypeChecker<'_>, pool: &AstPool, block: &Block) 
                 }
             }
             Stmt::For {
-                span, clause, body, ..
+                span,
+                clause,
+                contracts,
+                body,
+                ..
             } => {
                 match clause {
                     ForClause::In { iterable, .. } => {
@@ -437,6 +441,9 @@ fn validate_block(checker: &mut TypeChecker<'_>, pool: &AstPool, block: &Block) 
                         }
                     }
                 }
+                for contract in contracts {
+                    validate_expr(checker, contract.expr);
+                }
                 if !checker
                     .resolved
                     .deferred_loop_bodies
@@ -446,9 +453,15 @@ fn validate_block(checker: &mut TypeChecker<'_>, pool: &AstPool, block: &Block) 
                 }
             }
             Stmt::While {
-                condition, body, ..
+                condition,
+                contracts,
+                body,
+                ..
             } => {
                 validate_condition(checker, condition);
+                for contract in contracts {
+                    validate_expr(checker, contract.expr);
+                }
                 validate_block(checker, pool, body);
             }
             Stmt::Match { expr, .. } => {
@@ -458,7 +471,7 @@ fn validate_block(checker: &mut TypeChecker<'_>, pool: &AstPool, block: &Block) 
                 DeferBody::Expr { expr, .. } => validate_expr(checker, *expr),
                 DeferBody::Block { block, .. } => validate_block(checker, pool, block),
             },
-            Stmt::Unsafe { block, .. } => {
+            Stmt::Unsafe { block, .. } | Stmt::Ghost { block, .. } => {
                 validate_block(checker, pool, block);
             }
             _ => {}
@@ -493,6 +506,10 @@ pub(crate) fn validate_top_level_any(checker: &mut TypeChecker<'_>, decl: &TopLe
         }
         TopLevelDecl::TypeAlias(alias_decl) => {
             validate_type_no_any(checker, alias_decl.ty);
+            if let Some(range) = &alias_decl.range {
+                validate_expr(checker, range.low);
+                validate_expr(checker, range.high);
+            }
         }
         TopLevelDecl::Func(func_decl) => {
             for param in &func_decl.params {
@@ -503,7 +520,24 @@ pub(crate) fn validate_top_level_any(checker: &mut TypeChecker<'_>, decl: &TopLe
             if let Some(result) = &func_decl.result {
                 validate_result_type_no_any(checker, result);
             }
+            for contract in &func_decl.contracts {
+                validate_expr(checker, contract.expr);
+            }
             validate_block(checker, checker.pool, &func_decl.body);
+        }
+        TopLevelDecl::Extern(extern_decl) => {
+            for member in &extern_decl.members {
+                for contract in &member.contracts {
+                    validate_expr(checker, contract.expr);
+                }
+            }
+        }
+        TopLevelDecl::Interface(iface_decl) => {
+            for member in &iface_decl.members {
+                for contract in &member.contracts {
+                    validate_expr(checker, contract.expr);
+                }
+            }
         }
         _ => {}
     }
@@ -839,7 +873,9 @@ fn visit_block_exprs(pool: &AstPool, block: &Block, on_expr: &mut impl FnMut(Exp
                 DeferBody::Expr { expr, .. } => visit_expr_tree(pool, *expr, on_expr),
                 DeferBody::Block { block, .. } => visit_block_exprs(pool, block, on_expr),
             },
-            Stmt::Unsafe { block, .. } => visit_block_exprs(pool, block, on_expr),
+            Stmt::Unsafe { block, .. } | Stmt::Ghost { block, .. } => {
+                visit_block_exprs(pool, block, on_expr)
+            }
             Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Error(_) => {}
         }
     }
@@ -1001,6 +1037,57 @@ fn validate_decl_type_constraints(checker: &mut TypeChecker<'_>, decl: &TopLevel
         }
         TopLevelDecl::TypeAlias(d) => {
             validate_type_expr_constraints(checker, d.ty, global);
+            if let Some(range) = &d.range {
+                let alias_key = crate::NodeKey::from(d.span);
+                let alias_ty_id = checker
+                    .resolved
+                    .definitions
+                    .get(&alias_key)
+                    .copied()
+                    .and_then(|sym| checker.decl_type_id(sym));
+                if let Some(alias_ty_id) = alias_ty_id {
+                    let alias_ty = checker.resolve(alias_ty_id);
+                    let is_int = matches!(
+                        alias_ty,
+                        ArType::Primitive(p) if p.is_integer()
+                    ) || matches!(alias_ty, ArType::Error);
+                    if !is_int {
+                        checker.diagnostics.push(crate::Diagnostic::error(
+                            crate::DiagCode::T002IncompatibleAssignment,
+                            format!(
+                                "range constraint `in lo..hi` requires an integer base type, found '{}'",
+                                alias_ty.display(&checker.symbols, &checker.type_info.type_interner)
+                            ),
+                            range.span,
+                        ));
+                    } else {
+                        for bound in [range.low, range.high] {
+                            let bound_ty_id = super::super::synth::synth_expr_expected(
+                                checker,
+                                bound,
+                                Some(alias_ty_id),
+                            );
+                            let bound_ty = checker.resolve(bound_ty_id);
+                            if !bound_ty.is_error()
+                                && !super::super::types::unify(
+                                    &bound_ty,
+                                    &alias_ty,
+                                    &checker.type_info.type_interner,
+                                )
+                            {
+                                checker.add_constraint(
+                                    alias_ty.clone(),
+                                    bound_ty,
+                                    crate::type_checker::constraints::ConstraintOrigin::Assignment {
+                                        lhs_span: d.span,
+                                        rhs_span: checker.pool.expr_span(bound),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
         TopLevelDecl::Func(d) => {
             for param in &d.params {

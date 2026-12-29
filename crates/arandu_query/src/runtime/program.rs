@@ -529,6 +529,73 @@ pub fn runtime_program(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<Run
     let mut sorted_files = by_file.into_iter().collect::<Vec<_>>();
     sorted_files.sort_by_cached_key(|(file_id, _)| file_path_key(*file_id));
 
+    // Whole-program transitive contract purity check (RFC 0044, V006).
+    // Runs unconditionally regardless of `ContractMode` so `--contracts=ignore`
+    // and `--release` can never bypass purity. Loads cross-module callees
+    // referenced inside contracts/specs even when AMIR erased them.
+    {
+        let mut purity_hirs = Vec::new();
+        let mut purity_seen = FxHashSet::default();
+        let mut purity_queue = std::collections::VecDeque::new();
+        for key in &units {
+            if purity_seen.insert(key.clone()) {
+                purity_queue.push_back(key.clone());
+            }
+        }
+        while let Some(key) = purity_queue.pop_front() {
+            if purity_hirs.len() >= MAX_INSTANCES {
+                break;
+            }
+            let Some(source) = db.source_file_by_id(key.definition.file_id) else {
+                continue;
+            };
+            let inst_hir = super::instance_hir(db, Instance::new(db, source, key));
+            if let Some(hir) = &inst_hir.artifacts.hir {
+                for callee in
+                    arandu_semantics::collect_contract_callees(&inst_hir.artifacts.type_check, hir)
+                {
+                    if inst_hir
+                        .artifacts
+                        .type_check
+                        .symbols
+                        .try_get(callee)
+                        .is_some_and(|s| s.kind == arandu_middle::SymbolKind::ExternFunc)
+                    {
+                        continue;
+                    }
+                    let ckey = inst_hir
+                        .instances
+                        .iter()
+                        .find(|(id, _)| *id == callee)
+                        .map_or_else(
+                            || FunctionInstance {
+                                definition: callee,
+                                arguments: Vec::new(),
+                            },
+                            |(_, k)| k.clone(),
+                        );
+                    if purity_seen.insert(ckey.clone()) {
+                        purity_queue.push_back(ckey);
+                    }
+                }
+            }
+            purity_hirs.push(inst_hir);
+        }
+        let unit_refs: Vec<(
+            &arandu_typeck::TypeCheckResult,
+            &arandu_middle::hir::HirProgram,
+        )> = purity_hirs
+            .iter()
+            .filter_map(|inst_hir| {
+                Some((
+                    &inst_hir.artifacts.type_check,
+                    inst_hir.artifacts.hir.as_ref()?,
+                ))
+            })
+            .collect();
+        arandu_semantics::check_units_contract_purity(&unit_refs, &mut diagnostics);
+    }
+
     let mut composed_artifacts = Vec::with_capacity(sorted_files.len());
     for (file_id, instances) in sorted_files {
         let Some(source) = db.source_file_by_id(file_id) else {

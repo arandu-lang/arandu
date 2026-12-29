@@ -25,6 +25,7 @@ pub(super) fn dump_stmt(
     match stmt {
         Stmt::VarDecl {
             span,
+            is_ghost,
             bindings,
             value,
         } => {
@@ -33,8 +34,9 @@ pub(super) fn dump_stmt(
                 .map(|b| dump_binding(pool, b))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let prefix = if *is_ghost { "GhostVar" } else { "Var" };
             out.push(format!(
-                "{pad}Var {} {bindings} = {}",
+                "{pad}{prefix} {} {bindings} = {}",
                 dump_span(*span),
                 dump_expr(pool, *value)
             ));
@@ -121,6 +123,7 @@ pub(super) fn dump_stmt(
             label,
             is_comptime,
             clause,
+            contracts,
             body,
         } => {
             let label_str = label
@@ -128,10 +131,11 @@ pub(super) fn dump_stmt(
                 .map(|l| format!("{l}: "))
                 .unwrap_or_default();
             out.push(format!(
-                "{pad}{label_str}{}For {}{}",
+                "{pad}{label_str}{}For {}{}{}",
                 if *is_comptime { "Comptime " } else { "" },
                 dump_span(*span),
-                dump_for_clause(pool, clause)
+                dump_for_clause(pool, clause),
+                super::dump_contracts(pool, contracts)
             ));
             dump_block_body(pool, body, out, indent + 2);
         }
@@ -139,6 +143,7 @@ pub(super) fn dump_stmt(
             span,
             label,
             condition,
+            contracts,
             body,
         } => {
             let label_str = label
@@ -146,9 +151,10 @@ pub(super) fn dump_stmt(
                 .map(|l| format!("{l}: "))
                 .unwrap_or_default();
             out.push(format!(
-                "{pad}{label_str}While {} {}",
+                "{pad}{label_str}While {} {}{}",
                 dump_span(*span),
-                dump_condition(pool, condition)
+                dump_condition(pool, condition),
+                super::dump_contracts(pool, contracts)
             ));
             dump_block_body(pool, body, out, indent + 2);
         }
@@ -165,6 +171,10 @@ pub(super) fn dump_stmt(
         }
         Stmt::Unsafe { span, block } => {
             out.push(format!("{pad}Unsafe {}", dump_span(*span)));
+            dump_block_body(pool, block, out, indent + 2);
+        }
+        Stmt::Ghost { span, block } => {
+            out.push(format!("{pad}Ghost {}", dump_span(*span)));
             dump_block_body(pool, block, out, indent + 2);
         }
         Stmt::Error(span) => out.push(format!("{pad}StmtError {}", dump_span(*span))),

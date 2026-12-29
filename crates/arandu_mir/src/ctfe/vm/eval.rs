@@ -484,6 +484,13 @@ pub(super) fn evaluate_root<P: FunctionProvider, C: FnMut() -> bool>(
                             let mark = frame.index_operand(*operand, &mut meter)?;
                             meter.arena_rewind(mark)?;
                         }
+                        AmirStmt::Assert { condition, trap } => {
+                            let cond = frame.operand(*condition, None, &mut meter)?;
+                            if matches!(cond, ConstValue::Bool(false)) {
+                                return Err(EvalErrorKind::Trapped(*trap));
+                            }
+                        }
+                        AmirStmt::Assume(_) | AmirStmt::ObserveContractViolation => {}
                         AmirStmt::Call { .. }
                         | AmirStmt::Free(_)
                         | AmirStmt::Destroy(_)

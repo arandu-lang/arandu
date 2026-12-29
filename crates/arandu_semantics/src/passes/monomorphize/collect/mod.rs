@@ -70,6 +70,9 @@ pub fn analyze_instantiations<'bump>(
             && let Some(body_id) = func.body
         {
             let current = analyzer.current_generic_node(func.symbol);
+            for clause in &func.contracts {
+                analyzer.visit_expr(clause.expr, current);
+            }
             analyzer.visit_block(body_id, current);
         }
     }
@@ -184,10 +187,14 @@ impl<'a, 'bump> InstantiationAnalyzer<'a, 'bump> {
             }
             HirStmtKind::For {
                 clause,
+                contracts,
                 body,
                 comptime_bodies,
                 ..
             } => {
+                for c in contracts {
+                    self.visit_expr(c.expr, current);
+                }
                 match clause {
                     arandu_middle::hir::HirForClause::In { iterable, .. } => {
                         self.visit_expr(*iterable, current);
@@ -218,9 +225,15 @@ impl<'a, 'bump> InstantiationAnalyzer<'a, 'bump> {
                 }
             }
             HirStmtKind::While {
-                condition, body, ..
+                condition,
+                contracts,
+                body,
+                ..
             } => {
                 self.visit_condition(condition, current);
+                for clause in contracts {
+                    self.visit_expr(clause.expr, current);
+                }
                 self.visit_block(*body, current);
             }
             HirStmtKind::Match { value, arms } => {
@@ -238,6 +251,7 @@ impl<'a, 'bump> InstantiationAnalyzer<'a, 'bump> {
             HirStmtKind::Defer(block)
             | HirStmtKind::ErrDefer(block)
             | HirStmtKind::Unsafe(block)
+            | HirStmtKind::Ghost(block)
             | HirStmtKind::Scope(block) => {
                 self.visit_block(*block, current);
             }
@@ -288,7 +302,8 @@ impl<'a, 'bump> InstantiationAnalyzer<'a, 'bump> {
             | HirExprKind::Try { expr: base }
             | HirExprKind::Cast { expr: base, .. }
             | HirExprKind::Unary { expr: base, .. }
-            | HirExprKind::ToStr { value: base } => self.visit_expr(*base, current),
+            | HirExprKind::ToStr { value: base }
+            | HirExprKind::ContractOld(base) => self.visit_expr(*base, current),
             HirExprKind::Index { base, index } | HirExprKind::SafeIndex { base, index } => {
                 self.visit_expr(*base, current);
                 self.visit_expr(*index, current);

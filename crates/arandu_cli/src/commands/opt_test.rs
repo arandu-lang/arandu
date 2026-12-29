@@ -182,6 +182,9 @@ fn run_single_opt_test(
 
     let mut db = DatabaseImpl::new();
     db.set_target_config(data_layout);
+    db.set_contract_mode(
+        project_flags.effective_contract_mode(project_flags.release || project_flags.size),
+    );
     attach_stdlib(&mut db, project_flags.stdlib_path.clone());
     let mut registry = arandu_base::SourceRegistry::default();
     let (source_file, filepath) = try_open_entry_file(&db, &mut registry, path)

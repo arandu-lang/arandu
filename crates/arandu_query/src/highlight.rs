@@ -7,7 +7,7 @@ use crate::passes::{resolve, syntax_tree};
 use crate::{ArandCompilerDb, SourceFile};
 use arandu_middle::{NodeKey, SymbolId, SymbolKind};
 use arandu_parser::SyntaxKind;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 /// Semantic class for a highlight span (stable `u8` for HashEq / LSP legend index).
@@ -256,12 +256,82 @@ pub fn compute_highlights(
     tree: &arandu_parser::SyntaxTree,
     resolved: &arandu_resolve::ResolutionResult,
 ) -> Arc<[HlToken]> {
-    compute_highlights_with(tree, resolved, || {})
+    let output = arandu_parser::syntax::lower_syntax_to_program_recovering(tree, 0);
+    let contextual_keywords = collect_contextual_keywords(&output.program);
+    compute_highlights_with(tree, resolved, &contextual_keywords, || {})
+}
+
+fn collect_contextual_keywords(program: &arandu_parser::Program) -> FxHashSet<u32> {
+    let mut out = FxHashSet::default();
+    let pool = &program.pool;
+    program.for_each_decl_recursive(|_decl_id, decl| {
+        if let arandu_parser::TopLevelDecl::Func(func) = decl {
+            for clause in &func.contracts {
+                out.insert(clause.span.start);
+            }
+            collect_block_contextual_keywords(pool, &func.body, &mut out);
+        }
+    });
+    out
+}
+
+fn collect_block_contextual_keywords(
+    pool: &arandu_parser::ast_pool::AstPool,
+    block: &arandu_parser::Block,
+    out: &mut FxHashSet<u32>,
+) {
+    for &sid in pool.stmt_list(block.statements) {
+        match pool.stmt(sid) {
+            arandu_parser::Stmt::VarDecl { is_ghost, span, .. } => {
+                if *is_ghost {
+                    out.insert(span.start);
+                }
+            }
+            arandu_parser::Stmt::Ghost { span, block } => {
+                out.insert(span.start);
+                collect_block_contextual_keywords(pool, block, out);
+            }
+            arandu_parser::Stmt::While {
+                contracts, body, ..
+            }
+            | arandu_parser::Stmt::For {
+                contracts, body, ..
+            } => {
+                for clause in contracts {
+                    out.insert(clause.span.start);
+                }
+                collect_block_contextual_keywords(pool, body, out);
+            }
+            arandu_parser::Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                collect_block_contextual_keywords(pool, then_block, out);
+                if let Some(eb) = else_block {
+                    collect_block_contextual_keywords(pool, eb, out);
+                }
+            }
+            arandu_parser::Stmt::Unsafe { block, .. }
+            | arandu_parser::Stmt::Defer {
+                body: arandu_parser::DeferBody::Block { block, .. },
+                ..
+            }
+            | arandu_parser::Stmt::ErrDefer {
+                body: arandu_parser::DeferBody::Block { block, .. },
+                ..
+            } => {
+                collect_block_contextual_keywords(pool, block, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn compute_highlights_with(
     tree: &arandu_parser::SyntaxTree,
     resolved: &arandu_resolve::ResolutionResult,
+    contextual_keywords: &FxHashSet<u32>,
     mut check_cancellation: impl FnMut(),
 ) -> Arc<[HlToken]> {
     let maps: [&FxHashMap<NodeKey, SymbolId>; 3] = [
@@ -300,6 +370,14 @@ fn compute_highlights_with(
             } else {
                 HlKind::Decorator
             }
+        } else if tok.kind() == SyntaxKind::IDENT
+            && contextual_keywords.contains(&start)
+            && matches!(
+                tok.text(),
+                "requires" | "ensures" | "invariant" | "decreases" | "ghost"
+            )
+        {
+            HlKind::Keyword
         } else if matches!(tok.kind(), SyntaxKind::IDENT | SyntaxKind::TYPE_IDENT) {
             if let Some(sid) = symbol_for_span(start, end, &maps, &lookup) {
                 // Definition site?
@@ -360,6 +438,16 @@ pub fn highlights_in_range(tokens: &[HlToken], range_start: u32, range_end: u32)
 pub fn file_highlights(db: &dyn ArandCompilerDb, file: SourceFile) -> HashEq<Arc<[HlToken]>> {
     let tree = syntax_tree(db, file);
     let resolved = resolve(db, file);
-    let tokens = compute_highlights_with(tree, resolved, || db.unwind_if_revision_cancelled());
+    let contextual_keywords = match crate::passes::parse(db, file).as_ref() {
+        Ok(program) => collect_contextual_keywords(program),
+        Err(_) => {
+            let file_id = *file.file_id(db);
+            let output = arandu_parser::syntax::lower_syntax_to_program_recovering(tree, file_id);
+            collect_contextual_keywords(&output.program)
+        }
+    };
+    let tokens = compute_highlights_with(tree, resolved, &contextual_keywords, || {
+        db.unwind_if_revision_cancelled()
+    });
     HashEq::new(tokens)
 }

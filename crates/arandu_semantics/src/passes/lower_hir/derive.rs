@@ -83,9 +83,11 @@ pub(crate) fn lower_derived_decl_headers(
             params,
             return_type: recipe.return_ty,
             body: None,
+            contracts: Vec::new(),
             span: recipe.span,
             is_async: false,
             no_fallback: false,
+            is_spec: false,
         })));
     }
 }
@@ -170,9 +172,11 @@ fn build_derived_hir_func(
         params,
         return_type: recipe.return_ty,
         body,
+        contracts: Vec::new(),
         span: recipe.span,
         is_async: false,
         no_fallback: false,
+        is_spec: false,
     })
 }
 
@@ -872,6 +876,7 @@ impl<'a> DeriveBuilder<'a> {
         stmts.push(self.stmt(HirStmtKind::VarDecl {
             bindings,
             value: cmp_call,
+            is_ghost: false,
         }));
         let res_path = self.path(res_sym, ord_ty);
         let ne_eq = self.expr(
@@ -1630,6 +1635,7 @@ impl<'a> DeriveBuilder<'a> {
         let mut stmts = vec![self.stmt(HirStmtKind::VarDecl {
             bindings,
             value: zero,
+            is_ghost: false,
         })];
 
         let raw_ty_name = self.tc.symbols.get(self.recipe.type_symbol).name.clone();

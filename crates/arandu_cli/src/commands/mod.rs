@@ -10,6 +10,7 @@ pub mod fmt;
 pub mod hash;
 mod llvm_product;
 pub mod opt_test;
+pub mod pbt;
 pub mod project;
 pub mod run;
 pub mod semver_check;
@@ -393,6 +394,19 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
         }
         "test" => {
             test_runner::install_ctrlc_handler();
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let parsed = test::parse_test_args(&inv, &cwd).unwrap_or_else(|msg| fail_usage(&msg));
+            if parsed.pbt {
+                return pbt::cmd_project_pbt(
+                    &parsed.start,
+                    &inv.project_flags,
+                    parsed.filter.as_deref(),
+                    parsed.exact.as_deref(),
+                    parsed.runner.seed,
+                    parsed.pbt_cases,
+                    inv.data_layout,
+                );
+            }
             if crate::daemon::eligible_test(&inv) {
                 if let Some(result) = crate::daemon::try_test(
                     &raw_args,
@@ -409,8 +423,6 @@ pub fn run(raw_args: Vec<String>) -> CliResult {
                     ));
                 }
             }
-            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let parsed = test::parse_test_args(&inv, &cwd).unwrap_or_else(|msg| fail_usage(&msg));
             return test::cmd_project_test_list(
                 &parsed.start,
                 &inv.project_flags,

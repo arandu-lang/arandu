@@ -44,7 +44,11 @@ pub(in crate::passes::monomorphize::expand) fn clone_stmt_kind(
     name_prefix: &str,
 ) -> Result<HirStmtKind, Diagnostic> {
     Ok(match kind {
-        HirStmtKind::VarDecl { bindings, value } => {
+        HirStmtKind::VarDecl {
+            bindings,
+            value,
+            is_ghost,
+        } => {
             let old_b: Vec<_> = hir.pool.bindings_list(*bindings).to_vec();
             let mut new_b = Vec::with_capacity(old_b.len());
             for b in &old_b {
@@ -69,6 +73,7 @@ pub(in crate::passes::monomorphize::expand) fn clone_stmt_kind(
             HirStmtKind::VarDecl {
                 bindings: br,
                 value,
+                is_ghost: *is_ghost,
             }
         }
         HirStmtKind::Set { places, op, value } => {
@@ -145,33 +150,66 @@ pub(in crate::passes::monomorphize::expand) fn clone_stmt_kind(
         HirStmtKind::For {
             label,
             clause,
+            contracts,
             body,
             comptime_bounds,
             comptime_bodies,
-        } => HirStmtKind::For {
-            label: label.clone(),
-            comptime_bounds: *comptime_bounds,
-            comptime_bodies: comptime_bodies
-                .as_ref()
-                .map(|bodies| {
-                    bodies
-                        .iter()
-                        .map(|&body| clone_block(hir, body, subst, symbol_map, tc, name_prefix))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?,
-            clause: clone_for_clause(hir, clause, subst, symbol_map, tc, name_prefix)?,
-            body: clone_block(hir, *body, subst, symbol_map, tc, name_prefix)?,
-        },
+        } => {
+            let mut new_contracts = Vec::with_capacity(contracts.len());
+            for c in contracts {
+                new_contracts.push(arandu_middle::hir::HirContractClause {
+                    kind: c.kind,
+                    expr: super::clone_expr(hir, c.expr, subst, symbol_map, tc, name_prefix)?,
+                    result_symbol: c.result_symbol,
+                    span: c.span,
+                });
+            }
+            HirStmtKind::For {
+                label: label.clone(),
+                comptime_bounds: *comptime_bounds,
+                comptime_bodies: comptime_bodies
+                    .as_ref()
+                    .map(|bodies| {
+                        bodies
+                            .iter()
+                            .map(|&body| clone_block(hir, body, subst, symbol_map, tc, name_prefix))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?,
+                clause: clone_for_clause(hir, clause, subst, symbol_map, tc, name_prefix)?,
+                contracts: new_contracts,
+                body: clone_block(hir, *body, subst, symbol_map, tc, name_prefix)?,
+            }
+        }
         HirStmtKind::While {
             label,
             condition,
+            contracts,
             body,
-        } => HirStmtKind::While {
-            label: label.clone(),
-            condition: super::clone_condition(hir, condition, subst, symbol_map, tc, name_prefix)?,
-            body: clone_block(hir, *body, subst, symbol_map, tc, name_prefix)?,
-        },
+        } => {
+            let mut new_contracts = Vec::with_capacity(contracts.len());
+            for c in contracts {
+                new_contracts.push(arandu_middle::hir::HirContractClause {
+                    kind: c.kind,
+                    expr: super::clone_expr(hir, c.expr, subst, symbol_map, tc, name_prefix)?,
+                    result_symbol: c.result_symbol,
+                    span: c.span,
+                });
+            }
+            HirStmtKind::While {
+                label: label.clone(),
+                condition: super::clone_condition(
+                    hir,
+                    condition,
+                    subst,
+                    symbol_map,
+                    tc,
+                    name_prefix,
+                )?,
+                contracts: new_contracts,
+                body: clone_block(hir, *body, subst, symbol_map, tc, name_prefix)?,
+            }
+        }
         HirStmtKind::Match { value, arms } => {
             let value = super::clone_expr(hir, *value, subst, symbol_map, tc, name_prefix)?;
             let old_arms: Vec<_> = hir.pool.match_arms_list(*arms).to_vec();
@@ -199,6 +237,9 @@ pub(in crate::passes::monomorphize::expand) fn clone_stmt_kind(
         }
         HirStmtKind::Unsafe(b) => {
             HirStmtKind::Unsafe(clone_block(hir, *b, subst, symbol_map, tc, name_prefix)?)
+        }
+        HirStmtKind::Ghost(b) => {
+            HirStmtKind::Ghost(clone_block(hir, *b, subst, symbol_map, tc, name_prefix)?)
         }
         HirStmtKind::Error => HirStmtKind::Error,
         HirStmtKind::Scope(b) => {
@@ -283,6 +324,7 @@ pub(in crate::passes::monomorphize::expand) fn clone_simple_stmt(
                 &HirStmtKind::VarDecl {
                     bindings: *bindings,
                     value: *value,
+                    is_ghost: false,
                 },
                 subst,
                 symbol_map,
@@ -290,9 +332,9 @@ pub(in crate::passes::monomorphize::expand) fn clone_simple_stmt(
                 name_prefix,
             )?;
             match kind {
-                HirStmtKind::VarDecl { bindings, value } => {
-                    HirSimpleStmt::VarDecl { bindings, value }
-                }
+                HirStmtKind::VarDecl {
+                    bindings, value, ..
+                } => HirSimpleStmt::VarDecl { bindings, value },
                 _ => unreachable!(),
             }
         }

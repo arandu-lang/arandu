@@ -180,6 +180,8 @@ pub enum HirExprKind {
     ToStr {
         value: HirExprId,
     },
+    /// Entry-state snapshot (`x.old`) inside an `ensures` postcondition.
+    ContractOld(HirExprId),
     Nil,
     Error,
 }
@@ -386,6 +388,9 @@ impl HirExpr {
             }
             HirExprKind::ToStr { value } => {
                 pool.expr(*value).validate_invariants(pool, symbols)?;
+            }
+            HirExprKind::ContractOld(inner) => {
+                pool.expr(*inner).validate_invariants(pool, symbols)?;
             }
             HirExprKind::Layout { .. }
             | HirExprKind::Int(_)

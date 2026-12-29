@@ -23,6 +23,9 @@ pub enum AmirStmtKind {
     StorageLive,
     StorageDead,
     Destroy,
+    Assert,
+    Assume,
+    ObserveContractViolation,
     Nop,
 }
 
@@ -58,6 +61,16 @@ pub enum AmirStmt {
     StorageDead(super::local::LocalId),
     /// Explicitly drop/destroy a value at a place.
     Destroy(AmirPlace),
+    /// Runtime contract assertion (`requires`, `ensures`, `invariant`, `decreases`).
+    /// Lowered by `arandu_mir::contract_lower::lower_contracts` according to `ContractMode`.
+    Assert {
+        condition: AmirOperand,
+        trap: TrapKind,
+    },
+    /// Static path assumption (never lowered to UB; erased to `Nop` before codegen).
+    Assume(AmirOperand),
+    /// Emitted in `ContractMode::Observe` when a contract fails without trapping.
+    ObserveContractViolation,
     Nop,
 }
 
@@ -74,6 +87,9 @@ impl AmirStmt {
             Self::StorageLive(_) => AmirStmtKind::StorageLive,
             Self::StorageDead(_) => AmirStmtKind::StorageDead,
             Self::Destroy(_) => AmirStmtKind::Destroy,
+            Self::Assert { .. } => AmirStmtKind::Assert,
+            Self::Assume(_) => AmirStmtKind::Assume,
+            Self::ObserveContractViolation => AmirStmtKind::ObserveContractViolation,
             Self::Nop => AmirStmtKind::Nop,
         }
     }
@@ -295,6 +311,8 @@ pub enum TrapKind {
     GenerationalMismatch,
     /// A runtime contract check (`requires`, `ensures`, `invariant`, `assert`) failed.
     ContractViolation,
+    /// A runtime contract check failed in `quick_enforce` mode (traps silently).
+    ContractViolationQuick,
     /// An explicit `abort`.
     Abort,
 }
@@ -313,6 +331,7 @@ impl TrapKind {
             Self::InvalidCast => "float value out of range of the integer type",
             Self::GenerationalMismatch => "use of a freed generational reference",
             Self::ContractViolation => "contract violation",
+            Self::ContractViolationQuick => "contract violation (quick)",
             Self::Abort => "abort",
         }
     }

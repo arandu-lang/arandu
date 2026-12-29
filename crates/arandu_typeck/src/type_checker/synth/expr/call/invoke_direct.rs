@@ -132,6 +132,9 @@ pub(super) fn synth_direct_symbol_call(
             if let Some(&eff) = checker.type_info.function_effects.get(&sym_id) {
                 checker.record_observed_effect(eff, span);
             }
+            if !matches!(checker.pool.expr(callee_id), ExprKind::Path { .. }) {
+                checker.check_ghost_access(sym_id, span);
+            }
         }
 
         if let Some(sym_id) = callee_func_sym

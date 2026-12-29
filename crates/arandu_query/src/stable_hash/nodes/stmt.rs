@@ -73,5 +73,17 @@ pub(in crate::stable_hash) fn hash_stmt(hasher: &mut Hasher, stmt: &arandu_middl
             hash_amir_operand(hasher, dest);
             hash_amir_operand(hasher, value);
         }
+        AmirStmt::Assert { condition, trap } => {
+            hasher.update(&[10]);
+            hash_amir_operand(hasher, condition);
+            hasher.update(trap.message().as_bytes());
+        }
+        AmirStmt::Assume(condition) => {
+            hasher.update(&[11]);
+            hash_amir_operand(hasher, condition);
+        }
+        AmirStmt::ObserveContractViolation => {
+            hasher.update(&[12]);
+        }
     }
 }

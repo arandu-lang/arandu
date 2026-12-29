@@ -113,6 +113,9 @@ pub fn for_each_function_context_mut(
             | super::AmirStmt::Free(_)
             | super::AmirStmt::ArenaRewind(_)
             | super::AmirStmt::VectorStoreUnaligned { .. }
+            | super::AmirStmt::Assert { .. }
+            | super::AmirStmt::Assume(_)
+            | super::AmirStmt::ObserveContractViolation
             | super::AmirStmt::StorageLive(_)
             | super::AmirStmt::StorageDead(_)
             | super::AmirStmt::Nop => {}
@@ -335,8 +338,12 @@ pub fn for_each_stmt_operand_mut(
             f(dest);
             f(value);
         }
+        super::AmirStmt::Assert { condition, .. } | super::AmirStmt::Assume(condition) => {
+            f(condition);
+        }
         super::AmirStmt::Destroy(place) => for_each_place_operand_mut(place, f),
-        super::AmirStmt::StorageLive(_)
+        super::AmirStmt::ObserveContractViolation
+        | super::AmirStmt::StorageLive(_)
         | super::AmirStmt::StorageDead(_)
         | super::AmirStmt::Nop => {}
     }
@@ -359,8 +366,12 @@ pub fn for_each_stmt_operand(statement: &super::AmirStmt, mut f: impl FnMut(&Ami
             f(dest);
             f(value);
         }
+        super::AmirStmt::Assert { condition, .. } | super::AmirStmt::Assume(condition) => {
+            f(condition);
+        }
         super::AmirStmt::Destroy(place) => for_each_place_operand(place, f),
-        super::AmirStmt::StorageLive(_)
+        super::AmirStmt::ObserveContractViolation
+        | super::AmirStmt::StorageLive(_)
         | super::AmirStmt::StorageDead(_)
         | super::AmirStmt::Nop => {}
     }

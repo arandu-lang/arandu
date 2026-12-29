@@ -175,6 +175,10 @@ fn collect_moved_origins_for_stmt(
             record_op(dest);
             record_op(value);
         }
+        AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+            record_op(condition);
+        }
+        AmirStmt::ObserveContractViolation => {}
         AmirStmt::Destroy(_)
         | AmirStmt::StorageLive(_)
         | AmirStmt::StorageDead(_)

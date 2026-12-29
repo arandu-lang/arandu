@@ -43,7 +43,7 @@ pub fn hover(
         md.push_str(&presentation.capabilities.join(" · "));
         md.push('*');
     }
-    if let Some(documentation) = presentation.documentation {
+    if let Some(documentation) = presentation.documentation_with_contracts() {
         md.push_str("\n\n");
         md.push_str(&documentation);
     }

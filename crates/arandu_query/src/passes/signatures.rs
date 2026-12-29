@@ -154,7 +154,8 @@ pub fn declaration_signatures(db: &dyn ArandCompilerDb, file: SourceFile) -> Mod
     res.diagnostics
         .extend(staged_headers.diagnostics.iter().cloned());
     crate::ctfe::globals::install_module_globals(db, file, &mut res);
-    ModuleSignatures::new(res)
+    let contracts_hash = crate::runtime::module_contract_surfaces_hash(db, file);
+    ModuleSignatures::with_contracts(res, *contracts_hash)
 }
 
 // A seed cycle publishes only this module's local contracts. Constant
@@ -206,7 +207,8 @@ pub fn seed_header_signatures(db: &dyn ArandCompilerDb, file: SourceFile) -> Mod
         ),
         Err(_) => TypeCheckResult::empty(),
     };
-    ModuleSignatures::new(result)
+    let contracts_hash = crate::runtime::module_contract_surfaces_hash(db, file);
+    ModuleSignatures::with_contracts(result, *contracts_hash)
 }
 
 /// Final header view with frozen constant types; seed queries never depend on it.
@@ -215,7 +217,8 @@ pub fn seed_header_signatures(db: &dyn ArandCompilerDb, file: SourceFile) -> Mod
 pub fn header_signatures(db: &dyn ArandCompilerDb, file: SourceFile) -> ModuleSignatures {
     let mut checked = crate::ctfe::headers::staged_signatures(db, file);
     crate::ctfe::globals::install_module_globals(db, file, &mut checked);
-    ModuleSignatures::new(checked)
+    let contracts_hash = crate::runtime::module_contract_surfaces_hash(db, file);
+    ModuleSignatures::with_contracts(checked, *contracts_hash)
 }
 
 /// Compatibility/body-checking view: declarations plus imported flow-derived
@@ -237,7 +240,8 @@ pub fn module_signatures(db: &dyn ArandCompilerDb, file: SourceFile) -> ModuleSi
     if Arc::ptr_eq(&checked, &declarations.value) {
         declarations.clone()
     } else {
-        ModuleSignatures::from_arc(checked)
+        let contracts_hash = crate::runtime::module_contract_surfaces_hash(db, file);
+        ModuleSignatures::with_contracts_arc(checked, *contracts_hash)
     }
 }
 

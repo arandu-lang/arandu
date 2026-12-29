@@ -19,9 +19,14 @@ fn remap_simple_stmt(stmt: &HirSimpleStmt, offs: &PoolOffsets) -> HirSimpleStmt 
 
 pub(super) fn remap_stmt(stmt: &HirStmt, offs: &PoolOffsets) -> HirStmt {
     let kind = match &stmt.kind {
-        HirStmtKind::VarDecl { bindings, value } => HirStmtKind::VarDecl {
+        HirStmtKind::VarDecl {
+            bindings,
+            value,
+            is_ghost,
+        } => HirStmtKind::VarDecl {
             bindings: offs.range(*bindings, offs.bindings),
             value: offs.expr_id(*value),
+            is_ghost: *is_ghost,
         },
         HirStmtKind::Set { places, op, value } => HirStmtKind::Set {
             places: offs.range(*places, offs.places),
@@ -51,6 +56,7 @@ pub(super) fn remap_stmt(stmt: &HirStmt, offs: &PoolOffsets) -> HirStmt {
         HirStmtKind::For {
             label,
             clause,
+            contracts,
             body,
             comptime_bounds,
             comptime_bodies,
@@ -60,6 +66,14 @@ pub(super) fn remap_stmt(stmt: &HirStmt, offs: &PoolOffsets) -> HirStmt {
             comptime_bodies: comptime_bodies
                 .as_ref()
                 .map(|bodies| bodies.iter().map(|&body| offs.block_id(body)).collect()),
+            contracts: contracts
+                .iter()
+                .map(|c| {
+                    let mut c = c.clone();
+                    c.expr = offs.expr_id(c.expr);
+                    c
+                })
+                .collect(),
             clause: match clause {
                 HirForClause::In {
                     span,
@@ -87,10 +101,19 @@ pub(super) fn remap_stmt(stmt: &HirStmt, offs: &PoolOffsets) -> HirStmt {
         HirStmtKind::While {
             label,
             condition,
+            contracts,
             body,
         } => HirStmtKind::While {
             label: label.clone(),
             condition: remap_condition(condition, offs),
+            contracts: contracts
+                .iter()
+                .map(|c| {
+                    let mut c = c.clone();
+                    c.expr = offs.expr_id(c.expr);
+                    c
+                })
+                .collect(),
             body: offs.block_id(*body),
         },
         HirStmtKind::Match { value, arms } => HirStmtKind::Match {
@@ -100,6 +123,7 @@ pub(super) fn remap_stmt(stmt: &HirStmt, offs: &PoolOffsets) -> HirStmt {
         HirStmtKind::Defer(b) => HirStmtKind::Defer(offs.block_id(*b)),
         HirStmtKind::ErrDefer(b) => HirStmtKind::ErrDefer(offs.block_id(*b)),
         HirStmtKind::Unsafe(b) => HirStmtKind::Unsafe(offs.block_id(*b)),
+        HirStmtKind::Ghost(b) => HirStmtKind::Ghost(offs.block_id(*b)),
         HirStmtKind::Scope(b) => HirStmtKind::Scope(offs.block_id(*b)),
         HirStmtKind::Error => HirStmtKind::Error,
     };

@@ -89,6 +89,15 @@ fn render_category(out: &mut String, title: &str, items: &[&DocItem]) {
         out.push_str(&item.signature);
         out.push_str("\n```\n\n");
 
+        if !item.contracts.is_empty() {
+            out.push_str("#### Contratos\n\n```arandu\n");
+            for contract in &item.contracts {
+                out.push_str(contract);
+                out.push('\n');
+            }
+            out.push_str("```\n\n");
+        }
+
         if let Some(summary) = &item.summary {
             out.push_str(summary);
             out.push_str("\n\n");
@@ -175,6 +184,7 @@ mod tests {
                 signature: "func abs(val: int): int".to_string(),
                 effect_badges: vec![EffectBadge::Pure, EffectBadge::ZeroAlloc],
                 capabilities: vec![],
+                contracts: vec!["requires val >= 0".to_string()],
                 summary: Some("Returns the absolute value.".to_string()),
                 sections: DocSections {
                     description: None,
@@ -194,5 +204,6 @@ mod tests {
         assert!(md.contains("# Módulo `std.core.math`"));
         assert!(md.contains("`[Pure]` `[Zero-Alloc]`"));
         assert!(md.contains("#### Complexidade\n\nO(1)"));
+        assert!(md.contains("#### Contratos\n\n```arandu\nrequires val >= 0\n```"));
     }
 }

@@ -12,6 +12,7 @@ pub struct Block {
 pub enum Stmt {
     VarDecl {
         span: Span,
+        is_ghost: bool,
         bindings: Vec<BindingItem>,
         value: Expr,
     },
@@ -54,12 +55,14 @@ pub enum Stmt {
         label: Option<SmolStr>,
         is_comptime: bool,
         clause: ForClause,
+        contracts: smallvec::SmallVec<[super::ContractClause; 2]>,
         body: Block,
     },
     While {
         span: Span,
         label: Option<SmolStr>,
         condition: Condition,
+        contracts: smallvec::SmallVec<[super::ContractClause; 2]>,
         body: Block,
     },
     Match {
@@ -75,6 +78,10 @@ pub enum Stmt {
         body: DeferBody,
     },
     Unsafe {
+        span: Span,
+        block: Block,
+    },
+    Ghost {
         span: Span,
         block: Block,
     },
@@ -99,6 +106,7 @@ impl Stmt {
             | Stmt::Defer { span, .. }
             | Stmt::ErrDefer { span, .. }
             | Stmt::Unsafe { span, .. }
+            | Stmt::Ghost { span, .. }
             | Stmt::Error(span) => *span,
         }
     }

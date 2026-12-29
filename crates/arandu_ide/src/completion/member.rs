@@ -151,8 +151,8 @@ pub(super) fn member_completions(
         let mut item = CompletionItem::new(name.to_string(), CompletionKind::Method);
         if let Some(symbol) = tc.symbols.try_get(member) {
             let presentation = symbol_presentation(snap, source, tc, symbol);
-            item.detail = Some(presentation.signature);
-            item.documentation = presentation.documentation;
+            item.detail = Some(presentation.signature.clone());
+            item.documentation = presentation.documentation_with_contracts();
         }
         items.push((RANK_MEMBER + 1, item));
     }
@@ -223,7 +223,8 @@ fn module_member_completions(
             || format!("from `{alias}`"),
             |presentation| format!("{} — from `{alias}`", presentation.signature),
         ));
-        item.documentation = presentation.and_then(|presentation| presentation.documentation);
+        item.documentation =
+            presentation.and_then(|presentation| presentation.documentation_with_contracts());
         items.push((RANK_MEMBER, item));
     }
     if items.is_empty() {

@@ -49,7 +49,7 @@ pub use smol_str::SmolStr;
 /// G2 / F2.3.3 global opt-in: promote O004 notes to errors.
 pub use arandu_base::NO_GENERATIONAL_FALLBACK;
 pub use arandu_base::bitset::{BitMatrix, BitSet};
-pub use arandu_base::lang::Visibility;
+pub use arandu_base::lang::{ContractKind, ContractMode, Visibility};
 pub use arandu_base::newtype_index;
 pub use arandu_base::target_features;
 pub use layout::{

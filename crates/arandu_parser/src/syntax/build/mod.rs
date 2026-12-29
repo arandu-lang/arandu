@@ -526,16 +526,56 @@ fn emit_structured_item(
     builder.start_node(item_kind.into());
 
     // First `{` in this item range opens the body BLOCK (func/struct/enum/…).
-    let brace_start = tokens.iter().find_map(|tok| {
-        if matches!(tok.kind, TokenKind::LBrace)
-            && tok.start >= range_start
-            && tok.start < range_end
-        {
-            Some(tok.start)
-        } else {
-            None
+    // For `FUNC_ITEM` with an `ensures match ... { ... } { body }` contract,
+    // pick the last depth-0 `{` unless a depth-0 `=` precedes the first `{`
+    // (expression-bodied function).
+    let brace_start = if item_kind == SyntaxKind::FUNC_ITEM {
+        let mut depth = 0i32;
+        let mut first_brace: Option<u32> = None;
+        let mut last_top_brace: Option<u32> = None;
+        let mut eq_before_first_brace = false;
+        for tok in tokens {
+            if tok.start < range_start || tok.start >= range_end {
+                continue;
+            }
+            match tok.kind {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth = depth.saturating_sub(1),
+                TokenKind::Equal if depth == 0 && first_brace.is_none() => {
+                    eq_before_first_brace = true;
+                }
+                TokenKind::LBrace => {
+                    if depth == 0 {
+                        if first_brace.is_none() {
+                            first_brace = Some(tok.start);
+                        }
+                        last_top_brace = Some(tok.start);
+                    }
+                    depth += 1;
+                }
+                TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
         }
-    });
+        if eq_before_first_brace {
+            first_brace
+        } else {
+            last_top_brace
+        }
+    } else {
+        tokens.iter().find_map(|tok| {
+            if matches!(tok.kind, TokenKind::LBrace)
+                && tok.start >= range_start
+                && tok.start < range_end
+            {
+                Some(tok.start)
+            } else {
+                None
+            }
+        })
+    };
 
     let Some(open_brace) = brace_start else {
         emit_tokens(builder, source, tokens, range_start, range_end);

@@ -270,6 +270,9 @@ pub fn item_doc(
             _ => Vec::new(),
         };
 
+    let source_text = file.text(db);
+    let contracts = extract_item_contracts(program, &signatures.resolved, source_text, item_sym);
+
     Some(Arc::new(DocItem {
         symbol_id: item_sym,
         name: symbol.name.to_string(),
@@ -277,12 +280,83 @@ pub fn item_doc(
         signature,
         effect_badges,
         capabilities,
+        contracts,
         summary,
         sections,
         fields,
         variants,
         return_borrow,
     }))
+}
+
+fn normalize_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn span_slice(text: &str, span: arandu_middle::Span) -> Option<&str> {
+    let start = usize::try_from(span.start).ok()?;
+    let end = usize::try_from(span.end).ok()?;
+    text.get(start..end)
+}
+
+fn extract_contract_lines(
+    text: &str,
+    pool: &arandu_parser::ast_pool::AstPool,
+    contracts: &[arandu_parser::ContractClause],
+) -> Vec<String> {
+    contracts
+        .iter()
+        .filter_map(|clause| {
+            let kw = match clause.kind {
+                arandu_parser::ContractKind::Requires => "requires",
+                arandu_parser::ContractKind::Ensures => "ensures",
+                arandu_parser::ContractKind::Invariant => "invariant",
+                arandu_parser::ContractKind::Decreases => "decreases",
+            };
+            let expr_span = pool.expr_span(clause.expr);
+            let expr_src = span_slice(text, expr_span)?;
+            Some(format!("{kw} {}", normalize_ws(expr_src)))
+        })
+        .collect()
+}
+
+fn extract_item_contracts(
+    program: &arandu_parser::Program,
+    resolved: &arandu_resolve::ResolvedNames,
+    source_text: &str,
+    item_sym: SymbolId,
+) -> Vec<String> {
+    use arandu_parser::TopLevelDecl;
+    for &decl_id in &program.decls {
+        let decl = program.pool.decl(decl_id);
+        match decl {
+            TopLevelDecl::Func(f) => {
+                if let Some(key) = arandu_typeck::primary_def_key(decl) {
+                    if resolved.definitions.get(&key) == Some(&item_sym) {
+                        return extract_contract_lines(source_text, &program.pool, &f.contracts);
+                    }
+                }
+            }
+            TopLevelDecl::TypeAlias(ta) => {
+                if let Some(key) = arandu_typeck::primary_def_key(decl) {
+                    if resolved.definitions.get(&key) == Some(&item_sym) {
+                        if let Some(range) = &ta.range {
+                            let op = if range.inclusive { "..=" } else { ".." };
+                            let low = span_slice(source_text, program.pool.expr_span(range.low))
+                                .map(normalize_ws)
+                                .unwrap_or_default();
+                            let high = span_slice(source_text, program.pool.expr_span(range.high))
+                                .map(normalize_ws)
+                                .unwrap_or_default();
+                            return vec![format!("in {low}{op}{high}")];
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
 }
 
 /// Query aggregating the documentation model for an entire module file.

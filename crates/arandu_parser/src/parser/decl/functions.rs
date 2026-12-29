@@ -2,6 +2,7 @@ use super::super::{
     Attribute, ExternDecl, FuncDecl, FuncName, FuncSignature, ParseError, ParseErrorCode, Parser,
     TokenKind, TypeName, Visibility,
 };
+use crate::{ContractClause, ContractKind};
 use smol_str::SmolStr;
 
 impl<'a> Parser<'a> {
@@ -28,6 +29,7 @@ impl<'a> Parser<'a> {
             None
         };
         let where_clause = self.parse_where_clause("LBRACE")?;
+        let contracts = self.parse_func_contracts()?;
         let body = if self.eat_name("EQUAL") {
             let expr = self.parse_expr(0)?;
             self.skip_semicolons();
@@ -70,6 +72,7 @@ impl<'a> Parser<'a> {
             params,
             result,
             where_clause,
+            contracts,
             body,
         })
     }
@@ -146,6 +149,7 @@ impl<'a> Parser<'a> {
             None
         };
         let where_clause = self.parse_where_clause("SEMICOLON")?;
+        let contracts = self.parse_func_contracts()?;
         let signature = FuncSignature {
             span: self.span_from_mark(start),
             attrs: attrs.into(),
@@ -154,9 +158,60 @@ impl<'a> Parser<'a> {
             params,
             result,
             where_clause,
+            contracts,
         };
         self.attach_docs(docs, signature.span);
         Ok(signature)
+    }
+
+    pub(in crate::parser) fn parse_func_contracts(
+        &mut self,
+    ) -> Result<Vec<ContractClause>, ParseError> {
+        let mut clauses = Vec::new();
+        loop {
+            let mut look = self.pos;
+            while self
+                .tokens
+                .get(look)
+                .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+            {
+                look += 1;
+            }
+            let Some(tok) = self.tokens.get(look) else {
+                break;
+            };
+            let kind = if tok.kind == TokenKind::IdentValue {
+                match tok.lexeme(self.source) {
+                    "requires" => Some(ContractKind::Requires),
+                    "ensures" => Some(ContractKind::Ensures),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let Some(kind) = kind else {
+                break;
+            };
+            self.pos = look;
+            let start = self.mark();
+            self.advance();
+            let expr = self.parse_expr_without_block_calls(0)?;
+            clauses.push(ContractClause {
+                span: self.span_from_mark(start),
+                kind,
+                expr,
+            });
+        }
+        if !clauses.is_empty() {
+            while self
+                .tokens
+                .get(self.pos)
+                .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+            {
+                self.pos += 1;
+            }
+        }
+        Ok(clauses)
     }
 
     pub(in crate::parser) fn parse_func_name(&mut self) -> Result<FuncName, ParseError> {

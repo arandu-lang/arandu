@@ -209,6 +209,19 @@ fn check_stmt(
                 diags,
             );
         }
+        AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+            check_operand_move(
+                condition,
+                point,
+                live,
+                facts,
+                temp_origins,
+                func,
+                symbols,
+                diags,
+            );
+        }
+        AmirStmt::ObserveContractViolation => {}
         AmirStmt::Destroy(place) => {
             if super::places::place_borrowed_at(place, live, facts, point) {
                 diags.push((

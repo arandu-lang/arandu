@@ -146,6 +146,30 @@ pub(super) fn dump_where_clause(pool: &AstPool, where_clause: &[WhereItem]) -> S
     format!(" where {items}")
 }
 
+pub(super) fn dump_contracts(pool: &AstPool, contracts: &[crate::ContractClause]) -> String {
+    if contracts.is_empty() {
+        return String::new();
+    }
+    let items = contracts
+        .iter()
+        .map(|clause| {
+            let kw = match clause.kind {
+                crate::ContractKind::Requires => "requires",
+                crate::ContractKind::Ensures => "ensures",
+                crate::ContractKind::Invariant => "invariant",
+                crate::ContractKind::Decreases => "decreases",
+            };
+            format!(
+                "{kw} {} {}",
+                dump_span(clause.span),
+                expr::dump_expr(pool, clause.expr)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(" {items}")
+}
+
 pub(super) fn dump_visibility(visibility: Visibility) -> &'static str {
     match visibility {
         Visibility::Private => "private ",

@@ -286,7 +286,9 @@ fn lowers_var_decl_with_type_annotation() {
             let body = hir.pool.block(f.body.unwrap());
             let statements = hir.pool.stmt_list(body.statements);
             match &hir.pool.stmt(statements[0]).kind {
-                HirStmtKind::VarDecl { bindings, value } => {
+                HirStmtKind::VarDecl {
+                    bindings, value, ..
+                } => {
                     let bindings_slice = hir.pool.bindings_list(*bindings);
                     assert_eq!(bindings_slice.len(), 1);
                     assert_eq!(symbol_name(&symbols, bindings_slice[0].symbol), "x");

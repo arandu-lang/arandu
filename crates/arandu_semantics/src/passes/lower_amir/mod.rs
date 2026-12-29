@@ -20,6 +20,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 mod arg_modes;
 mod builder;
 mod compose;
+mod contract_purity_hir;
 mod ctx;
 mod equality;
 pub mod export_status;
@@ -35,10 +36,13 @@ mod static_for;
 mod stmt;
 mod unit;
 pub use compose::{ComposedUnits, ContextualFunctionUnit, UnitPlacement, compose_function_units};
+pub use contract_purity_hir::{
+    check_program_contract_purity, check_units_contract_purity, collect_contract_callees,
+};
 
 pub use unit::{
     FunctionUnit, append_function_unit, finalize_function_unit, lower_block_unit,
-    lower_expression_unit, lower_function_unit,
+    lower_expression_unit, lower_function_unit, lower_function_unit_with_contracts,
 };
 
 pub(crate) use arg_modes::CalleeArgModes;
@@ -99,8 +103,23 @@ pub fn lower_to_amir_with_layout(
     hir: &HirProgram,
     layout: DataLayout,
 ) -> Result<(AmirProgram, Vec<Diagnostic>), Vec<Diagnostic>> {
+    lower_to_amir_with_layout_and_contracts(
+        tc,
+        hir,
+        layout,
+        arandu_base::lang::ContractMode::Enforce,
+    )
+}
+
+/// Lower against the complete target layout and an explicit [`ContractMode`].
+pub fn lower_to_amir_with_layout_and_contracts(
+    tc: &mut TypeCheckResult,
+    hir: &HirProgram,
+    layout: DataLayout,
+    contract_mode: arandu_base::lang::ContractMode,
+) -> Result<(AmirProgram, Vec<Diagnostic>), Vec<Diagnostic>> {
     let (mut program, mut diagnostics, no_fallback) =
-        lower_program(tc, hir, layout, LoweringPurpose::Runtime)?;
+        lower_program(tc, hir, layout, LoweringPurpose::Runtime, contract_mode)?;
     let solution = arandu_mir::borrow_interface::solve_borrow_interfaces_with_layout(
         &mut program,
         &*tc.type_info,
@@ -139,7 +158,13 @@ pub fn lower_borrow_interfaces(
     pointer_width: u64,
 ) -> Result<arandu_mir::borrow_interface::BorrowInterfaceSolution, Vec<Diagnostic>> {
     let layout = natural_layout(pointer_width, hir)?;
-    let (mut program, _, _) = lower_program(tc, hir, layout, LoweringPurpose::ReturnInterfaces)?;
+    let (mut program, _, _) = lower_program(
+        tc,
+        hir,
+        layout,
+        LoweringPurpose::ReturnInterfaces,
+        arandu_base::lang::ContractMode::Ignore,
+    )?;
     Ok(
         arandu_mir::borrow_interface::solve_borrow_interfaces_with_layout(
             &mut program,
@@ -173,6 +198,7 @@ fn lower_program(
     hir: &HirProgram,
     layout: DataLayout,
     purpose: LoweringPurpose,
+    contract_mode: arandu_base::lang::ContractMode,
 ) -> Result<LoweredProgram, Vec<Diagnostic>> {
     if tc.diagnostics.iter().any(|d| d.severity == Severity::Error) {
         return Err(tc.diagnostics.clone());
@@ -222,6 +248,7 @@ fn lower_program(
                 &const_values,
                 &arg_modes,
                 layout,
+                contract_mode,
             ) {
                 Ok(unit) => match append_function_unit(&mut program, unit) {
                     Ok(unit_diagnostics) => diagnostics.extend(unit_diagnostics),
@@ -230,6 +257,10 @@ fn lower_program(
                 Err(unit_diagnostics) => diagnostics.extend(unit_diagnostics),
             }
         }
+    }
+
+    if purpose == LoweringPurpose::Runtime {
+        contract_purity_hir::check_program_contract_purity(tc, hir, &mut diagnostics);
     }
 
     let has_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
@@ -588,6 +619,14 @@ pub(crate) struct LowerCtx<'a> {
     owned_string_temps: FxHashSet<TempId>,
     /// Constants currently being lowered, to reject cyclic definitions without overflowing.
     active_consts: Vec<SymbolId>,
+    /// Active runtime contract evaluation mode (RFC 0044 / Layer 0).
+    contract_mode: arandu_base::lang::ContractMode,
+    /// `ensures` clauses emitted before every function return path.
+    func_ensures: Vec<crate::hir::HirContractClause>,
+    /// Entry-state locals captured for `ContractOld(inner)` nodes in `ensures`.
+    contract_old_locals: FxHashMap<crate::hir::HirExprId, LocalId>,
+    /// Lowered contract statement slices for defense-in-depth AMIR purity checking.
+    contract_slices: Vec<(BlockId, usize, usize, usize, usize, Span)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

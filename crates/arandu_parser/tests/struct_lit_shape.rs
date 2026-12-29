@@ -253,3 +253,60 @@ fn newline_does_not_continue_call_index_or_prefix_operator() {
         "RD should reject `add(a\\n(b))`"
     );
 }
+
+#[test]
+fn ghost_statements_and_contextual_fallback_have_cst_rd_parity() {
+    let src = r#"
+@Spec
+func helper(x: int): bool {
+    return x >= 0
+}
+
+func f(x: int): int
+    requires x >= 0
+    ensures result >= x
+{
+    ghost let snapshot = x
+    ghost {
+        let checked = helper(snapshot)
+    }
+    let ghost = 1
+    let y = ghost + x
+    ghost_fn(y)
+    return y
+}
+"#;
+    let tree = parse_syntax_arc(Arc::from(src));
+    let cst_prog = lower_syntax_to_program(&tree, 0).expect("CST-first parse");
+    let rd_prog = arandu_parser::parse(src).expect("RD parse");
+    assert_eq!(cst_prog.dump(src), rd_prog.dump(src));
+
+    use arandu_parser::{Stmt, TopLevelDecl};
+    let func = rd_prog
+        .decls
+        .iter()
+        .find_map(|d| match rd_prog.pool.decl(*d) {
+            TopLevelDecl::Func(f)
+                if matches!(&f.name, arandu_parser::FuncName::Free { name, .. } if name == "f") =>
+            {
+                Some(f)
+            }
+            _ => None,
+        })
+        .expect("func f");
+    let stmts: Vec<_> = rd_prog
+        .pool
+        .stmt_list(func.body.statements)
+        .iter()
+        .map(|&sid| rd_prog.pool.stmt(sid))
+        .collect();
+    assert!(matches!(stmts[0], Stmt::VarDecl { is_ghost: true, .. }));
+    assert!(matches!(stmts[1], Stmt::Ghost { .. }));
+    assert!(matches!(
+        stmts[2],
+        Stmt::VarDecl {
+            is_ghost: false,
+            ..
+        }
+    ));
+}

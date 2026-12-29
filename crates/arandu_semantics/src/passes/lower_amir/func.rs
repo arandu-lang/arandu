@@ -30,6 +30,7 @@ pub(crate) fn lower_func(
     literal_pool: &mut AmirLiteralPool,
     func_diagnostics: &mut Vec<Diagnostic>,
     layout: arandu_middle::DataLayout,
+    contract_mode: arandu_base::lang::ContractMode,
 ) -> Result<LoweredFunction, Diagnostic> {
     let mut ctx = LowerCtx {
         tc,
@@ -67,6 +68,10 @@ pub(crate) fn lower_func(
         layout,
         owned_string_temps: FxHashSet::default(),
         active_consts: Vec::new(),
+        contract_mode,
+        func_ensures: Vec::new(),
+        contract_old_locals: FxHashMap::default(),
+        contract_slices: Vec::new(),
     };
 
     // Return register is TempId(0) — span is the function header.
@@ -108,6 +113,61 @@ pub(crate) fn lower_func(
         // Directly bind the parameter temp to the local variable in the entry block
         let p_local = ctx.new_local_id(param.ty, param.symbol, param.span);
         ctx.write_variable_source(p_local, AmirOperand::Copy(p_temp))?;
+    }
+
+    if contract_mode != arandu_base::lang::ContractMode::Ignore
+        && matches!(body, BodyRoot::Block(_))
+        && !f.contracts.is_empty()
+    {
+        for clause in &f.contracts {
+            if clause.kind == arandu_base::lang::ContractKind::Requires {
+                ctx.current_span = clause.span;
+                let slice_block = ctx.builder.current_block;
+                let start_idx = ctx.builder.stmts.len();
+                let local_wm = ctx.locals.len();
+                let temp_wm = ctx.temps.len();
+                let cond = ctx.lower_expr(clause.expr, None, &tc.symbols)?;
+                ctx.push_stmt(crate::amir::AmirStmt::Assert {
+                    condition: cond,
+                    trap: crate::amir::TrapKind::ContractViolation,
+                });
+                let end_idx = ctx.builder.stmts.len();
+                if let Some(bb) = slice_block
+                    && ctx.builder.current_block == Some(bb)
+                {
+                    ctx.contract_slices.push((
+                        bb,
+                        start_idx,
+                        end_idx,
+                        local_wm,
+                        temp_wm,
+                        clause.span,
+                    ));
+                }
+            }
+        }
+        let ensures: Vec<_> = f
+            .contracts
+            .iter()
+            .filter(|c| c.kind == arandu_base::lang::ContractKind::Ensures)
+            .cloned()
+            .collect();
+        let mut old_exprs = Vec::new();
+        for clause in &ensures {
+            collect_contract_old_exprs(&hir.pool, clause.expr, &mut old_exprs);
+        }
+        for (old_id, inner_id) in old_exprs {
+            if ctx.contract_old_locals.contains_key(&old_id) {
+                continue;
+            }
+            let inner_expr = hir.pool.expr(inner_id);
+            ctx.current_span = inner_expr.span;
+            let val = ctx.lower_expr(inner_id, None, &tc.symbols)?;
+            let old_local = ctx.new_compiler_local_id(inner_expr.ty, inner_expr.span);
+            ctx.write_variable_source(old_local, val)?;
+            ctx.contract_old_locals.insert(old_id, old_local);
+        }
+        ctx.func_ensures = ensures;
     }
 
     ctx.current_span = f.span;
@@ -202,7 +262,10 @@ pub(crate) fn lower_func(
             .with_label(f.span, "some path through this body has no `return`")
             .with_hint("return a value on every path, or end the body with an expression"));
         }
-        ctx.builder.blocks[curr.as_usize()].terminator = AmirTerminator::Return;
+        ctx.emit_func_ensures(&tc.symbols)?;
+        if let Some(curr) = ctx.builder.current_block {
+            ctx.builder.blocks[curr.as_usize()].terminator = AmirTerminator::Return;
+        }
     }
 
     // Seal all remaining unsealed blocks
@@ -279,6 +342,71 @@ pub(crate) fn lower_func(
         cfg,
     };
 
+    let mut debug_block_spans = std::mem::take(&mut ctx.builder.debug_block_spans);
+
+    let callee_is_pure = |sym_id: crate::SymbolId| -> bool {
+        if let Some(sym) = tc.symbols.try_get(sym_id)
+            && sym.kind == crate::SymbolKind::ExternFunc
+        {
+            return false;
+        }
+        if let Some(&eff) = tc.type_info.function_effects.get(&sym_id)
+            && (eff.0 & arandu_middle::EffectFlags::SIDE_EFFECTS_MASK) != 0
+        {
+            return false;
+        }
+        if let Some(&ty_id) = tc.type_info.decl_types.get(&sym_id)
+            && let crate::types::ArType::Func(params_id, _) =
+                tc.type_info.type_interner.resolve(ty_id)
+        {
+            for &p_id in tc.type_info.type_interner.type_args(params_id).iter() {
+                if matches!(
+                    tc.type_info.type_interner.resolve(p_id),
+                    crate::types::ArType::RefMut(_)
+                        | crate::types::ArType::MutSlice(_)
+                        | crate::types::ArType::Ptr(_)
+                ) {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    if f.is_spec {
+        func_diagnostics.extend(
+            arandu_mir::contract_purity::check_contract_purity_diagnostics(
+                &amir_f,
+                &tc.symbols,
+                &tc.type_info.type_interner,
+                &callee_is_pure,
+                f.span,
+            ),
+        );
+    } else if !ctx.contract_slices.is_empty() {
+        for &(bb, start, end, local_wm, temp_wm, span) in &ctx.contract_slices {
+            let violations = arandu_mir::contract_purity::check_contract_slice_purity(
+                &amir_f,
+                &tc.symbols,
+                &tc.type_info.type_interner,
+                &callee_is_pure,
+                &[(bb, start, end)],
+                local_wm,
+                temp_wm,
+            );
+            for v in violations {
+                func_diagnostics.push(v.into_diagnostic(span));
+            }
+        }
+    }
+
+    // Lower Layer 0 contract Assert/Assume before dummy load/store pruning & drop elaboration.
+    arandu_mir::contract_lower::lower_contracts_with_spans(
+        &mut amir_f,
+        &mut debug_block_spans,
+        contract_mode,
+    );
+
     // 4. Prune dummy loads and stores
     super::prune_dummy_loads_stores(&mut amir_f);
 
@@ -300,8 +428,117 @@ pub(crate) fn lower_func(
 
     promote_escaped_coroutines(&mut amir_f);
 
-    let debug_block_spans = std::mem::take(&mut ctx.builder.debug_block_spans);
     Ok((amir_f, debug_bindings, debug_block_spans))
+}
+
+fn collect_contract_old_exprs(
+    pool: &crate::hir::HirPool,
+    expr_id: crate::hir::HirExprId,
+    out: &mut Vec<(crate::hir::HirExprId, crate::hir::HirExprId)>,
+) {
+    use crate::hir::{HirCondition, HirExprKind, HirMatchArmBody, HirStringPart};
+    match &pool.expr(expr_id).kind {
+        HirExprKind::ContractOld(inner) => {
+            out.push((expr_id, *inner));
+        }
+        HirExprKind::Generic { callee, .. } => collect_contract_old_exprs(pool, *callee, out),
+        HirExprKind::Field { base, .. }
+        | HirExprKind::SafeField { base, .. }
+        | HirExprKind::Alloc { expr: base }
+        | HirExprKind::Try { expr: base }
+        | HirExprKind::Cast { expr: base, .. }
+        | HirExprKind::Unary { expr: base, .. }
+        | HirExprKind::ToStr { value: base }
+        | HirExprKind::ResultCtor { value: base, .. }
+        | HirExprKind::ArrayRepeat { value: base } => {
+            collect_contract_old_exprs(pool, *base, out);
+        }
+        HirExprKind::Index { base, index }
+        | HirExprKind::SafeIndex { base, index }
+        | HirExprKind::NullCoalesce {
+            left: base,
+            right: index,
+        }
+        | HirExprKind::Binary {
+            left: base,
+            right: index,
+            ..
+        } => {
+            collect_contract_old_exprs(pool, *base, out);
+            collect_contract_old_exprs(pool, *index, out);
+        }
+        HirExprKind::Call { callee, args } => {
+            collect_contract_old_exprs(pool, *callee, out);
+            for &arg in pool.expr_list(*args) {
+                collect_contract_old_exprs(pool, arg, out);
+            }
+        }
+        HirExprKind::StructLiteral { fields, .. } => {
+            for f in pool.field_inits_list(*fields) {
+                collect_contract_old_exprs(pool, f.value, out);
+            }
+        }
+        HirExprKind::Array { items } | HirExprKind::Tuple { items } => {
+            for &item in pool.expr_list(*items) {
+                collect_contract_old_exprs(pool, item, out);
+            }
+        }
+        HirExprKind::If {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            let mut stack = vec![condition];
+            while let Some(cond) = stack.pop() {
+                match cond {
+                    HirCondition::Expr(e) | HirCondition::Is { expr: e, .. } => {
+                        collect_contract_old_exprs(pool, *e, out);
+                    }
+                    HirCondition::And(cs) => {
+                        for c in cs.iter().rev() {
+                            stack.push(c);
+                        }
+                    }
+                }
+            }
+            for &sid in pool.stmt_list(pool.block(*then_block).statements) {
+                if let crate::hir::HirStmtKind::Expr(e) = pool.stmt(sid).kind {
+                    collect_contract_old_exprs(pool, e, out);
+                }
+            }
+            for &sid in pool.stmt_list(pool.block(*else_block).statements) {
+                if let crate::hir::HirStmtKind::Expr(e) = pool.stmt(sid).kind {
+                    collect_contract_old_exprs(pool, e, out);
+                }
+            }
+        }
+        HirExprKind::Match { value, arms } => {
+            collect_contract_old_exprs(pool, *value, out);
+            for arm in pool.match_arms_list(*arms) {
+                if let Some(g) = arm.guard {
+                    collect_contract_old_exprs(pool, g, out);
+                }
+                match arm.body {
+                    HirMatchArmBody::Expr(e) => collect_contract_old_exprs(pool, e, out),
+                    HirMatchArmBody::Block(b) => {
+                        for &sid in pool.stmt_list(pool.block(b).statements) {
+                            if let crate::hir::HirStmtKind::Expr(e) = pool.stmt(sid).kind {
+                                collect_contract_old_exprs(pool, e, out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HirExprKind::StringInterp { parts } => {
+            for part in parts {
+                if let HirStringPart::Expr(e) = part {
+                    collect_contract_old_exprs(pool, *e, out);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn promote_escaped_coroutines(func: &mut AmirFunc) {

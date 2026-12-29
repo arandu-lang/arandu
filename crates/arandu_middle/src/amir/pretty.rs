@@ -234,6 +234,22 @@ impl AmirStmt {
                     value.to_pretty_string(symbols, pool)
                 ));
             }
+            AmirStmt::Assert { condition, trap } => {
+                out.push_str(&format!(
+                    "assert({}, {:?})",
+                    condition.to_pretty_string(symbols, pool),
+                    trap
+                ));
+            }
+            AmirStmt::Assume(condition) => {
+                out.push_str(&format!(
+                    "assume({})",
+                    condition.to_pretty_string(symbols, pool)
+                ));
+            }
+            AmirStmt::ObserveContractViolation => {
+                out.push_str("observe_contract_violation");
+            }
             AmirStmt::StorageLive(local) => {
                 out.push_str(&format!("StorageLive(v{})", local.0));
             }

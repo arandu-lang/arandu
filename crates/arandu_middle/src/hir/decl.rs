@@ -40,9 +40,26 @@ pub struct HirConst {
 }
 
 #[derive(Debug, Clone)]
+pub struct HirContractClause {
+    pub kind: arandu_base::lang::ContractKind,
+    pub expr: HirExprId,
+    pub result_symbol: Option<SymbolId>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirTypeRange {
+    pub low: HirExprId,
+    pub high: HirExprId,
+    pub inclusive: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct HirTypeAlias {
     pub symbol: SymbolId,
     pub target: TypeId,
+    pub range: Option<HirTypeRange>,
     pub span: Span,
 }
 
@@ -52,6 +69,7 @@ pub struct HirFunc {
     pub params: IndexRange,
     pub return_type: TypeId,
     pub body: Option<HirBlockId>,
+    pub contracts: Vec<HirContractClause>,
     pub span: Span,
     /// A3: `async func` — return type is `Coroutine[T]`; body returns bare `T` and
     /// AMIR wraps with `CoroutineReady` (type sugar, not a separate colour world).
@@ -59,6 +77,8 @@ pub struct HirFunc {
     /// G2 / F2.3.3: `@NoFallback` — promote generational-escape O004 notes to errors.
     /// Not a silent strict mode: only affects scopes that opt in.
     pub no_fallback: bool,
+    /// RFC 0044: `@Spec` — pure specification-only function checked by AMIR purity.
+    pub is_spec: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,5 +150,6 @@ pub struct HirFuncSignature {
     pub symbol: SymbolId,
     pub params: IndexRange,
     pub return_type: TypeId,
+    pub contracts: Vec<HirContractClause>,
     pub span: Span,
 }

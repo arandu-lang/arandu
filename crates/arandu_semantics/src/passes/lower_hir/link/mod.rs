@@ -197,6 +197,9 @@ pub fn link_hir_module(
             let mut s = s.clone();
             s.params = offs.range(s.params, offs.params);
             s.return_type = map_type(s.return_type, from, to, &mut ty_cache);
+            for clause in &mut s.contracts {
+                clause.expr = offs.expr_id(clause.expr);
+            }
             dest.pool.func_signatures.push(s);
         }
         for b in &src.pool.bindings {
@@ -406,6 +409,10 @@ fn remap_decl(
         HirDecl::TypeAlias(a) => {
             let mut a = a.clone();
             a.target = map_type(a.target, from, to, ty_cache);
+            if let Some(range) = &mut a.range {
+                range.low = offs.expr_id(range.low);
+                range.high = offs.expr_id(range.high);
+            }
             HirDecl::TypeAlias(a)
         }
         HirDecl::Func(f) => {
@@ -413,6 +420,9 @@ fn remap_decl(
             f.params = offs.range(f.params, offs.params);
             f.return_type = map_type(f.return_type, from, to, ty_cache);
             f.body = f.body.map(|b| offs.block_id(b));
+            for clause in &mut f.contracts {
+                clause.expr = offs.expr_id(clause.expr);
+            }
             HirDecl::Func(f)
         }
         HirDecl::Struct(s) => {

@@ -384,6 +384,21 @@ impl<'a> CEmitter<'a> {
                     "    ar_task_arena_rewind((uint64_t)({checkpoint}));"
                 );
             }
+            AmirStmt::ObserveContractViolation => {
+                let _ = writeln!(
+                    &mut self.output,
+                    "    fputs(\"contract violation observed\\n\", stderr); fflush(stderr);"
+                );
+            }
+            AmirStmt::Assert { condition, trap } => {
+                let cond = self.format_operand(condition, func);
+                let _ = writeln!(
+                    &mut self.output,
+                    "    if (!({cond})) {};",
+                    super::trap_call(*trap)
+                );
+            }
+            AmirStmt::Assume(_) => {}
             AmirStmt::VectorStoreUnaligned { dest, value } => {
                 let val_ty = self.operand_ty(func, value);
                 if let ArType::Vector(vector) = val_ty {

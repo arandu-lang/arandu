@@ -148,6 +148,7 @@ impl BuildSession {
             (arandu_query::DatabaseImpl::new(), None)
         };
         db.set_target_config(data_layout);
+        db.set_contract_mode(flags.effective_contract_mode(flags.release || flags.size));
         let ctx = {
             arandu_base::time_pass!("project-load");
             match project::load_project(&mut db, start, flags) {
@@ -403,6 +404,7 @@ impl BuildSession {
             "cranelift"
         };
         let session_backend = format!("{session_backend_base}:{}", ctx.entry_rel);
+        let contracts_mode = flags.effective_contract_mode(flags.release || flags.size);
         let session_config = crate::incremental::SessionConfig {
             project_root: &ctx.root,
             ctfe_limits: flags.ctfe_limits,
@@ -417,6 +419,7 @@ impl BuildSession {
             },
             opt,
             debug_info,
+            contracts_mode: contracts_mode.as_str(),
             cpu_config: &cpu_config_key,
             toolchain: toolchain_identity,
             manifest_path: &ctx.manifest_path,

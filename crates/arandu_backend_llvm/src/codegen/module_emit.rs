@@ -575,6 +575,21 @@ impl<'a> ModuleEmitter<'a> {
         (name, report.len(), len)
     }
 
+    pub(super) fn require_contract_observe_message(&self) -> (String, usize, &'static str) {
+        const MSG: &[u8] = b"contract violation observed\n";
+        let name = "@ar.contract.observe".to_owned();
+        self.require_declaration(
+            &name,
+            format!(
+                "{name} = private unnamed_addr constant [{} x i8] c\"{}\", align 1",
+                MSG.len(),
+                super::escape_c_string(MSG)
+            ),
+        );
+        let len = self.require_posix_write();
+        (name, MSG.len(), len)
+    }
+
     pub(super) fn require_posix_write(&self) -> &'static str {
         let len = ptr_int(self.layout.pointer_width());
         self.require_declaration(

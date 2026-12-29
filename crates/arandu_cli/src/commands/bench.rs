@@ -26,6 +26,7 @@ pub fn cmd_project_bench(
 ) -> CliResult {
     let mut db = arandu_query::DatabaseImpl::new();
     db.set_target_config(data_layout);
+    db.set_contract_mode(flags.effective_contract_mode(flags.release || flags.size));
     let ctx = project::load_project(&mut db, start, flags).map_err(|error| {
         CliFailure::operational("load benchmark project", Some(start.to_path_buf()), error)
     })?;

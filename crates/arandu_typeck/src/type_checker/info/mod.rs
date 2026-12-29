@@ -218,6 +218,10 @@ pub struct TypeInfo {
     /// Functions whose API contract requires callers to establish unsafe
     /// preconditions in an explicit `unsafe` block (`@Unsafe`).
     pub unsafe_functions: FxHashSet<SymbolId>,
+    /// Functions marked `@Spec` (pure specification-only, disallowed in runtime code).
+    pub spec_functions: FxHashSet<SymbolId>,
+    /// Local bindings introduced with `ghost let` (disallowed in runtime code).
+    pub ghost_symbols: FxHashSet<SymbolId>,
     /// Functions with variadic arguments (`args: any...`).
     pub variadic_functions: FxHashSet<SymbolId>,
     /// Functions with `@Export`: their entry point uses the C convention.
@@ -362,6 +366,8 @@ impl TypeInfo {
             variant_instantiations: FxHashMap::default(),
             function_effects: FxHashMap::default(),
             unsafe_functions: FxHashSet::default(),
+            spec_functions: FxHashSet::default(),
+            ghost_symbols: FxHashSet::default(),
             variadic_functions: FxHashSet::default(),
             exported_functions: FxHashSet::default(),
             cold_functions: FxHashSet::default(),

@@ -14,7 +14,14 @@ impl LowerCtx<'_> {
     ) -> Result<(), Diagnostic> {
         self.charge_static_expansion(stmt.span)?;
         match &stmt.kind {
-            HirStmtKind::VarDecl { bindings, value } => {
+            HirStmtKind::VarDecl {
+                bindings,
+                value,
+                is_ghost,
+            } => {
+                if *is_ghost && self.contract_mode == arandu_base::lang::ContractMode::Ignore {
+                    return Ok(());
+                }
                 let bindings_slice = self.hir.pool.bindings_list(*bindings);
                 if bindings_slice.len() == 1 {
                     let b = &bindings_slice[0];
@@ -157,8 +164,10 @@ impl LowerCtx<'_> {
             HirStmtKind::While {
                 label,
                 condition,
+                contracts,
                 body,
             } => {
+                let decreases = self.init_loop_decreases_locals(contracts)?;
                 let bb_cond = self.new_block();
                 let bb_body = self.new_block_at(self.hir.pool.block(*body).span);
                 let bb_exit = self.new_block();
@@ -166,6 +175,7 @@ impl LowerCtx<'_> {
                 self.emit_goto(bb_cond);
 
                 self.builder.current_block = Some(bb_cond);
+                self.emit_loop_invariants(contracts, symbols)?;
                 // `while true` leaves only through `break`, like Rust's
                 // `loop`: no edge to the exit, so code after a loop that
                 // never breaks is unreachable.
@@ -189,6 +199,7 @@ impl LowerCtx<'_> {
                     scope_depth,
                 });
                 self.builder.current_block = Some(bb_body);
+                self.emit_loop_decreases_check(&decreases, symbols)?;
                 self.lower_block(*body, symbols)?;
                 if self.builder.current_block.is_some() {
                     self.emit_goto(bb_cond);
@@ -219,15 +230,23 @@ impl LowerCtx<'_> {
                 comptime_bounds: None,
                 label,
                 clause,
+                contracts,
                 body,
                 ..
-            } => self.lower_runtime_for(clause, body, label.clone(), stmt.span, symbols)?,
+            } => {
+                self.lower_runtime_for(clause, contracts, body, label.clone(), stmt.span, symbols)?
+            }
             HirStmtKind::Match { value, arms } => {
                 let bb_end = self.new_block();
                 self.lower_match_stmt(*value, arms, bb_end, symbols)?;
             }
             HirStmtKind::Unsafe(b) | HirStmtKind::Scope(b) => {
                 self.lower_block(*b, symbols)?;
+            }
+            HirStmtKind::Ghost(b) => {
+                if self.contract_mode != arandu_base::lang::ContractMode::Ignore {
+                    self.lower_block(*b, symbols)?;
+                }
             }
             HirStmtKind::Defer(block) => {
                 self.register_defer(self.hir.pool.block(*block), DeferKind::Defer);
@@ -397,15 +416,18 @@ impl LowerCtx<'_> {
             // BB Err: runs errdefers AND defers
             self.builder.current_block = Some(bb_err);
             self.exit_all_defer_frames(true, symbols)?;
+            self.emit_func_ensures(symbols)?;
             self.set_terminator(AmirTerminator::Return);
 
             // BB Ok: runs ONLY defers
             self.builder.current_block = Some(bb_ok);
             self.exit_all_defer_frames(false, symbols)?;
+            self.emit_func_ensures(symbols)?;
             self.set_terminator(AmirTerminator::Return);
         } else {
             let is_error = self.is_error_return(values_slice);
             self.exit_all_defer_frames(is_error, symbols)?;
+            self.emit_func_ensures(symbols)?;
             self.set_terminator(AmirTerminator::Return);
         }
 
@@ -413,9 +435,223 @@ impl LowerCtx<'_> {
         Ok(())
     }
 
+    pub(crate) fn emit_func_ensures(&mut self, symbols: &SymbolTable) -> Result<(), Diagnostic> {
+        if self.contract_mode == arandu_base::lang::ContractMode::Ignore
+            || self.func_ensures.is_empty()
+            || self.func_is_async
+        {
+            return Ok(());
+        }
+        let clauses = self.func_ensures.clone();
+        let ret_ty = self.func_return_type;
+        let is_void = matches!(self.resolve_ty(ret_ty), ArType::Void | ArType::Error);
+        let result_syms: Vec<_> = clauses.iter().filter_map(|c| c.result_symbol).collect();
+        let bind_result = !is_void && !result_syms.is_empty();
+
+        let (result_local, saved_syms) = if bind_result {
+            let span = clauses.first().map_or(self.current_span, |c| c.span);
+            let local = self.new_compiler_local_id(ret_ty, span);
+            let ret_op = if self.tc.type_info.is_copy(ret_ty) {
+                AmirOperand::Copy(TempId(0))
+            } else {
+                AmirOperand::Move(TempId(0))
+            };
+            self.write_variable_source(local, ret_op)?;
+            let mut saved = Vec::with_capacity(result_syms.len());
+            for sym in result_syms {
+                let prev = self.symbol_map.insert(sym, local);
+                saved.push((sym, prev));
+            }
+            (Some(local), saved)
+        } else {
+            (None, Vec::new())
+        };
+
+        for clause in &clauses {
+            self.current_span = clause.span;
+            let slice_block = self.builder.current_block;
+            let start_idx = self.builder.stmts.len();
+            let local_wm = self.locals.len();
+            let temp_wm = self.temps.len();
+            let cond = self.lower_expr(clause.expr, None, symbols)?;
+            self.push_stmt(AmirStmt::Assert {
+                condition: cond,
+                trap: crate::amir::TrapKind::ContractViolation,
+            });
+            let end_idx = self.builder.stmts.len();
+            if let Some(bb) = slice_block
+                && self.builder.current_block == Some(bb)
+            {
+                self.contract_slices
+                    .push((bb, start_idx, end_idx, local_wm, temp_wm, clause.span));
+            }
+        }
+
+        if let Some(local) = result_local {
+            for (sym, prev) in saved_syms {
+                match prev {
+                    Some(old) => {
+                        self.symbol_map.insert(sym, old);
+                    }
+                    None => {
+                        self.symbol_map.remove(&sym);
+                    }
+                }
+            }
+            let restored = self.read_variable_source(local)?;
+            let consumed = self.consume_operand(restored)?;
+            self.emit_assign_temp(TempId(0), AmirRvalue::Use(consumed));
+            self.push_stmt(AmirStmt::StorageDead(local));
+        }
+
+        Ok(())
+    }
+
+    fn init_loop_decreases_locals(
+        &mut self,
+        contracts: &[crate::hir::HirContractClause],
+    ) -> Result<
+        Vec<(
+            crate::hir::HirExprId,
+            crate::types::TypeId,
+            crate::amir::LocalId,
+            crate::amir::LocalId,
+        )>,
+        Diagnostic,
+    > {
+        if self.contract_mode == arandu_base::lang::ContractMode::Ignore {
+            return Ok(Vec::new());
+        }
+        let bool_ty = arandu_middle::types::TypeInterner::preinterned_primitive(Primitive::Bool);
+        let mut entries = Vec::new();
+        for clause in contracts {
+            if clause.kind != arandu_base::lang::ContractKind::Decreases {
+                continue;
+            }
+            let measure_ty = self.hir.pool.expr(clause.expr).ty;
+            let has_prev = self.new_compiler_local_id(bool_ty, clause.span);
+            self.write_variable_source(has_prev, AmirOperand::Constant(AmirConstant::Bool(false)))?;
+            let prev_val = self.new_compiler_local_id(measure_ty, clause.span);
+            let zero = self.intern_literal_int("0");
+            self.write_variable_source(prev_val, AmirOperand::Constant(zero))?;
+            entries.push((clause.expr, measure_ty, has_prev, prev_val));
+        }
+        Ok(entries)
+    }
+
+    fn emit_loop_invariants(
+        &mut self,
+        contracts: &[crate::hir::HirContractClause],
+        symbols: &SymbolTable,
+    ) -> Result<(), Diagnostic> {
+        if self.contract_mode == arandu_base::lang::ContractMode::Ignore {
+            return Ok(());
+        }
+        for clause in contracts {
+            if clause.kind != arandu_base::lang::ContractKind::Invariant {
+                continue;
+            }
+            self.current_span = clause.span;
+            let slice_block = self.builder.current_block;
+            let start_idx = self.builder.stmts.len();
+            let local_wm = self.locals.len();
+            let temp_wm = self.temps.len();
+            let cond = self.lower_expr(clause.expr, None, symbols)?;
+            self.push_stmt(AmirStmt::Assert {
+                condition: cond,
+                trap: crate::amir::TrapKind::ContractViolation,
+            });
+            let end_idx = self.builder.stmts.len();
+            if let Some(bb) = slice_block
+                && self.builder.current_block == Some(bb)
+            {
+                self.contract_slices
+                    .push((bb, start_idx, end_idx, local_wm, temp_wm, clause.span));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_loop_decreases_check(
+        &mut self,
+        decreases: &[(
+            crate::hir::HirExprId,
+            crate::types::TypeId,
+            crate::amir::LocalId,
+            crate::amir::LocalId,
+        )],
+        symbols: &SymbolTable,
+    ) -> Result<(), Diagnostic> {
+        if self.contract_mode == arandu_base::lang::ContractMode::Ignore || decreases.is_empty() {
+            return Ok(());
+        }
+        for &(expr, measure_ty, has_prev_local, prev_val_local) in decreases {
+            self.current_span = self.hir.pool.expr(expr).span;
+            let cur_val = self.lower_expr(expr, None, symbols)?;
+            let is_signed = matches!(
+                self.resolve_ty(measure_ty),
+                ArType::Primitive(
+                    Primitive::I8
+                        | Primitive::I16
+                        | Primitive::I32
+                        | Primitive::I64
+                        | Primitive::Int
+                        | Primitive::ISize
+                )
+            );
+            if is_signed {
+                let zero = self.intern_literal_int("0");
+                let non_neg = self.new_temp(ArType::Primitive(Primitive::Bool));
+                self.emit_assign_temp(
+                    non_neg,
+                    AmirRvalue::Binary {
+                        op: BinaryOp::GtEqual,
+                        left: cur_val,
+                        right: AmirOperand::Constant(zero),
+                    },
+                );
+                self.push_stmt(AmirStmt::Assert {
+                    condition: AmirOperand::Copy(non_neg),
+                    trap: crate::amir::TrapKind::ContractViolation,
+                });
+            }
+            let has_prev = self.read_variable_source(has_prev_local)?;
+            let bb_cmp = self.new_block();
+            let bb_join = self.new_block();
+            self.set_bool_branch(has_prev, bb_cmp, bb_join);
+            self.seal_block(bb_cmp);
+
+            self.builder.current_block = Some(bb_cmp);
+            let prev_val = self.read_variable_source(prev_val_local)?;
+            let dec = self.new_temp(ArType::Primitive(Primitive::Bool));
+            self.emit_assign_temp(
+                dec,
+                AmirRvalue::Binary {
+                    op: BinaryOp::Lt,
+                    left: cur_val,
+                    right: prev_val,
+                },
+            );
+            self.push_stmt(AmirStmt::Assert {
+                condition: AmirOperand::Copy(dec),
+                trap: crate::amir::TrapKind::ContractViolation,
+            });
+            self.emit_goto(bb_join);
+
+            self.finish_join(bb_join);
+            self.write_variable_source(prev_val_local, cur_val)?;
+            self.write_variable_source(
+                has_prev_local,
+                AmirOperand::Constant(AmirConstant::Bool(true)),
+            )?;
+        }
+        Ok(())
+    }
+
     fn lower_runtime_for(
         &mut self,
         clause: &HirForClause,
+        contracts: &[crate::hir::HirContractClause],
         body: &crate::hir::HirBlockId,
         label: Option<smol_str::SmolStr>,
         span: arandu_middle::Span,
@@ -755,6 +991,7 @@ impl LowerCtx<'_> {
                 let bb_body = self.new_block_at(self.hir.pool.block(*body).span);
                 let bb_step = self.new_block();
                 let bb_exit = self.new_block();
+                let decreases = self.init_loop_decreases_locals(contracts)?;
 
                 self.emit_goto(bb_cond);
 
@@ -902,6 +1139,8 @@ impl LowerCtx<'_> {
                     self.write_variable_source(local_id, consumed)?;
                 }
 
+                self.emit_loop_invariants(contracts, symbols)?;
+                self.emit_loop_decreases_check(&decreases, symbols)?;
                 self.lower_block(*body, symbols)?;
                 self.end_local_scope();
                 if self.builder.current_block.is_some() {
@@ -970,10 +1209,12 @@ impl LowerCtx<'_> {
                 let bb_body = self.new_block_at(self.hir.pool.block(*body).span);
                 let bb_step = self.new_block();
                 let bb_exit = self.new_block();
+                let decreases = self.init_loop_decreases_locals(contracts)?;
 
                 self.emit_goto(bb_cond);
 
                 self.builder.current_block = Some(bb_cond);
+                self.emit_loop_invariants(contracts, symbols)?;
                 let cond_op = if let Some(c) = condition {
                     self.lower_expr(*c, None, symbols)?
                 } else {
@@ -993,6 +1234,7 @@ impl LowerCtx<'_> {
                     scope_depth,
                 });
                 self.builder.current_block = Some(bb_body);
+                self.emit_loop_decreases_check(&decreases, symbols)?;
                 self.lower_block(*body, symbols)?;
                 if self.builder.current_block.is_some() {
                     self.emit_goto(bb_step);

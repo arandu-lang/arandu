@@ -281,6 +281,7 @@ impl<'a> CEmitter<'a> {
                 } else {
                     None
                 };
+                let mut preamble_stmts = Vec::new();
                 let args_str: Vec<_> = args
                     .iter()
                     .enumerate()
@@ -304,9 +305,40 @@ impl<'a> CEmitter<'a> {
                             && (callee_func.is_some()
                                 || external_params.is_some()
                                 || matches!(arg, AmirOperand::Copy(_) | AmirOperand::Move(_)));
-                        (!empty).then(|| self.format_operand(arg, func))
+                        if empty {
+                            return None;
+                        }
+                        let arg_str = self.format_operand(arg, func);
+                        let pass_ro = callee_func.is_some_and(|callee| {
+                            callee
+                                .params
+                                .get(index)
+                                .is_some_and(|&param| self.is_copy_ro_param(callee, param))
+                        });
+                        if pass_ro {
+                            let is_plain_var = (arg_str.starts_with('t')
+                                || arg_str.starts_with('l'))
+                                && arg_str.len() > 1
+                                && arg_str[1..].bytes().all(|b| b.is_ascii_digit());
+                            if is_plain_var {
+                                Some(format!("&{arg_str}"))
+                            } else {
+                                let tmp_id = self.copy_ro_counter;
+                                self.copy_ro_counter += 1;
+                                let ty_str = self.format_type(&ty);
+                                preamble_stmts.push(format!(
+                                    "    const {ty_str} ar_ro_{tmp_id} = {arg_str};"
+                                ));
+                                Some(format!("&ar_ro_{tmp_id}"))
+                            }
+                        } else {
+                            Some(arg_str)
+                        }
                     })
                     .collect();
+                for line in preamble_stmts {
+                    let _ = writeln!(&mut self.output, "{line}");
+                }
                 if let Some(dest) = lhs.filter(|dest| {
                     !matches!(self.temp_ty(func, *dest), ArType::Void | ArType::Never)
                 }) {

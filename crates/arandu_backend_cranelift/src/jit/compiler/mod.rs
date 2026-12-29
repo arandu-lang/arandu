@@ -205,12 +205,32 @@ impl AranduModule<JITModule> {
 
     /// Compile and finalize a callable host JIT module.
     pub fn compile_program(
-        mut self,
+        self,
         program: &AmirProgram,
         symbols: &SymbolTable,
         type_info: &dyn arandu_middle::type_context::CodegenTypeContext,
     ) -> Result<CompiledModule, Diagnostic> {
-        let mut func_ids = self.compile_module(program, symbols, type_info)?;
+        self.compile_program_with_alias_metadata(program, symbols, type_info, None)
+    }
+
+    /// Compile and finalize a callable host JIT module with optional alias metadata.
+    pub fn compile_program_with_alias_metadata(
+        mut self,
+        program: &AmirProgram,
+        symbols: &SymbolTable,
+        type_info: &dyn arandu_middle::type_context::CodegenTypeContext,
+        alias_metadata: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
+    ) -> Result<CompiledModule, Diagnostic> {
+        let mut func_ids = self.compile_filtered_module_inner(
+            program,
+            symbols,
+            type_info,
+            None,
+            None,
+            None,
+            None,
+            alias_metadata,
+        )?;
         self.adapt_host_results(program, symbols, type_info, &mut func_ids)?;
         {
             let _write_scope = crate::jit::wx::JitWriteScope::enter();
@@ -244,27 +264,13 @@ impl AranduModule<JITModule> {
 }
 
 impl<M: Module> AranduModule<M> {
-    /// Compiles all functions in `program` to native machine code.
+    /// Compiles all functions in `program` to native machine code with block coverage.
     ///
     /// Two-phase compilation shared by the JIT and object backends:
     /// 1. Declare all functions (enabling mutual recursion).
     /// 2. Define/translate each function body via [`FunctionTranslator`].
     ///
     /// The caller owns the module-specific finalization step.
-    #[tracing::instrument(
-        level = "trace",
-        target = "arandu_backend_cranelift",
-        skip(self, program, symbols, type_info)
-    )]
-    pub(crate) fn compile_module(
-        &mut self,
-        program: &AmirProgram,
-        symbols: &SymbolTable,
-        type_info: &dyn arandu_middle::type_context::CodegenTypeContext,
-    ) -> Result<FxHashMap<String, FuncId>, Diagnostic> {
-        self.compile_filtered_module(program, symbols, type_info, None)
-    }
-
     pub(crate) fn compile_module_with_block_coverage(
         &mut self,
         program: &AmirProgram,
@@ -278,6 +284,7 @@ impl<M: Module> AranduModule<M> {
             type_info,
             None,
             Some(coverage),
+            None,
             None,
             None,
         )
@@ -300,6 +307,7 @@ impl<M: Module> AranduModule<M> {
             symbols,
             type_info,
             unit_func_symbols,
+            None,
             None,
             None,
             None,
@@ -328,6 +336,7 @@ impl<M: Module> AranduModule<M> {
             None,
             funcs_by_symbol,
             precomputed_gen_shutdown,
+            None,
         )
     }
 }

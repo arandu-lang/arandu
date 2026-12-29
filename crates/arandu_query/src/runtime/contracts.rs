@@ -295,7 +295,7 @@ pub struct InstanceOptSummary {
 impl StableHash for InstanceOptSummary {
     fn stable_hash(&self) -> blake3::Hash {
         let mut h = blake3::Hasher::new();
-        h.update(b"InstanceOptSummary/v1");
+        h.update(b"InstanceOptSummary/v2");
         let m = &self.memory_attrs;
         h.update(&[
             u8::from(m.read_none),
@@ -309,6 +309,10 @@ impl StableHash for InstanceOptSummary {
         }
         h.update(&(m.read_only_params.len() as u64).to_le_bytes());
         for p in &m.read_only_params {
+            h.update(&(p.as_usize() as u64).to_le_bytes());
+        }
+        h.update(&(m.copy_ro_params.len() as u64).to_le_bytes());
+        for p in &m.copy_ro_params {
             h.update(&(p.as_usize() as u64).to_le_bytes());
         }
         match m.return_range {

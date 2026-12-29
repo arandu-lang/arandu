@@ -23,6 +23,7 @@ use wasm_encoder::{ExportKind, ExportSection, ValType};
 use wit_parser::abi::{WasmSignature, WasmType};
 
 use arandu_middle::SymbolTable;
+use arandu_middle::alias_metadata::ProgramAliasMetadata;
 use arandu_middle::amir::{AmirFunc, AmirProgram};
 use arandu_middle::layout::{DataLayout, StructLayoutProvider};
 use arandu_middle::types::{TypeId, TypeInterner};
@@ -69,6 +70,7 @@ pub struct WasmModuleBuilder<'a> {
     functions: Vec<&'a AmirFunc>,
     live: FxHashSet<SymbolId>,
     optimize_for_size: bool,
+    alias_metadata: Option<&'a ProgramAliasMetadata>,
 }
 
 impl<'a> WasmModuleBuilder<'a> {
@@ -128,7 +130,16 @@ impl<'a> WasmModuleBuilder<'a> {
                 .collect(),
             live,
             optimize_for_size: false,
+            alias_metadata: None,
         }
+    }
+
+    /// Attach AMIR alias metadata (used for `ABI.COPY-RO` read-only aggregate
+    /// parameter elision).
+    #[must_use]
+    pub fn with_alias_metadata(mut self, alias_metadata: &'a ProgramAliasMetadata) -> Self {
+        self.alias_metadata = Some(alias_metadata);
+        self
     }
 
     /// Omit unused core-module ABI helpers in addition to the shared pruning.

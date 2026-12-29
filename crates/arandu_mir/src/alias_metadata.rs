@@ -10,7 +10,7 @@ use arandu_middle::alias_metadata::{
 use crate::alias_analysis::{AliasResult, PlaceAliasAnalysis};
 use crate::amir::{
     AmirFunc, AmirOperand, AmirPlace, AmirProgram, AmirProjection, AmirRvalue, AmirStmt,
-    AmirTerminator, InstrId, LocalId, TempId,
+    AmirTerminator, BlockId, InstrId, LocalId, TempId,
 };
 use crate::borrow_facts::{LoanKind, analyze_borrow_facts_with_types};
 use crate::layout::{StructLayoutProvider, instantiated_field_type};
@@ -59,6 +59,39 @@ pub fn compute_program_alias_metadata_with_seed(
     let mut funcs_by_sym: BTreeMap<SymbolId, &AmirFunc> = BTreeMap::new();
     for func in &program.funcs {
         funcs_by_sym.insert(func.symbol, func);
+    }
+
+    // Identify functions whose address is ever taken (used outside Call.callee).
+    let mut address_taken_funcs: BTreeSet<SymbolId> = BTreeSet::new();
+    for func in &program.funcs {
+        for block in &func.blocks {
+            for stmt in func.block_stmts(block.id) {
+                match stmt {
+                    AmirStmt::Call { callee, args, .. } => {
+                        let _ = callee;
+                        for arg in args {
+                            if let AmirOperand::FunctionRef(sym) | AmirOperand::GlobalRef(sym) = arg
+                            {
+                                address_taken_funcs.insert(*sym);
+                            }
+                        }
+                    }
+                    _ => {
+                        crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                            if let AmirOperand::FunctionRef(sym) | AmirOperand::GlobalRef(sym) = op
+                            {
+                                address_taken_funcs.insert(*sym);
+                            }
+                        });
+                    }
+                }
+            }
+            crate::amir::visit::for_each_terminator_operand(&block.terminator, |op| {
+                if let AmirOperand::FunctionRef(sym) | AmirOperand::GlobalRef(sym) = op {
+                    address_taken_funcs.insert(*sym);
+                }
+            });
+        }
     }
 
     // Build deterministic internal call graph (`caller -> callees`).
@@ -146,6 +179,7 @@ pub fn compute_program_alias_metadata_with_seed(
                 types,
                 &program.literal_pool,
                 &known_attrs,
+                address_taken_funcs.contains(&sym),
             );
             scc_results.push((sym, meta));
         }
@@ -175,6 +209,7 @@ pub fn compute_single_func_memory_attrs(
         types,
         literal_pool,
         &BTreeMap::new(),
+        true,
     )
     .memory_attrs
 }
@@ -251,6 +286,182 @@ fn operand_temp(op: &AmirOperand) -> Option<TempId> {
         AmirOperand::Copy(t) | AmirOperand::Move(t) => Some(*t),
         _ => None,
     }
+}
+
+fn slice_param_elem(ty: &ArType, interner: &TypeInterner) -> Option<(TypeId, bool)> {
+    match ty {
+        ArType::Slice(elem) => Some((*elem, false)),
+        ArType::MutSlice(elem) => Some((*elem, true)),
+        ArType::Ref(inner) => match interner.resolve(*inner) {
+            ArType::Slice(elem) | ArType::MutSlice(elem) => Some((elem, false)),
+            _ => None,
+        },
+        ArType::RefMut(inner) => match interner.resolve(*inner) {
+            ArType::MutSlice(elem) => Some((elem, true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn slice_param_never_escapes(
+    func: &AmirFunc,
+    param: TempId,
+    symbols: &SymbolTable,
+    known_attrs: &BTreeMap<SymbolId, FuncMemoryAttrs>,
+) -> bool {
+    use std::collections::BTreeSet;
+
+    if param == TempId::from_usize(0) {
+        return false;
+    }
+
+    let mut tracked_temps = BTreeSet::new();
+    tracked_temps.insert(param);
+    let mut tracked_locals: BTreeSet<LocalId> = BTreeSet::new();
+
+    let max_iters = func.stmts.payloads.len().saturating_add(2);
+    for _ in 0..max_iters {
+        let prev_temps = tracked_temps.len();
+        let prev_locals = tracked_locals.len();
+
+        for stmt in func.stmts.payloads.iter() {
+            match stmt {
+                AmirStmt::Store { lhs, rhs } => {
+                    let rhs_is_tracked =
+                        operand_temp(rhs).is_some_and(|t| tracked_temps.contains(&t));
+                    if lhs.projections.is_empty() {
+                        if rhs_is_tracked {
+                            tracked_locals.insert(lhs.local);
+                        } else if tracked_locals.contains(&lhs.local) {
+                            return false;
+                        }
+                    } else if rhs_is_tracked {
+                        return false;
+                    } else if tracked_locals.contains(&lhs.local) {
+                        // Only direct element stores into the slice buffer are non-escaping.
+                        if !matches!(
+                            lhs.projections.first(),
+                            Some(AmirProjection::Index { .. } | AmirProjection::IndexConstant(_))
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+                AmirStmt::Assign { lhs, rhs } => match rhs {
+                    AmirRvalue::Use(op) | AmirRvalue::SliceData(op)
+                        if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) =>
+                    {
+                        if *lhs == TempId::from_usize(0) {
+                            return false;
+                        }
+                        tracked_temps.insert(*lhs);
+                    }
+                    AmirRvalue::SliceSubslice { slice, .. }
+                        if operand_temp(slice).is_some_and(|t| tracked_temps.contains(&t)) =>
+                    {
+                        if *lhs == TempId::from_usize(0) {
+                            return false;
+                        }
+                        tracked_temps.insert(*lhs);
+                    }
+                    AmirRvalue::Load(place) if tracked_locals.contains(&place.local) => {
+                        if place.projections.is_empty() {
+                            if *lhs == TempId::from_usize(0) {
+                                return false;
+                            }
+                            tracked_temps.insert(*lhs);
+                        } else if !matches!(
+                            place.projections.first(),
+                            Some(AmirProjection::Index { .. } | AmirProjection::IndexConstant(_))
+                        ) {
+                            return false;
+                        }
+                    }
+                    AmirRvalue::Len(base)
+                        if operand_temp(base).is_some_and(|t| tracked_temps.contains(&t)) => {}
+                    AmirRvalue::IndexAccess { base, index, .. }
+                        if operand_temp(base).is_some_and(|t| tracked_temps.contains(&t))
+                            && operand_temp(index).is_none_or(|t| !tracked_temps.contains(&t)) => {}
+                    AmirRvalue::VectorLoadUnaligned { source }
+                        if operand_temp(source).is_some_and(|t| tracked_temps.contains(&t)) => {}
+                    _ => {
+                        let mut escapes = false;
+                        crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                            if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) {
+                                escapes = true;
+                            }
+                        });
+                        crate::amir::visit::for_each_rvalue_place(rhs, |place| {
+                            if tracked_locals.contains(&place.local) {
+                                escapes = true;
+                            }
+                        });
+                        if escapes {
+                            return false;
+                        }
+                    }
+                },
+                AmirStmt::VectorStoreUnaligned { dest, value } => {
+                    if operand_temp(value).is_some_and(|t| tracked_temps.contains(&t)) {
+                        return false;
+                    }
+                    let _ = dest;
+                }
+                AmirStmt::Call {
+                    callee: AmirOperand::FunctionRef(callee_sym),
+                    args,
+                    ..
+                } => {
+                    let touches_tracked = args
+                        .iter()
+                        .any(|op| operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)));
+                    if touches_tracked {
+                        let _ = symbols;
+                        let safe_callee = known_attrs.get(callee_sym).is_some_and(|a| {
+                            a.read_none || a.arg_mem_read_only || a.arg_mem_read_write
+                        });
+                        if !safe_callee {
+                            return false;
+                        }
+                    }
+                }
+                AmirStmt::Destroy(place) => {
+                    if tracked_locals.contains(&place.local) && !place.projections.is_empty() {
+                        return false;
+                    }
+                }
+                _ => {
+                    let mut escapes = false;
+                    crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                        if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) {
+                            escapes = true;
+                        }
+                    });
+                    if escapes {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        if tracked_temps.len() == prev_temps && tracked_locals.len() == prev_locals {
+            break;
+        }
+    }
+
+    for block in &func.blocks {
+        let mut escapes = false;
+        crate::amir::visit::for_each_terminator_operand(&block.terminator, |op| {
+            if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) {
+                escapes = true;
+            }
+        });
+        if escapes {
+            return false;
+        }
+    }
+    true
 }
 
 fn ref_param_never_escapes(func: &AmirFunc, param: TempId) -> bool {
@@ -724,7 +935,11 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
         if let Some(meta) = func.temps.get(p.as_usize())
             && matches!(
                 interner.resolve(meta.ty),
-                ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_)
+                ArType::Ref(_)
+                    | ArType::RefMut(_)
+                    | ArType::Ptr(_)
+                    | ArType::Slice(_)
+                    | ArType::MutSlice(_)
             )
         {
             arg_ref_temps[p.as_usize()] = true;
@@ -760,7 +975,12 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
                         *slot += 1;
                     }
                     match rhs {
-                        AmirRvalue::Use(AmirOperand::Copy(src) | AmirOperand::Move(src)) => {
+                        AmirRvalue::Use(AmirOperand::Copy(src) | AmirOperand::Move(src))
+                        | AmirRvalue::SliceData(AmirOperand::Copy(src) | AmirOperand::Move(src))
+                        | AmirRvalue::SliceSubslice {
+                            slice: AmirOperand::Copy(src) | AmirOperand::Move(src),
+                            ..
+                        } => {
                             if let Some(slot) = use_sources.get_mut(lhs.as_usize()) {
                                 *slot = Some(*src);
                             }
@@ -846,7 +1066,11 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
             && !aa.is_address_taken(LocalId::from_usize(li))
             && matches!(
                 interner.resolve(func.locals[li].ty),
-                ArType::Ref(_) | ArType::RefMut(_) | ArType::Ptr(_)
+                ArType::Ref(_)
+                    | ArType::RefMut(_)
+                    | ArType::Ptr(_)
+                    | ArType::Slice(_)
+                    | ArType::MutSlice(_)
             )
             && local_init_temp[li]
                 .is_some_and(|t| *arg_ref_temps.get(t.as_usize()).unwrap_or(&false))
@@ -878,6 +1102,32 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
                         return false;
                     }
                     let mut cur_ty = Some(inner);
+                    for proj in &place.projections[1..] {
+                        let Some(next) =
+                            step_projection_type(cur_ty, proj, interner, symbols, types)
+                        else {
+                            return false;
+                        };
+                        cur_ty = next;
+                    }
+                    return true;
+                }
+                if let Some((elem, _)) =
+                    slice_param_elem(&interner.resolve(local_meta.ty), interner)
+                    && !place.projections.is_empty()
+                {
+                    if !*arg_ref_locals.get(place.local.as_usize()).unwrap_or(&false)
+                        || !matches!(
+                            place.projections.first(),
+                            Some(AmirProjection::Index {
+                                in_bounds: true,
+                                ..
+                            })
+                        )
+                    {
+                        return false;
+                    }
+                    let mut cur_ty = Some(elem);
                     for proj in &place.projections[1..] {
                         let Some(next) =
                             step_projection_type(cur_ty, proj, interner, symbols, types)
@@ -1084,6 +1334,11 @@ fn function_touches_only_arg_and_stack_memory(ctx: &ArgStackMemCtx<'_>) -> bool 
                                 }
                             }
                             ArType::Array(_, _) | ArType::ConstArray(_, _) if *in_bounds => {}
+                            ArType::Slice(_) | ArType::MutSlice(_) if *in_bounds => {
+                                if !*safe_ptr_temps.get(t.as_usize()).unwrap_or(&false) {
+                                    return false;
+                                }
+                            }
                             _ => return false,
                         }
                     }
@@ -1276,6 +1531,213 @@ fn compute_return_range_and_non_null(
     (return_range, returns_non_null)
 }
 
+fn large_copy_aggregate_eligible(
+    ty_id: TypeId,
+    interner: &TypeInterner,
+    types: Option<&dyn StructLayoutProvider>,
+) -> bool {
+    let Some(provider) = types else {
+        return false;
+    };
+    let ty = interner.resolve(ty_id);
+    if !matches!(
+        ty,
+        ArType::Named(..) | ArType::Tuple(..) | ArType::Array(..) | ArType::ConstArray(..)
+    ) {
+        return false;
+    }
+    let engine4 =
+        crate::layout::LayoutEngine::from_data_layout(crate::layout::DataLayout::ptr_width(4));
+    let engine8 =
+        crate::layout::LayoutEngine::from_data_layout(crate::layout::DataLayout::ptr_width(8));
+    let Ok(l4) = engine4.layout_of_type(&ty, interner, provider) else {
+        return false;
+    };
+    let Ok(l8) = engine8.layout_of_type(&ty, interner, provider) else {
+        return false;
+    };
+    l4.size > 16 && l8.size > 16 && type_is_deeply_immutable_for_ref(ty_id, interner, types, 0)
+}
+
+fn copy_param_is_read_only_and_non_escaping(
+    func: &AmirFunc,
+    param: TempId,
+    aa: &PlaceAliasAnalysis,
+) -> bool {
+    use std::collections::BTreeSet;
+
+    if param == TempId::from_usize(0) {
+        return false;
+    }
+    let Some(meta) = func.temps.get(param.as_usize()) else {
+        return false;
+    };
+    if !meta.is_copy {
+        return false;
+    }
+    if func
+        .blocks
+        .iter()
+        .any(|b| matches!(b.terminator, AmirTerminator::Suspend { .. }))
+    {
+        return false;
+    }
+
+    let mut tracked_temps = BTreeSet::new();
+    tracked_temps.insert(param);
+    let mut tracked_locals: BTreeSet<LocalId> = BTreeSet::new();
+    let mut local_stores = vec![0usize; func.locals.len()];
+    for stmt in func.stmts.payloads.iter() {
+        if let AmirStmt::Store { lhs, .. } = stmt
+            && let Some(slot) = local_stores.get_mut(lhs.local.as_usize())
+        {
+            *slot += 1;
+        }
+    }
+
+    let max_iters = func.stmts.payloads.len().saturating_add(2);
+    for _ in 0..max_iters {
+        let prev_t = tracked_temps.len();
+        let prev_l = tracked_locals.len();
+
+        for stmt in func.stmts.payloads.iter() {
+            match stmt {
+                AmirStmt::Store { lhs, rhs } => {
+                    let rhs_is_tracked =
+                        operand_temp(rhs).is_some_and(|t| tracked_temps.contains(&t));
+                    if lhs.projections.is_empty() {
+                        if rhs_is_tracked {
+                            if local_stores.get(lhs.local.as_usize()).copied().unwrap_or(0) != 1 {
+                                return false;
+                            }
+                            tracked_locals.insert(lhs.local);
+                        } else if tracked_locals.contains(&lhs.local) {
+                            return false;
+                        }
+                    } else if rhs_is_tracked || tracked_locals.contains(&lhs.local) {
+                        return false;
+                    }
+                }
+                AmirStmt::Destroy(place) => {
+                    if tracked_locals.contains(&place.local) {
+                        return false;
+                    }
+                }
+                AmirStmt::Assign { lhs, rhs } => match rhs {
+                    AmirRvalue::Use(op)
+                        if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) =>
+                    {
+                        if *lhs == TempId::from_usize(0) {
+                            return false;
+                        }
+                        tracked_temps.insert(*lhs);
+                    }
+                    AmirRvalue::Load(place) if tracked_locals.contains(&place.local) => {
+                        if place.projections.is_empty() {
+                            if *lhs == TempId::from_usize(0) {
+                                return false;
+                            }
+                            tracked_temps.insert(*lhs);
+                        } else if place
+                            .projections
+                            .iter()
+                            .any(|p| matches!(p, AmirProjection::Deref))
+                        {
+                            return false;
+                        }
+                    }
+                    AmirRvalue::BorrowMut(place) if tracked_locals.contains(&place.local) => {
+                        return false;
+                    }
+                    AmirRvalue::Borrow(place) if tracked_locals.contains(&place.local) => {
+                        if *lhs == TempId::from_usize(0) || aa.is_address_taken(place.local) {
+                            // Allow local non-mutating borrows only if tracked as non-escaping ref.
+                            if *lhs == TempId::from_usize(0) {
+                                return false;
+                            }
+                            tracked_temps.insert(*lhs);
+                        } else {
+                            tracked_temps.insert(*lhs);
+                        }
+                    }
+                    AmirRvalue::RelativeBorrow { local, .. } if tracked_locals.contains(local) => {
+                        return false;
+                    }
+                    AmirRvalue::FieldAccess { base, .. }
+                    | AmirRvalue::IndexAccess { base, .. }
+                    | AmirRvalue::Discriminant { value: base }
+                    | AmirRvalue::EnumPayload { value: base, .. }
+                    | AmirRvalue::Len(base)
+                        if operand_temp(base).is_some_and(|t| tracked_temps.contains(&t)) =>
+                    {
+                        if *lhs == TempId::from_usize(0) {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        let mut escapes = false;
+                        crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                            if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) {
+                                escapes = true;
+                            }
+                        });
+                        crate::amir::visit::for_each_rvalue_place(rhs, |place| {
+                            if tracked_locals.contains(&place.local) {
+                                escapes = true;
+                            }
+                        });
+                        if escapes {
+                            return false;
+                        }
+                    }
+                },
+                AmirStmt::Call { .. } => {
+                    let mut touches = false;
+                    crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                        if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) {
+                            touches = true;
+                        }
+                    });
+                    if touches {
+                        return false;
+                    }
+                }
+                AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::Free(_)
+                | AmirStmt::ArenaRewind(_) => {
+                    let mut touches = false;
+                    crate::amir::visit::for_each_stmt_operand(stmt, |op| {
+                        if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) {
+                            touches = true;
+                        }
+                    });
+                    if touches {
+                        return false;
+                    }
+                }
+                AmirStmt::Nop | AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) => {}
+            }
+        }
+
+        if tracked_temps.len() == prev_t && tracked_locals.len() == prev_l {
+            break;
+        }
+    }
+
+    for block in &func.blocks {
+        let mut escapes = false;
+        crate::amir::visit::for_each_terminator_operand(&block.terminator, |op| {
+            if operand_temp(op).is_some_and(|t| tracked_temps.contains(&t)) {
+                escapes = true;
+            }
+        });
+        if escapes {
+            return false;
+        }
+    }
+    true
+}
+
 fn compute_func_alias_metadata(
     func: &AmirFunc,
     symbols: &SymbolTable,
@@ -1283,6 +1745,7 @@ fn compute_func_alias_metadata(
     types: Option<&dyn StructLayoutProvider>,
     literal_pool: &AmirLiteralPool,
     known_attrs: &BTreeMap<SymbolId, FuncMemoryAttrs>,
+    is_address_taken: bool,
 ) -> FuncAliasMetadata {
     let aa = PlaceAliasAnalysis::analyze_with_types(func, interner);
     let facts = analyze_borrow_facts_with_types(func, interner);
@@ -1333,7 +1796,10 @@ fn compute_func_alias_metadata(
                         if lhs.projections.contains(&AmirProjection::Deref)
                             || (!lhs.projections.is_empty()
                                 && func.locals.get(lhs.local.as_usize()).is_some_and(|l| {
-                                    matches!(interner.resolve(l.ty), ArType::Ptr(_))
+                                    matches!(
+                                        interner.resolve(l.ty),
+                                        ArType::Ptr(_) | ArType::Slice(_) | ArType::MutSlice(_)
+                                    )
                                 }))
                         {
                             writes_caller_memory = true;
@@ -1473,6 +1939,25 @@ fn compute_func_alias_metadata(
     }
     let (return_range, returns_non_null) =
         compute_return_range_and_non_null(func, interner, literal_pool, known_attrs);
+    let is_main = symbols
+        .try_get(func.symbol)
+        .is_some_and(|s| symbols.host_func_name(s) == "main");
+    let mut copy_ro_params = Vec::new();
+    if !exported
+        && !is_main
+        && !is_address_taken
+        && !writes_caller_memory
+        && (read_none || read_only || arg_mem_read_only)
+    {
+        for &p in &func.params {
+            if let Some(meta) = func.temps.get(p.as_usize())
+                && large_copy_aggregate_eligible(meta.ty, interner, types)
+                && copy_param_is_read_only_and_non_escaping(func, p, &aa)
+            {
+                copy_ro_params.push(p);
+            }
+        }
+    }
     let memory_attrs = FuncMemoryAttrs {
         read_none,
         read_only,
@@ -1480,6 +1965,7 @@ fn compute_func_alias_metadata(
         arg_mem_read_write,
         no_alias_params,
         read_only_params,
+        copy_ro_params,
         return_range,
         returns_non_null,
     };
@@ -1589,6 +2075,201 @@ fn compute_func_alias_metadata(
         }
     }
 
+    // --- 3. Disjoint entry scopes for non-escaping `mut []T` slice params --
+    let mut entry_scopes = Vec::new();
+    let has_raw_ptr_param = func.params.iter().any(|&p| {
+        func.temps
+            .get(p.as_usize())
+            .is_some_and(|m| matches!(interner.resolve(m.ty), ArType::Ptr(_)))
+    });
+    if !exported
+        && !has_raw_ptr_param
+        && func.predecessors(BlockId::from_usize(0)).is_empty()
+        && !func.blocks.is_empty()
+    {
+        let mut slice_params: Vec<(TempId, TypeId, bool)> = Vec::new();
+        let mut ref_or_slice_params: Vec<TempId> = Vec::new();
+        for &p in &func.params {
+            let Some(meta) = func.temps.get(p.as_usize()) else {
+                continue;
+            };
+            let ty = interner.resolve(meta.ty);
+            if let Some((elem, is_mut)) = slice_param_elem(&ty, interner) {
+                slice_params.push((p, elem, is_mut));
+                ref_or_slice_params.push(p);
+            } else if matches!(ty, ArType::Ref(_) | ArType::RefMut(_)) {
+                ref_or_slice_params.push(p);
+            }
+        }
+        let all_slices_safe = ref_or_slice_params.len() >= 2
+            && slice_params.iter().any(|(_, _, is_mut)| *is_mut)
+            && slice_params.iter().all(|&(p, elem, is_mut)| {
+                (is_mut || type_is_deeply_immutable_for_ref(elem, interner, types, 0))
+                    && slice_param_never_escapes(func, p, symbols, known_attrs)
+            });
+        if all_slices_safe {
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum Origin {
+                Unset,
+                Param(TempId),
+                StackLocal(LocalId),
+                Unknown,
+            }
+            let meet = |a: Origin, b: Origin| -> Origin {
+                match (a, b) {
+                    (Origin::Unset, x) | (x, Origin::Unset) => x,
+                    (x, y) if x == y => x,
+                    _ => Origin::Unknown,
+                }
+            };
+
+            let mut temp_origin = vec![Origin::Unset; func.temps.len()];
+            let mut local_origin = vec![Origin::Unset; func.locals.len()];
+            for &p in &ref_or_slice_params {
+                if let Some(slot) = temp_origin.get_mut(p.as_usize()) {
+                    *slot = Origin::Param(p);
+                }
+            }
+            for _ in 0..4 {
+                let mut changed = false;
+                for stmt in func.stmts.payloads.iter() {
+                    match stmt {
+                        AmirStmt::Store { lhs, rhs } if lhs.projections.is_empty() => {
+                            let src = operand_temp(rhs)
+                                .and_then(|t| temp_origin.get(t.as_usize()).copied())
+                                .unwrap_or(Origin::Unknown);
+                            let next = meet(local_origin[lhs.local.as_usize()], src);
+                            if next != local_origin[lhs.local.as_usize()] {
+                                local_origin[lhs.local.as_usize()] = next;
+                                changed = true;
+                            }
+                        }
+                        AmirStmt::Assign { lhs, rhs } => {
+                            let src = match rhs {
+                                AmirRvalue::Load(place) if place.projections.is_empty() => {
+                                    local_origin[place.local.as_usize()]
+                                }
+                                AmirRvalue::Use(op)
+                                | AmirRvalue::SliceData(op)
+                                | AmirRvalue::SliceSubslice { slice: op, .. } => operand_temp(op)
+                                    .and_then(|t| temp_origin.get(t.as_usize()).copied())
+                                    .unwrap_or(Origin::Unknown),
+                                AmirRvalue::Borrow(place) | AmirRvalue::BorrowMut(place)
+                                    if matches!(
+                                        local_origin.get(place.local.as_usize()),
+                                        Some(Origin::Unset)
+                                    ) && !func
+                                        .locals
+                                        .get(place.local.as_usize())
+                                        .is_some_and(|l| {
+                                            matches!(
+                                                interner.resolve(l.ty),
+                                                ArType::Slice(_)
+                                                    | ArType::MutSlice(_)
+                                                    | ArType::Ref(_)
+                                                    | ArType::RefMut(_)
+                                                    | ArType::Ptr(_)
+                                            )
+                                        }) =>
+                                {
+                                    Origin::StackLocal(place.local)
+                                }
+                                _ => Origin::Unknown,
+                            };
+                            let next = meet(temp_origin[lhs.as_usize()], src);
+                            if next != temp_origin[lhs.as_usize()] {
+                                temp_origin[lhs.as_usize()] = next;
+                                changed = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+
+            let classify_mem_origin = |stmt: &AmirStmt| -> Option<Origin> {
+                match stmt {
+                    AmirStmt::Assign {
+                        rhs: AmirRvalue::IndexAccess { base, .. },
+                        ..
+                    } => {
+                        let t = operand_temp(base)?;
+                        Some(*temp_origin.get(t.as_usize())?)
+                    }
+                    AmirStmt::Assign {
+                        rhs: AmirRvalue::VectorLoadUnaligned { source },
+                        ..
+                    }
+                    | AmirStmt::VectorStoreUnaligned { dest: source, .. } => {
+                        let t = operand_temp(source)?;
+                        Some(*temp_origin.get(t.as_usize())?)
+                    }
+                    AmirStmt::Assign {
+                        rhs: AmirRvalue::Load(place),
+                        ..
+                    }
+                    | AmirStmt::Store { lhs: place, .. } => {
+                        let has_indirect = place.projections.iter().any(|p| {
+                            matches!(
+                                p,
+                                AmirProjection::Index { .. }
+                                    | AmirProjection::IndexConstant(_)
+                                    | AmirProjection::Deref
+                            )
+                        });
+                        if has_indirect {
+                            match local_origin.get(place.local.as_usize()).copied() {
+                                Some(Origin::Param(p)) => Some(Origin::Param(p)),
+                                _ => None,
+                            }
+                        } else if matches!(
+                            local_origin.get(place.local.as_usize()),
+                            Some(Origin::Unset)
+                        ) && !aa.is_address_taken(place.local)
+                        {
+                            Some(Origin::StackLocal(place.local))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+
+            for &(mut_param, _, is_mut) in &slice_params {
+                if !is_mut {
+                    continue;
+                }
+                let scope_id = AliasScopeId(next_scope_id);
+                next_scope_id += 1;
+                entry_scopes.push(scope_id);
+
+                for block in &func.blocks {
+                    for sid in func.block_stmt_ids(block.id) {
+                        let Some(origin) = classify_mem_origin(func.stmt(sid)) else {
+                            continue;
+                        };
+                        match origin {
+                            Origin::Param(p) if p == mut_param => {
+                                stmt_alias_scopes.entry(sid).or_default().push(scope_id);
+                            }
+                            Origin::Param(other) if ref_or_slice_params.contains(&other) => {
+                                stmt_noalias_scopes.entry(sid).or_default().push(scope_id);
+                            }
+                            Origin::StackLocal(_) => {
+                                stmt_noalias_scopes.entry(sid).or_default().push(scope_id);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for list in stmt_alias_scopes.values_mut() {
         list.sort();
         list.dedup();
@@ -1600,6 +2281,7 @@ fn compute_func_alias_metadata(
 
     FuncAliasMetadata {
         memory_attrs,
+        entry_scopes,
         windows,
         stmt_alias_scopes,
         stmt_noalias_scopes,
@@ -3494,6 +4176,359 @@ mod tests {
                 .unwrap()
                 .memory_attrs
                 .returns_non_null
+        );
+    }
+
+    #[test]
+    fn slice_mut_and_immutable_params_get_disjoint_entry_alias_scopes() {
+        let interner = TypeInterner::new();
+        let f64_ty = interner.intern(ArType::Primitive(Primitive::F64));
+        let usize_ty = interner.intern(ArType::Primitive(Primitive::USize));
+        let slice_f64 = interner.intern(ArType::Slice(f64_ty));
+        let mut_slice_f64 = interner.intern(ArType::MutSlice(f64_ty));
+        let ptr_f64 = interner.intern(ArType::Ptr(f64_ty));
+        let void_ty = interner.intern(ArType::Void);
+        let span = Span::new(0, 0, 0);
+
+        let mut symbols = SymbolTable::new(0);
+        let root = symbols.global_scope();
+        let f_saxpy = symbols
+            .define(root, "saxpy_step", SymbolKind::Func, span)
+            .unwrap();
+        let f_raw = symbols
+            .define(root, "saxpy_with_ptr", SymbolKind::Func, span)
+            .unwrap();
+
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_l = |id, ty| AmirLocal {
+            id: LocalId::from_usize(id),
+            ty,
+            is_memory: false,
+            symbol: None,
+            span,
+            use_span: None,
+        };
+
+        let build = |sym: SymbolId, extra_ptr: bool| {
+            let mut st = AmirStmtTable::new();
+            let mut r = DenseRange::empty();
+            let s_st_dst = st.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(1),
+                    projections: smallvec![],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(1)),
+            });
+            let s_ld_x = st.push(AmirStmt::Assign {
+                lhs: TempId::from_usize(4),
+                rhs: AmirRvalue::IndexAccess {
+                    base: AmirOperand::Copy(TempId::from_usize(2)),
+                    index: AmirOperand::Copy(TempId::from_usize(3)),
+                    in_bounds: true,
+                },
+            });
+            let s_st_elem = st.push(AmirStmt::Store {
+                lhs: AmirPlace {
+                    local: LocalId::from_usize(1),
+                    projections: smallvec![AmirProjection::Index {
+                        index: AmirOperand::Copy(TempId::from_usize(3)),
+                        in_bounds: true,
+                    }],
+                },
+                rhs: AmirOperand::Copy(TempId::from_usize(4)),
+            });
+            for s in [s_st_dst, s_ld_x, s_st_elem] {
+                crate::amir::program::extend_block_range(&mut r, s);
+            }
+            let mut params = vec![
+                TempId::from_usize(1),
+                TempId::from_usize(2),
+                TempId::from_usize(3),
+            ];
+            let mut temps = vec![
+                mk_t(0, void_ty),
+                mk_t(1, mut_slice_f64),
+                mk_t(2, slice_f64),
+                mk_t(3, usize_ty),
+                mk_t(4, f64_ty),
+            ];
+            if extra_ptr {
+                params.push(TempId::from_usize(5));
+                temps.push(mk_t(5, ptr_f64));
+            }
+            let blocks = vec![AmirBasicBlock {
+                id: BlockId::from_usize(0),
+                statements: r,
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            }];
+            let cfg = compute_cfg_edges(&blocks);
+            let func = AmirFunc {
+                symbol: sym,
+                return_type: void_ty,
+                receiver: None,
+                params,
+                locals: vec![mk_l(0, void_ty), mk_l(1, mut_slice_f64)],
+                temps,
+                blocks,
+                block_params: Vec::new(),
+                stmts: st,
+                cfg,
+            };
+            (func, s_ld_x, s_st_elem)
+        };
+
+        let (saxpy, s_ld_x, s_st_elem) = build(f_saxpy, false);
+        let (raw, _, _) = build(f_raw, true);
+        let program = AmirProgram {
+            funcs: vec![saxpy, raw],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+
+        let meta = compute_program_alias_metadata(&program, &symbols, &interner);
+        let saxpy_meta = meta.for_func(f_saxpy).unwrap();
+        assert_eq!(saxpy_meta.entry_scopes.len(), 1);
+        let scope = saxpy_meta.entry_scopes[0];
+        assert!(saxpy_meta.memory_attrs.arg_mem_read_write);
+        assert_eq!(
+            saxpy_meta.stmt_alias_scopes.get(&s_st_elem),
+            Some(&vec![scope])
+        );
+        assert_eq!(
+            saxpy_meta.stmt_noalias_scopes.get(&s_ld_x),
+            Some(&vec![scope])
+        );
+
+        let raw_meta = meta.for_func(f_raw).unwrap();
+        assert!(raw_meta.entry_scopes.is_empty());
+    }
+
+    #[test]
+    fn copy_ro_params_classifies_large_readonly_internal_aggregates_only() {
+        use crate::amir::{
+            AmirBasicBlock, AmirLocal, AmirPlace, AmirStmtTable, AmirTemp, AmirTerminator, BlockId,
+        };
+        use crate::cfg::compute_cfg_edges;
+        use crate::layout::DenseRange;
+        use smallvec::smallvec;
+
+        struct EmptyProvider;
+        impl StructLayoutProvider for EmptyProvider {
+            fn get_struct_fields(
+                &self,
+                _: SymbolId,
+            ) -> Option<&arandu_middle::layout::StructFields> {
+                None
+            }
+            fn get_generic_params(&self, _: SymbolId) -> Option<&[SymbolId]> {
+                None
+            }
+            fn get_enum_variants(
+                &self,
+                _: SymbolId,
+            ) -> Option<Vec<arandu_middle::EnumPayloadShape>> {
+                None
+            }
+        }
+
+        let interner = TypeInterner::new();
+        let i64_ty = interner.intern(ArType::Primitive(Primitive::I64));
+        let ptr_ty = interner.intern(ArType::Ptr(i64_ty));
+        let void_ty = interner.intern(ArType::Void);
+        let big_arr = interner.intern(ArType::Array(4, i64_ty)); // 32B > 16B
+        let small_arr = interner.intern(ArType::Array(2, i64_ty)); // 16B <= 16B
+        let ptr_arr = interner.intern(ArType::Array(4, ptr_ty)); // contains raw ptr
+
+        let mut symbols = SymbolTable::new(1);
+        let root = symbols.global_scope();
+        let span = crate::Span::new(0, 0, 0);
+        let f_ok = symbols
+            .define(root, "big_ok", crate::SymbolKind::Func, span)
+            .unwrap();
+        let f_small = symbols
+            .define(root, "small_no", crate::SymbolKind::Func, span)
+            .unwrap();
+        let f_export = symbols
+            .define(root, "export_no", crate::SymbolKind::Func, span)
+            .unwrap();
+        symbols.exported_functions.insert(f_export);
+        let f_taken = symbols
+            .define(root, "taken_no", crate::SymbolKind::Func, span)
+            .unwrap();
+        let f_ptr = symbols
+            .define(root, "ptr_no", crate::SymbolKind::Func, span)
+            .unwrap();
+        let f_mut = symbols
+            .define(root, "mut_no", crate::SymbolKind::Func, span)
+            .unwrap();
+        let f_main = symbols
+            .define(root, "main", crate::SymbolKind::Func, span)
+            .unwrap();
+
+        let mk_t = |id, ty| AmirTemp {
+            id: TempId::from_usize(id),
+            ty,
+            is_copy: true,
+            is_nullable: false,
+            span,
+        };
+        let mk_simple = |sym: SymbolId, param_ty: TypeId, mut_write: bool| {
+            let mut st = AmirStmtTable::new();
+            let mut r = DenseRange::empty();
+            let mut params = vec![TempId(1)];
+            let mut temps = vec![mk_t(0, void_ty), mk_t(1, param_ty)];
+            let mut locals = Vec::new();
+            if mut_write {
+                let ref_i64 = interner.intern(ArType::RefMut(i64_ty));
+                params.push(TempId(2));
+                temps.push(mk_t(2, ref_i64));
+                locals.push(AmirLocal {
+                    id: LocalId(0),
+                    ty: ref_i64,
+                    is_memory: false,
+                    symbol: None,
+                    span,
+                    use_span: None,
+                });
+                let s0 = st.push(AmirStmt::Store {
+                    lhs: AmirPlace {
+                        local: LocalId(0),
+                        projections: smallvec![],
+                    },
+                    rhs: AmirOperand::Copy(TempId(2)),
+                });
+                let s1 = st.push(AmirStmt::Store {
+                    lhs: AmirPlace {
+                        local: LocalId(0),
+                        projections: smallvec![AmirProjection::Deref],
+                    },
+                    rhs: AmirOperand::Constant(crate::amir::AmirConstant::Nil),
+                });
+                crate::amir::program::extend_block_range(&mut r, s0);
+                crate::amir::program::extend_block_range(&mut r, s1);
+            }
+            let blocks = vec![AmirBasicBlock {
+                id: BlockId(0),
+                statements: r,
+                params: DenseRange::empty(),
+                terminator: AmirTerminator::Return,
+            }];
+            let cfg = compute_cfg_edges(&blocks);
+            AmirFunc {
+                symbol: sym,
+                return_type: void_ty,
+                receiver: None,
+                params,
+                locals,
+                temps,
+                blocks,
+                block_params: Vec::new(),
+                stmts: st,
+                cfg,
+            }
+        };
+
+        let mut main_st = AmirStmtTable::new();
+        let mut main_r = DenseRange::empty();
+        let ref_stmt = main_st.push(AmirStmt::Assign {
+            lhs: TempId(1),
+            rhs: AmirRvalue::Use(AmirOperand::FunctionRef(f_taken)),
+        });
+        crate::amir::program::extend_block_range(&mut main_r, ref_stmt);
+        let main_blocks = vec![AmirBasicBlock {
+            id: BlockId(0),
+            statements: main_r,
+            params: DenseRange::empty(),
+            terminator: AmirTerminator::Return,
+        }];
+        let main_cfg = compute_cfg_edges(&main_blocks);
+        let main_fn = AmirFunc {
+            symbol: f_main,
+            return_type: void_ty,
+            receiver: None,
+            params: Vec::new(),
+            locals: Vec::new(),
+            temps: vec![
+                mk_t(0, void_ty),
+                mk_t(1, interner.intern(ArType::Ptr(void_ty))),
+            ],
+            blocks: main_blocks,
+            block_params: Vec::new(),
+            stmts: main_st,
+            cfg: main_cfg,
+        };
+
+        let program = AmirProgram {
+            funcs: vec![
+                mk_simple(f_ok, big_arr, false),
+                mk_simple(f_small, small_arr, false),
+                mk_simple(f_export, big_arr, false),
+                mk_simple(f_taken, big_arr, false),
+                mk_simple(f_ptr, ptr_arr, false),
+                mk_simple(f_mut, big_arr, true),
+                main_fn,
+            ],
+            literal_pool: Default::default(),
+            extern_funcs: Default::default(),
+            debug_bindings: Vec::new(),
+            debug_blocks: Vec::new(),
+            statics: Vec::new(),
+        };
+        let provider = EmptyProvider;
+        let meta = compute_program_alias_metadata_with_types(
+            &program,
+            &symbols,
+            &interner,
+            Some(&provider),
+        );
+        assert_eq!(
+            meta.for_func(f_ok).unwrap().memory_attrs.copy_ro_params,
+            vec![TempId(1)]
+        );
+        assert!(
+            meta.for_func(f_small)
+                .unwrap()
+                .memory_attrs
+                .copy_ro_params
+                .is_empty()
+        );
+        assert!(
+            meta.for_func(f_export)
+                .unwrap()
+                .memory_attrs
+                .copy_ro_params
+                .is_empty()
+        );
+        assert!(
+            meta.for_func(f_taken)
+                .unwrap()
+                .memory_attrs
+                .copy_ro_params
+                .is_empty()
+        );
+        assert!(
+            meta.for_func(f_ptr)
+                .unwrap()
+                .memory_attrs
+                .copy_ro_params
+                .is_empty()
+        );
+        assert!(
+            meta.for_func(f_mut)
+                .unwrap()
+                .memory_attrs
+                .copy_ro_params
+                .is_empty()
         );
     }
 }

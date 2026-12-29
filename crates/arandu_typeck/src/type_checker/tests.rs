@@ -2392,3 +2392,139 @@ fn empty_enum_match_is_exhaustive() {
         checked.diagnostics
     );
 }
+
+fn check_source_with_trusted_stdlib(source: &str) -> crate::TypeCheckResult {
+    let program = arandu_parser::parse(source).expect("regression fixture should parse");
+    let mut res = arandu_resolve::resolve_for_test(0, &program);
+    std::sync::Arc::make_mut(&mut res.symbols).trusted_stdlib = true;
+    crate::type_check(res, &program, TargetInfo { pointer_width: 64 })
+}
+
+#[test]
+fn union_rejects_destructor_nocopy_mut_ref_and_user_generic_with_t103() {
+    let cases = [
+        (
+            "direct destructor",
+            r#"
+struct Owned { x: int }
+@Destructor
+func Owned.destroy(self: own Owned): void {}
+union Bad { o: Owned, i: i64 }
+func main(): int { return 0 }
+"#,
+        ),
+        (
+            "nested destructor",
+            r#"
+struct Owned { x: int }
+@Destructor
+func Owned.destroy(self: own Owned): void {}
+struct Wrapper { o: Owned }
+union Bad { w: Wrapper, i: i64 }
+func main(): int { return 0 }
+"#,
+        ),
+        (
+            "nested enum destructor",
+            r#"
+struct Owned { x: int }
+@Destructor
+func Owned.destroy(self: own Owned): void {}
+enum MaybeOwned { Some(Owned), None }
+union Bad { m: MaybeOwned, i: i64 }
+func main(): int { return 0 }
+"#,
+        ),
+        (
+            "array of destructor",
+            r#"
+struct Owned { x: int }
+@Destructor
+func Owned.destroy(self: own Owned): void {}
+union Bad { arr: [2]Owned, i: i64 }
+func main(): int { return 0 }
+"#,
+        ),
+        (
+            "explicit nocopy",
+            r#"
+@NoCopy
+struct Token { id: i64 }
+union Bad { t: Token, i: i64 }
+func main(): int { return 0 }
+"#,
+        ),
+        (
+            "mut ref field",
+            r#"
+union Bad { r: mut ref i64, i: i64 }
+func main(): int { return 0 }
+"#,
+        ),
+        (
+            "mut slice field",
+            r#"
+union Bad { s: mut []u8, i: i64 }
+func main(): int { return 0 }
+"#,
+        ),
+        (
+            "user generic type param",
+            r#"
+union Slot<T> { uninit: u8, value: T }
+func main(): int { return 0 }
+"#,
+        ),
+    ];
+
+    for (label, source) in cases {
+        let checked = check_source_for_regression(source);
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == DiagCode::T103InvalidUnionField),
+            "{label} must emit T103, got: {:?}",
+            checked.diagnostics
+        );
+    }
+}
+
+#[test]
+fn union_allows_pod_nullable_ptr_and_trusted_stdlib_inline_slot() {
+    let pod = check_source_for_regression(
+        r#"
+struct Pair { a: i32, b: i32 }
+@Repr("C")
+union Value {
+    i: i64
+    f: f64
+    p: ptr[u8]?
+    pair: Pair
+    arr: [2]u32
+}
+func main(): int { return 0 }
+"#,
+    );
+    assert!(
+        pod.diagnostics.is_empty(),
+        "POD + ptr[u8]? union must produce no diagnostics: {:?}",
+        pod.diagnostics
+    );
+
+    let stdlib_slot = check_source_with_trusted_stdlib(
+        r#"
+@Union
+struct InlineSlot<T> {
+    uninit: u8
+    value: T
+}
+func main(): int { return 0 }
+"#,
+    );
+    assert!(
+        stdlib_slot.diagnostics.is_empty(),
+        "trusted_stdlib InlineSlot<T> must produce no diagnostics: {:?}",
+        stdlib_slot.diagnostics
+    );
+}

@@ -118,6 +118,8 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 &return_ty,
                 is_variadic,
             )?;
+        } else if !self.module.is_defined_in_cgu(symbol) {
+            self.module.require_internal_func_declaration(symbol)?;
         }
         // Extern/host calls use the flattened C ABI; Arandu-defined callees keep
         // first-class fat pointers as `{ ptr, i64 }` values.
@@ -147,8 +149,29 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 }
             }
         }
-        for (argument, expected) in args.iter().zip(fixed_params) {
+        let callee_copy_ro = if !exported && self.module.is_internal(symbol) {
+            self.module
+                .program_funcs_by_symbol
+                .get(&symbol)
+                .map(|&idx| &self.module.program.funcs[idx])
+                .zip(
+                    self.module
+                        .alias_metadata
+                        .and_then(|meta| meta.for_func(symbol)),
+                )
+        } else {
+            None
+        };
+        for (arg_idx, (argument, expected)) in args.iter().zip(fixed_params).enumerate() {
             if self.module.is_void(expected) {
+                continue;
+            }
+            if let Some((callee_func, meta)) = callee_copy_ro
+                && let Some(&param_temp) = callee_func.params.get(arg_idx)
+                && meta.memory_attrs.copy_ro_params.contains(&param_temp)
+            {
+                let addr = self.aggregate_address(argument, expected)?;
+                rendered.push(format!("ptr {addr}"));
                 continue;
             }
             if exported && is_export_aggregate(expected) {

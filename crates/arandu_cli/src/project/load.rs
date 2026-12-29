@@ -72,6 +72,23 @@ pub enum TargetSelection {
     Bin(Option<String>),
 }
 
+/// Explicit LLVM LTO mode for multi-CGU host builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlvmLtoMode {
+    None,
+    Thin,
+}
+
+impl LlvmLtoMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Thin => "thin",
+        }
+    }
+}
+
 /// Shared flags for project / doctor commands.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectFlags {
@@ -94,6 +111,10 @@ pub struct ProjectFlags {
     pub cpu: Option<String>,
     /// Comma-separated target ISA feature overrides (`+avx2,+fma,-bmi1`).
     pub target_feature: Option<String>,
+    /// Number of LLVM codegen units for host `-b llvm` executable builds.
+    pub codegen_units: Option<usize>,
+    /// LTO mode for multi-CGU host `-b llvm` executable builds.
+    pub lto: Option<LlvmLtoMode>,
     pub quiet: bool,
     /// `obj` or `llvm-ir`. Bare-metal LLVM builds default to an object file.
     pub emit: Option<String>,
@@ -211,6 +232,40 @@ pub fn parse_project_flags(args: &[String]) -> Result<(ProjectFlags, Vec<String>
             }
             i += 1;
             flags.target_feature = Some(args[i].clone());
+        } else if let Some(v) = a.strip_prefix("--codegen-units=") {
+            let parsed = v
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| (1..=256).contains(&n))
+                .ok_or("--codegen-units requires an integer between 1 and 256")?;
+            flags.codegen_units = Some(parsed);
+        } else if a == "--codegen-units" {
+            if missing_option_value(args, i) {
+                return Err("--codegen-units requires an integer between 1 and 256".into());
+            }
+            i += 1;
+            let parsed = args[i]
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| (1..=256).contains(&n))
+                .ok_or("--codegen-units requires an integer between 1 and 256")?;
+            flags.codegen_units = Some(parsed);
+        } else if let Some(v) = a.strip_prefix("--lto=") {
+            flags.lto = Some(match v {
+                "thin" => LlvmLtoMode::Thin,
+                "none" => LlvmLtoMode::None,
+                _ => return Err("--lto accepts thin or none".into()),
+            });
+        } else if a == "--lto" {
+            if missing_option_value(args, i) {
+                return Err("--lto accepts thin or none".into());
+            }
+            i += 1;
+            flags.lto = Some(match args[i].as_str() {
+                "thin" => LlvmLtoMode::Thin,
+                "none" => LlvmLtoMode::None,
+                _ => return Err("--lto accepts thin or none".into()),
+            });
         } else if let Some(v) = a.strip_prefix("--target=") {
             if v.is_empty() {
                 return Err("--target requires a target triple argument".into());
@@ -660,5 +715,40 @@ mod tests {
             Some(std::path::Path::new("firmware.a"))
         );
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn parses_codegen_units_and_lto_flags() {
+        let (flags, rest) =
+            parse_project_flags(&args(&["--codegen-units=4", "--lto=thin", "."])).unwrap();
+        assert_eq!(flags.codegen_units, Some(4));
+        assert_eq!(flags.lto, Some(super::LlvmLtoMode::Thin));
+        assert_eq!(rest, vec!["."]);
+
+        let (flags, rest) =
+            parse_project_flags(&args(&["--codegen-units", "1", "--lto", "none"])).unwrap();
+        assert_eq!(flags.codegen_units, Some(1));
+        assert_eq!(flags.lto, Some(super::LlvmLtoMode::None));
+        assert!(rest.is_empty());
+
+        for bad in [
+            vec!["--codegen-units=0"],
+            vec!["--codegen-units=257"],
+            vec!["--codegen-units=abc"],
+            vec!["--codegen-units"],
+            vec!["--codegen-units", "--release"],
+        ] {
+            let err = parse_project_flags(&args(&bad)).unwrap_err();
+            assert_eq!(err, "--codegen-units requires an integer between 1 and 256");
+        }
+        for bad in [
+            vec!["--lto=fat"],
+            vec!["--lto=full"],
+            vec!["--lto"],
+            vec!["--lto", "--release"],
+        ] {
+            let err = parse_project_flags(&args(&bad)).unwrap_err();
+            assert_eq!(err, "--lto accepts thin or none");
+        }
     }
 }

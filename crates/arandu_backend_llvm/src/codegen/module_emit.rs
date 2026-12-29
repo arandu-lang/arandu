@@ -5,12 +5,15 @@ use std::fmt::Write as _;
 use arandu_middle::alias_metadata::ProgramAliasMetadata;
 use arandu_middle::amir::{AmirConstant, AmirFunc, AmirOperand, AmirProgram, AmirStmt};
 use arandu_middle::intrinsics::IntrinsicKind;
-use arandu_middle::layout::LayoutEngine;
+use arandu_middle::layout::{LayoutEngine, ParamAbi, ReturnAbi, is_export_aggregate};
 use arandu_middle::type_context::CodegenTypeContext;
 use arandu_middle::types::{ArType, Primitive, VectorType};
 use arandu_middle::{DiagCode, Diagnostic, SymbolId, SymbolKind, SymbolTable};
 
-use super::{FuncEmitter, ModuleEmitter, escape_c_string, ice, quote_name};
+use super::export::lanes_ty;
+use super::{
+    ExportReturn, FuncEmitter, ModuleEmitter, escape_c_string, ice, quote_name, temp_name,
+};
 use crate::types::{fat_ptr_llvm_ty, llvm_type, ptr_int};
 
 impl<'a> ModuleEmitter<'a> {
@@ -20,6 +23,30 @@ impl<'a> ModuleEmitter<'a> {
         info: &'a dyn CodegenTypeContext,
         alias_metadata: Option<&'a ProgramAliasMetadata>,
     ) -> Self {
+        let all_indices: Vec<usize> = (0..program.funcs.len()).collect();
+        Self::new_for_cgu(
+            program,
+            symbols,
+            info,
+            alias_metadata,
+            0,
+            false,
+            all_indices,
+            BTreeSet::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_for_cgu(
+        program: &'a AmirProgram,
+        symbols: &'a SymbolTable,
+        info: &'a dyn CodegenTypeContext,
+        alias_metadata: Option<&'a ProgramAliasMetadata>,
+        cgu_index: usize,
+        is_multi_cgu: bool,
+        cgu_func_indices: Vec<usize>,
+        cross_cgu_symbols: BTreeSet<SymbolId>,
+    ) -> Self {
         let mut string_globals = HashMap::new();
         let mut globals = Vec::new();
         for (index, entry) in program.literal_pool.entries.iter().enumerate() {
@@ -28,54 +55,74 @@ impl<'a> ModuleEmitter<'a> {
             };
             let name = format!("@.str.{index}");
             let length = bytes.len();
-            globals.push(format!(
-                "{name} = private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
-                length + 1,
-                escape_c_string(bytes)
-            ));
+            if !is_multi_cgu {
+                globals.push(format!(
+                    "{name} = private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
+                    length + 1,
+                    escape_c_string(bytes)
+                ));
+            }
             string_globals.insert(index as u32, (name, length));
         }
-        // `static mut` storage: its initial image as bytes. Code reaches it
-        // through an opaque pointer, so the global's own type is a byte array.
-        let little = info.target_identity().is_little_endian();
-        for item in &program.statics {
-            let Some(image) = arandu_middle::ctfe::const_value_bytes(
-                &item.init,
-                item.ty,
-                info.type_interner(),
-                info,
-                info.target_layout(),
-                little,
-            ) else {
-                continue;
+        // `static mut` storage: in multi-CGU mode, CGU 0 owns external definitions
+        // while secondary CGUs emit `external global i8` declarations on demand.
+        if !is_multi_cgu || cgu_index == 0 {
+            let static_linkage = if is_multi_cgu {
+                "global"
+            } else {
+                "internal global"
             };
-            let pointer = info.target_layout().pointer.size;
-            let object_names: Vec<String> = (0..image.objects.len())
-                .map(|index| quote_name(&format!("{}__{index}", item.name)))
-                .collect();
-            // The objects its pointers reach (string bytes, slice elements)
-            // are read-only globals of their own.
-            for (object, name) in image.objects.iter().zip(&object_names) {
+            let little = info.target_identity().is_little_endian();
+            for item in &program.statics {
+                let Some(image) = arandu_middle::ctfe::const_value_bytes(
+                    &item.init,
+                    item.ty,
+                    info.type_interner(),
+                    info,
+                    info.target_layout(),
+                    little,
+                ) else {
+                    continue;
+                };
+                let pointer = info.target_layout().pointer.size;
+                let object_names: Vec<String> = (0..image.objects.len())
+                    .map(|index| quote_name(&format!("{}__{index}", item.name)))
+                    .collect();
+                // The objects its pointers reach (string bytes, slice elements)
+                // are read-only globals of their own.
+                for (object, name) in image.objects.iter().zip(&object_names) {
+                    globals.push(static_global(
+                        name,
+                        "internal constant",
+                        &object.bytes,
+                        object.alignment,
+                        &object.relocations,
+                        &object_names,
+                        pointer,
+                    ));
+                }
                 globals.push(static_global(
-                    name,
-                    "internal constant",
-                    &object.bytes,
-                    object.alignment,
-                    &object.relocations,
+                    &quote_name(&item.name),
+                    static_linkage,
+                    &image.bytes,
+                    image.alignment,
+                    &image.relocations,
                     &object_names,
                     pointer,
                 ));
             }
-            globals.push(static_global(
-                &quote_name(&item.name),
-                "internal global",
-                &image.bytes,
-                image.alignment,
-                &image.relocations,
-                &object_names,
-                pointer,
-            ));
         }
+
+        let program_funcs_by_symbol = program
+            .funcs
+            .iter()
+            .enumerate()
+            .map(|(idx, func)| (func.symbol, idx))
+            .collect();
+        let cgu_defined_funcs = cgu_func_indices
+            .iter()
+            .map(|&idx| program.funcs[idx].symbol)
+            .collect();
 
         Self {
             program,
@@ -84,6 +131,7 @@ impl<'a> ModuleEmitter<'a> {
             interner: info.type_interner(),
             layout: LayoutEngine::from_data_layout(info.target_layout()),
             string_globals,
+            emitted_string_globals: RefCell::new(BTreeSet::new()),
             globals,
             declarations: RefCell::new(BTreeMap::new()),
             host_runtime_refs: RefCell::new(BTreeMap::new()),
@@ -100,7 +148,336 @@ impl<'a> ModuleEmitter<'a> {
                     info.type_interner(),
                 )
                 .coroutine,
+            cgu_index,
+            is_multi_cgu,
+            cgu_func_indices,
+            cgu_defined_funcs,
+            cross_cgu_symbols,
+            program_funcs_by_symbol,
         }
+    }
+
+    pub(super) fn string_global(&self, index: u32) -> Result<(String, usize), Diagnostic> {
+        let entry = self
+            .string_globals
+            .get(&index)
+            .cloned()
+            .ok_or_else(|| ice("string literal has no LLVM global"))?;
+        if self.is_multi_cgu {
+            self.emitted_string_globals.borrow_mut().insert(index);
+        }
+        Ok(entry)
+    }
+
+    pub(super) fn require_static_declaration(&self, name: &str) {
+        let quoted = quote_name(name);
+        let key = format!("static:{quoted}");
+        self.require_declaration(key.as_str(), format!("@{quoted} = external global i8"));
+    }
+
+    pub(super) fn format_func_signature_parts(
+        &self,
+        func: &AmirFunc,
+        include_param_names: bool,
+    ) -> Result<FuncSignatureParts, Diagnostic> {
+        let return_ty = self.interner.resolve(func.return_type);
+        let function_name = self.function_name(func.symbol);
+        let is_main = function_name == "main";
+        let exported = self.symbols.is_exported(func.symbol);
+        let span = self.symbols.get(func.symbol).span;
+        let mut return_text = if is_main && self.is_void(&return_ty) {
+            "i32".to_owned()
+        } else {
+            self.llvm_ty(&return_ty)?
+        };
+        if exported && !is_main {
+            return_text = format!(
+                "{}{return_text}",
+                super::export::scalar_extension(&return_ty)
+            );
+        }
+        let mut sret = None;
+        let mut export_return = None;
+        if exported && is_export_aggregate(&return_ty) {
+            let info = self.classify_export_type(&return_ty, span)?;
+            let (aggregate, align) = self.alloca_type(&return_ty)?;
+            return_text = match &info.ret {
+                ReturnAbi::Void => "void".to_owned(),
+                ReturnAbi::Sret => {
+                    sret = Some((aggregate.clone(), align));
+                    "void".to_owned()
+                }
+                ReturnAbi::Direct(lanes) => lanes_ty(lanes),
+            };
+            export_return = Some(ExportReturn {
+                info,
+                aggregate,
+                align,
+            });
+        }
+
+        let func_meta = self
+            .alias_metadata
+            .and_then(|meta| meta.for_func(func.symbol));
+        let mut params = Vec::new();
+        let mut aggregate_params = Vec::new();
+        let mut copy_ro_params = Vec::new();
+        if let Some((aggregate, align)) = &sret {
+            if include_param_names {
+                params.push(format!("ptr sret({aggregate}) align {align} %sret"));
+            } else {
+                params.push(format!("ptr sret({aggregate}) align {align}"));
+            }
+        }
+        for temp in &func.params {
+            let ty = self.interner.resolve(func.temps[temp.as_usize()].ty);
+            if exported && is_export_aggregate(&ty) {
+                let mut info = self.classify_export_type(&ty, span)?;
+                if self.is_exported_destructor_receiver(func.symbol, &ty) {
+                    info.param = ParamAbi::OwnedPointer;
+                }
+                let (aggregate, _) = self.alloca_type(&ty)?;
+                let rendered = match &info.param {
+                    ParamAbi::Ignored => String::new(),
+                    ParamAbi::Indirect => {
+                        if include_param_names {
+                            format!(
+                                "ptr byval({aggregate}) align {} %p{}",
+                                info.align.max(1),
+                                temp.as_usize()
+                            )
+                        } else {
+                            format!("ptr byval({aggregate}) align {}", info.align.max(1))
+                        }
+                    }
+                    ParamAbi::OwnedPointer => {
+                        if include_param_names {
+                            format!("ptr %p{}", temp.as_usize())
+                        } else {
+                            "ptr".to_owned()
+                        }
+                    }
+                    ParamAbi::Direct(lanes) => lanes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, lane)| {
+                            if include_param_names {
+                                format!(
+                                    "{} %p{}_{index}",
+                                    super::export::part_ty(lane.part),
+                                    temp.as_usize()
+                                )
+                            } else {
+                                super::export::part_ty(lane.part)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                };
+                if !rendered.is_empty() {
+                    params.push(rendered);
+                }
+                aggregate_params.push((*temp, info, aggregate));
+            } else {
+                if self.is_void(&ty) {
+                    continue;
+                }
+                let mut attribute = String::new();
+                let param_llvm_ty;
+                if !exported
+                    && func_meta.is_some_and(|m| m.memory_attrs.copy_ro_params.contains(temp))
+                    && let Ok(layout) = self.layout.layout_of_type(&ty, self.interner, self.info)
+                    && layout.size > 0
+                {
+                    param_llvm_ty = "ptr".to_owned();
+                    attribute.push_str(&format!(
+                        "noalias readonly nonnull align {} dereferenceable({}) ",
+                        layout.align.max(1),
+                        layout.size
+                    ));
+                    copy_ro_params.push(*temp);
+                } else {
+                    param_llvm_ty = self.llvm_ty(&ty)?;
+                    let computed = match &ty {
+                        ArType::Ref(inner) | ArType::RefMut(inner) if param_llvm_ty == "ptr" => {
+                            if let Some(meta) = func_meta {
+                                let mut attr = String::new();
+                                if meta.memory_attrs.no_alias_params.contains(temp) {
+                                    attr.push_str("noalias ");
+                                }
+                                if meta.memory_attrs.read_only_params.contains(temp) {
+                                    attr.push_str("readonly ");
+                                }
+                                attr.push_str("nonnull ");
+                                let inner_ar = self.interner.resolve(*inner);
+                                if let Ok(layout) =
+                                    self.layout
+                                        .layout_of_type(&inner_ar, self.interner, self.info)
+                                    && layout.size > 0
+                                {
+                                    attr.push_str(&format!(
+                                        "align {} dereferenceable({}) ",
+                                        layout.align.max(1),
+                                        layout.size
+                                    ));
+                                }
+                                attr
+                            } else {
+                                "nonnull ".to_owned()
+                            }
+                        }
+                        ArType::Ref(_) | ArType::RefMut(_) => "nonnull ".to_owned(),
+                        _ if exported => super::export::scalar_extension(&ty).to_owned(),
+                        _ => String::new(),
+                    };
+                    attribute.push_str(&computed);
+                }
+                if include_param_names {
+                    params.push(format!("{param_llvm_ty} {attribute}{}", temp_name(*temp)));
+                } else {
+                    let attr = attribute.trim_end();
+                    if attr.is_empty() {
+                        params.push(param_llvm_ty);
+                    } else {
+                        params.push(format!("{param_llvm_ty} {attr}"));
+                    }
+                }
+            }
+        }
+        let mem_attr = if let Some(meta) = func_meta {
+            if meta.memory_attrs.read_none {
+                "memory(none) "
+            } else if meta.memory_attrs.arg_mem_read_only {
+                "memory(argmem: read) "
+            } else if meta.memory_attrs.read_only {
+                "memory(read) "
+            } else if meta.memory_attrs.arg_mem_read_write {
+                "memory(argmem: readwrite) "
+            } else {
+                ""
+            }
+        } else {
+            ""
+        };
+        let nonnull_ret = if func_meta.is_some_and(|meta| meta.memory_attrs.returns_non_null)
+            && return_text == "ptr"
+        {
+            "nonnull "
+        } else {
+            ""
+        };
+        Ok(FuncSignatureParts {
+            return_text,
+            nonnull_ret,
+            params,
+            mem_attr,
+            export_return,
+            aggregate_params,
+            copy_ro_params,
+        })
+    }
+
+    pub(super) fn finish_module_text(&self, body: &str) -> String {
+        let mut output = String::new();
+        if self.is_multi_cgu {
+            let _ = writeln!(output, "; ModuleID = 'arandu-cgu-{:02}'", self.cgu_index);
+            let _ = writeln!(
+                output,
+                "source_filename = \"arandu-cgu-{:02}\"",
+                self.cgu_index
+            );
+        } else {
+            output.push_str("; ModuleID = 'arandu'\n");
+            output.push_str("source_filename = \"arandu\"\n");
+        }
+        if let Some(profile) = arandu_middle::embedded_profile(&self.info.target_identity().triple)
+        {
+            let _ = write!(
+                output,
+                "target triple = \"{}\"\ntarget datalayout = \"{}\"\n",
+                profile.llvm_triple(),
+                profile.llvm_datalayout()
+            );
+        }
+        output.push('\n');
+        let mut wrote_global = false;
+        if self.is_multi_cgu {
+            for &lit_idx in self.emitted_string_globals.borrow().iter() {
+                if let Some(entry) = self.program.literal_pool.entries.get(lit_idx as usize)
+                    && let Some(bytes) = entry_string_bytes(entry)
+                {
+                    let name = format!("@.str.{lit_idx}");
+                    let _ = writeln!(
+                        output,
+                        "{name} = private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1",
+                        bytes.len() + 1,
+                        escape_c_string(bytes)
+                    );
+                    wrote_global = true;
+                }
+            }
+        }
+        for global in &self.globals {
+            output.push_str(global);
+            output.push('\n');
+            wrote_global = true;
+        }
+        if wrote_global {
+            output.push('\n');
+        }
+        for declaration in self.declarations.borrow().values() {
+            output.push_str(declaration);
+            output.push('\n');
+        }
+        output.push('\n');
+        output.push_str(body);
+        let metadata_nodes = self.metadata_nodes.borrow();
+        if !metadata_nodes.is_empty() {
+            output.push('\n');
+            for (index, body) in metadata_nodes.iter().enumerate() {
+                let _ = writeln!(output, "!{index} = {body}");
+            }
+        }
+        let attr_groups = self.attr_groups.borrow();
+        if !attr_groups.is_empty() {
+            let mut ordered: Vec<(&usize, &String)> =
+                attr_groups.iter().map(|(k, v)| (v, k)).collect();
+            ordered.sort_by_key(|(id, _)| **id);
+            output.push('\n');
+            for (id, features) in ordered {
+                let _ = writeln!(
+                    output,
+                    "attributes #{id} = {{ \"target-features\"=\"{features}\" }}"
+                );
+            }
+        }
+        output
+    }
+
+    pub(super) fn require_internal_func_declaration(
+        &self,
+        symbol: SymbolId,
+    ) -> Result<(), Diagnostic> {
+        let Some(&idx) = self.program_funcs_by_symbol.get(&symbol) else {
+            return Ok(());
+        };
+        let func = &self.program.funcs[idx];
+        let name = self.function_name(symbol);
+        let key = format!("fn:{name}");
+        if self.declarations.borrow().contains_key(&key) {
+            return Ok(());
+        }
+        let sig = self.format_func_signature_parts(func, false)?;
+        let decl = format!(
+            "declare {}{} @{}({}) {}nounwind",
+            sig.nonnull_ret,
+            sig.return_text,
+            quote_name(&name),
+            sig.params.join(", "),
+            sig.mem_attr,
+        );
+        self.require_declaration(&key, decl);
+        Ok(())
     }
 
     /// Materialize a declaration the first time emission references it.
@@ -388,7 +765,9 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     pub(super) fn emit(self) -> Result<String, Diagnostic> {
-        if let Some((_, second, name)) = self.symbols.exported_symbol_collision() {
+        if !self.is_multi_cgu
+            && let Some((_, second, name)) = self.symbols.exported_symbol_collision()
+        {
             return Err(Diagnostic::error(
                 DiagCode::T049InvalidFfiExport,
                 format!(
@@ -398,7 +777,8 @@ impl<'a> ModuleEmitter<'a> {
             ));
         }
         let mut body = String::new();
-        for func in &self.program.funcs {
+        for &func_idx in &self.cgu_func_indices {
+            let func = &self.program.funcs[func_idx];
             let function = FuncEmitter::new(&self, func)?;
             body.push_str(&function.emit()?);
             body.push('\n');
@@ -412,59 +792,15 @@ impl<'a> ModuleEmitter<'a> {
             );
         }
 
-        if let Some(profile) = arandu_middle::embedded_profile(&self.info.target_identity().triple)
+        if !self.is_multi_cgu
+            && let Some(profile) =
+                arandu_middle::embedded_profile(&self.info.target_identity().triple)
             && let Err(diagnostic) = self.check_freestanding_exports(profile.triple())
         {
             return Err(diagnostic);
         }
 
-        let mut output = String::new();
-        output.push_str("; ModuleID = 'arandu'\n");
-        output.push_str("source_filename = \"arandu\"\n");
-        if let Some(profile) = arandu_middle::embedded_profile(&self.info.target_identity().triple)
-        {
-            let _ = write!(
-                output,
-                "target triple = \"{}\"\ntarget datalayout = \"{}\"\n",
-                profile.llvm_triple(),
-                profile.llvm_datalayout()
-            );
-        }
-        output.push('\n');
-        for global in &self.globals {
-            output.push_str(global);
-            output.push('\n');
-        }
-        if !self.globals.is_empty() {
-            output.push('\n');
-        }
-        for declaration in self.declarations.borrow().values() {
-            output.push_str(declaration);
-            output.push('\n');
-        }
-        output.push('\n');
-        output.push_str(&body);
-        let metadata_nodes = self.metadata_nodes.borrow();
-        if !metadata_nodes.is_empty() {
-            output.push('\n');
-            for (index, body) in metadata_nodes.iter().enumerate() {
-                let _ = writeln!(output, "!{index} = {body}");
-            }
-        }
-        let attr_groups = self.attr_groups.borrow();
-        if !attr_groups.is_empty() {
-            let mut ordered: Vec<(&usize, &String)> =
-                attr_groups.iter().map(|(k, v)| (v, k)).collect();
-            ordered.sort_by_key(|(id, _)| **id);
-            output.push('\n');
-            for (id, features) in ordered {
-                let _ = writeln!(
-                    output,
-                    "attributes #{id} = {{ \"target-features\"=\"{features}\" }}"
-                );
-            }
-        }
-        Ok(output)
+        Ok(self.finish_module_text(&body))
     }
 
     pub(super) fn function_name(&self, symbol: SymbolId) -> String {
@@ -475,16 +811,22 @@ impl<'a> ModuleEmitter<'a> {
     }
 
     pub(super) fn is_internal(&self, symbol: SymbolId) -> bool {
-        self.program.funcs.iter().any(|func| func.symbol == symbol)
+        self.program_funcs_by_symbol.contains_key(&symbol)
+    }
+
+    pub(super) fn is_defined_in_cgu(&self, symbol: SymbolId) -> bool {
+        self.cgu_defined_funcs.contains(&symbol)
     }
 
     /// Linkage prefix for a function definition.
     ///
-    /// Only `@Export` and `main` are visible to the linker. Every other
-    /// definition keeps internal linkage, so an unannotated function never
-    /// leaks a global symbol into the object file.
+    /// Only `@Export`, `main`, and symbols referenced from another CGU are
+    /// visible to the linker. Every other definition keeps internal linkage.
     pub(super) fn definition_linkage(&self, symbol: SymbolId, name: &str) -> &'static str {
-        if name == "main" || self.symbols.is_exported(symbol) {
+        if name == "main"
+            || self.symbols.is_exported(symbol)
+            || self.cross_cgu_symbols.contains(&symbol)
+        {
             ""
         } else {
             "internal "
@@ -950,6 +1292,171 @@ fn is_host_runtime_symbol(name: &str) -> bool {
 /// `Str` holds UTF-8 text; `Bytes` holds a frozen blob that may contain
 /// non-UTF-8 bytes. Both share the `str` fat-pointer ABI (data + length), so
 /// they share the same rodata global and only the backing storage differs.
+pub(super) struct FuncSignatureParts {
+    pub(super) return_text: String,
+    pub(super) nonnull_ret: &'static str,
+    pub(super) params: Vec<String>,
+    pub(super) mem_attr: &'static str,
+    pub(super) export_return: Option<super::ExportReturn>,
+    pub(super) aggregate_params: Vec<(
+        arandu_middle::amir::TempId,
+        arandu_middle::layout::ExportAbiInfo,
+        String,
+    )>,
+    pub(super) copy_ro_params: Vec<arandu_middle::amir::TempId>,
+}
+
+pub(super) fn emit_partitioned_cgus(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    info: &dyn CodegenTypeContext,
+    alias_metadata: Option<&ProgramAliasMetadata>,
+    num_cgus: usize,
+) -> Result<Vec<super::LlvmCgu>, Diagnostic> {
+    use std::cmp::Reverse;
+    let k = num_cgus.clamp(1, program.funcs.len());
+
+    // Group functions by file_id to preserve module locality (editing 1 file
+    // invalidates at most 1 CGU and intra-module calls remain in the same CGU).
+    let mut by_file: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (idx, func) in program.funcs.iter().enumerate() {
+        by_file.entry(func.symbol.file_id).or_default().push(idx);
+    }
+
+    let mut buckets: Vec<(usize, Vec<usize>)> = (0..k).map(|_| (0usize, Vec::new())).collect();
+    if by_file.len() >= k {
+        // Assign files deterministically by `file_id` order so editing statements
+        // in one file never reshuffles untouched files across CGU indices.
+        for (order_idx, (_, idxs)) in by_file.into_iter().enumerate() {
+            buckets[order_idx % k].1.extend(idxs);
+        }
+    } else {
+        let mut items: Vec<(usize, u32, u32, usize)> = program
+            .funcs
+            .iter()
+            .enumerate()
+            .map(|(idx, func)| {
+                let weight = func.stmts.payloads.len().saturating_add(1);
+                (weight, func.symbol.file_id, func.symbol.local_id.0, idx)
+            })
+            .collect();
+        items.sort_by_key(|(weight, file_id, local_id, _)| (Reverse(*weight), *file_id, *local_id));
+        for (weight, _, _, idx) in items {
+            let Some((best, _)) = buckets
+                .iter()
+                .enumerate()
+                .min_by_key(|(bi, (bw, _))| (*bw, *bi))
+            else {
+                break;
+            };
+            buckets[best].0 = buckets[best].0.saturating_add(weight);
+            buckets[best].1.push(idx);
+        }
+    }
+
+    let mut partitions: Vec<Vec<usize>> = buckets
+        .into_iter()
+        .map(|(_, mut idxs)| {
+            idxs.sort_unstable();
+            idxs
+        })
+        .filter(|idxs| !idxs.is_empty())
+        .collect();
+    if partitions.is_empty() {
+        partitions.push((0..program.funcs.len()).collect());
+    }
+
+    let mut cgu_of: HashMap<SymbolId, usize> = HashMap::with_capacity(program.funcs.len());
+    for (ci, idxs) in partitions.iter().enumerate() {
+        for &idx in idxs {
+            cgu_of.insert(program.funcs[idx].symbol, ci);
+        }
+    }
+
+    let mut cross_cgu_symbols: BTreeSet<SymbolId> = BTreeSet::new();
+    for func in &program.funcs {
+        let Some(&owner_cgu) = cgu_of.get(&func.symbol) else {
+            continue;
+        };
+        let mut check_op = |op: &AmirOperand| {
+            if let AmirOperand::FunctionRef(sym) | AmirOperand::GlobalRef(sym) = op
+                && let Some(&target_cgu) = cgu_of.get(sym)
+                && target_cgu != owner_cgu
+            {
+                cross_cgu_symbols.insert(*sym);
+            }
+        };
+        for block in &func.blocks {
+            for stmt in func.block_stmts(block.id) {
+                arandu_middle::amir::visit::for_each_stmt_operand(stmt, &mut check_op);
+            }
+            arandu_middle::amir::visit::for_each_terminator_operand(
+                &block.terminator,
+                &mut check_op,
+            );
+        }
+    }
+    if partitions.len() > 1 {
+        for func in &program.funcs {
+            if info.is_destructor_instance(func.symbol) {
+                cross_cgu_symbols.insert(func.symbol);
+            }
+        }
+    }
+
+    let mut merged_host_refs: BTreeMap<SymbolId, BTreeSet<String>> = BTreeMap::new();
+    let mut result = Vec::with_capacity(partitions.len());
+    for (index, idxs) in partitions.into_iter().enumerate() {
+        let emitter = ModuleEmitter::new_for_cgu(
+            program,
+            symbols,
+            info,
+            alias_metadata,
+            index,
+            true,
+            idxs,
+            cross_cgu_symbols.clone(),
+        );
+        let ir = {
+            let mut body = String::new();
+            for &func_idx in &emitter.cgu_func_indices {
+                let func = &emitter.program.funcs[func_idx];
+                let function = FuncEmitter::new(&emitter, func)?;
+                body.push_str(&function.emit()?);
+                body.push('\n');
+            }
+            for (helper_name, kind) in emitter.trap_helpers.borrow().iter() {
+                let (msg, msg_len, len_ty) = emitter.require_trap_message(*kind);
+                emitter.require_llvm_trap();
+                let _ = writeln!(
+                    body,
+                    "define internal void @{helper_name}() cold noinline noreturn nounwind {{\nentry:\n  %0 = call {len_ty} @write(i32 2, ptr {msg}, {len_ty} {msg_len})\n  call void @llvm.trap()\n  unreachable\n}}\n"
+                );
+            }
+            for (sym, refs) in emitter.host_runtime_refs.borrow().iter() {
+                merged_host_refs
+                    .entry(*sym)
+                    .or_default()
+                    .extend(refs.iter().cloned());
+            }
+            emitter.finish_module_text(&body)
+        };
+        result.push(super::LlvmCgu {
+            index,
+            name: format!("cgu-{index:02}"),
+            ir,
+        });
+    }
+
+    if let Some(profile) = arandu_middle::embedded_profile(&info.target_identity().triple) {
+        let checker = ModuleEmitter::new(program, symbols, info, alias_metadata);
+        *checker.host_runtime_refs.borrow_mut() = merged_host_refs;
+        checker.check_freestanding_exports(profile.triple())?;
+    }
+
+    Ok(result)
+}
+
 fn entry_string_bytes(entry: &arandu_middle::literal_pool::AmirLiteralEntry) -> Option<&[u8]> {
     match entry {
         arandu_middle::literal_pool::AmirLiteralEntry::Str(value) => Some(value.as_bytes()),

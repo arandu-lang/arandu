@@ -674,6 +674,136 @@ int main(void) {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ABI OK");
 }
 
+#[test]
+fn exported_union_header_and_object_link_and_run_against_a_c_consumer() {
+    if !clang_available() {
+        return;
+    }
+    let tmp = common::temp_dir("arandu_llvm_export_union").unwrap();
+    let project = tmp.join("union_abi");
+    let init = run_cli_in(&tmp, &["new", "union_abi", "--lib", "--vcs=none"]);
+    assert!(
+        init.status.success(),
+        "new union_abi: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    fs::write(
+        project.join("src/lib.aru"),
+        r#"
+@Repr("C")
+public union Bits {
+    public i: i64
+    public f: f64
+}
+
+@Export
+public func bits_from_f64(x: f64): Bits {
+    return Bits { f: x }
+}
+
+@Export
+public func bits_to_i64(b: Bits): i64 {
+    unsafe {
+        return b.i
+    }
+}
+"#,
+    )
+    .expect("write library source");
+
+    let object = tmp.join("union_abi.o");
+    let object_arg = object.to_string_lossy().into_owned();
+    let build = run_cli_in(
+        &project,
+        &["build", "-b", "llvm", "--emit=obj", "-o", &object_arg],
+    );
+    assert!(
+        build.status.success(),
+        "build union_abi object: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let header = tmp.join("union_abi.h");
+    let header_arg = header.to_string_lossy().into_owned();
+    let emit_header = run_cli_in(
+        &project,
+        &["build", "-b", "llvm", "--emit=header", "-o", &header_arg],
+    );
+    assert!(
+        emit_header.status.success(),
+        "emit union C header: {}",
+        String::from_utf8_lossy(&emit_header.stderr)
+    );
+    let header_text = fs::read_to_string(&header).expect("header should exist");
+    assert!(
+        header_text.contains("typedef union Bits Bits;"),
+        "expected union typedef:\n{header_text}"
+    );
+    assert!(
+        !header_text.contains("typedef struct Bits Bits;"),
+        "union must not emit struct typedef:\n{header_text}"
+    );
+    assert!(
+        header_text.contains("union Bits {\n"),
+        "expected union definition:\n{header_text}"
+    );
+    assert!(
+        header_text.contains("_Static_assert(offsetof(Bits, i) == 0"),
+        "expected zero offset for Bits.i:\n{header_text}"
+    );
+    assert!(
+        header_text.contains("_Static_assert(offsetof(Bits, f) == 0"),
+        "expected zero offset for Bits.f:\n{header_text}"
+    );
+
+    let consumer = tmp.join("consumer.c");
+    fs::write(
+        &consumer,
+        r#"
+#include "union_abi.h"
+#include <stdio.h>
+
+int main(void) {
+    Bits b = bits_from_f64(1.0);
+    if (b.i != 4607182418800017408LL) { return 1; }
+    if (bits_to_i64(b) != 4607182418800017408LL) { return 2; }
+    b.f = 1.0;
+    if (bits_to_i64(b) != 4607182418800017408LL) { return 3; }
+    puts("UNION ABI OK");
+    return 0;
+}
+"#,
+    )
+    .expect("write consumer");
+
+    let binary = tmp.join("consumer");
+    let link = Command::new("clang")
+        .arg("-I")
+        .arg(&tmp)
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg(&consumer)
+        .arg(&object)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .expect("clang should run");
+    assert!(
+        link.status.success(),
+        "link C consumer: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&binary).output().expect("run consumer");
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "C consumer disagreed with exported union ABI: {}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "UNION ABI OK");
+}
+
 /// C has no sum types, so an exported `Result<T, E>` becomes a status code
 /// with the payload written through a trailing out-parameter. The header and
 /// the object must agree, and a real C consumer must see `0` for `Ok`.
@@ -1235,4 +1365,165 @@ func buffer_len(handle: ptr[Buffer]): usize {
     let symbols = String::from_utf8_lossy(&symbols.stdout);
     assert!(symbols.contains("T buffer_release"), "{symbols}");
     assert!(symbols.contains("T buffer_len"), "{symbols}");
+}
+
+#[test]
+fn build_b_llvm_multicgu_parity_cache_reuse_and_thin_lto() {
+    if !clang_available() {
+        return;
+    }
+    let tmp = common::temp_dir("arandu_llvm_multicgu").unwrap();
+    let init = run_cli_in(&tmp, &["new", "multi_cgu_pkg", "--bin", "--vcs=none"]);
+    assert!(
+        init.status.success(),
+        "new multi_cgu_pkg: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let project = tmp.join("multi_cgu_pkg");
+    let math_src = r#"
+@Cold
+public func helper_add(a: int, b: int): int {
+    return a + b
+}
+
+@Cold
+public func helper_mul(a: int, b: int): int {
+    let mut acc = 0
+    let mut i = 0
+    while i < b {
+        acc = acc + a
+        i = i + 1
+    }
+    return acc
+}
+"#;
+    let main_src = r#"
+import math
+
+func local_score(x: int): int {
+    return x + 10
+}
+
+public func main(): int {
+    let s = math.helper_add(3, 4)
+    let p = math.helper_mul(s, 2)
+    return local_score(p)
+}
+"#;
+    fs::write(project.join("src/math.aru"), math_src).expect("write math.aru");
+    fs::write(project.join("src/main.aru"), main_src).expect("write main.aru");
+
+    let run_build = |args: &[&str]| -> (String, i32) {
+        let out = run_cli_in(&project, args);
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.success(),
+            "build {args:?} failed:\nstdout={stdout}\nstderr={stderr}"
+        );
+        let artifact = stdout
+            .lines()
+            .find_map(|line| {
+                line.split("artifact=")
+                    .nth(1)
+                    .map(|value| value.trim().trim_end_matches(')').to_owned())
+            })
+            .unwrap_or_else(|| panic!("missing artifact= in:\n{stdout}"));
+        let run = Command::new(&artifact).output().expect("run built binary");
+        let code = run.status.code().expect("exit code");
+        (artifact, code)
+    };
+
+    // Single-CGU baseline vs multi-CGU (--lto=none).
+    let (_, code_cgu1) = run_build(&["build", "-b", "llvm", "--codegen-units=1", "--lto=none"]);
+    assert_eq!(code_cgu1, 24);
+
+    let (_, code_cgu2) = run_build(&["build", "-b", "llvm", "--codegen-units=2", "--lto=none"]);
+    assert_eq!(code_cgu2, code_cgu1);
+
+    let cache_dir = fs::read_dir(project.join("target/release"))
+        .expect("read target/release")
+        .filter_map(|e| {
+            let p = e.ok()?.path().join("deps/llvm-cgu");
+            p.is_dir().then_some(p)
+        })
+        .next()
+        .expect("expected llvm-cgu cache dir under target/release/<triple>/deps/llvm-cgu");
+    let read_cache = || -> std::collections::BTreeSet<String> {
+        fs::read_dir(&cache_dir)
+            .expect("read llvm-cgu cache dir")
+            .filter_map(|e| {
+                let e = e.ok()?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.ends_with(".o").then_some(name)
+            })
+            .collect()
+    };
+    let before = read_cache();
+    let before_cgu2: std::collections::BTreeSet<String> = before
+        .iter()
+        .filter(|n| n.starts_with("cgu-"))
+        .cloned()
+        .collect();
+    assert!(
+        before_cgu2.iter().any(|n| n.starts_with("cgu-00-"))
+            && before_cgu2.iter().any(|n| n.starts_with("cgu-01-")),
+        "expected cached cgu-00 and cgu-01 objects, got: {before_cgu2:?}"
+    );
+
+    // Edit only src/math.aru: with stable file_id partitioning and @Cold (no cross-CGU
+    // inlining), only math's CGU object should be recompiled.
+    fs::write(
+        project.join("src/math.aru"),
+        math_src.replace("acc = acc + a", "acc = acc + a + 1"),
+    )
+    .expect("update math.aru");
+    let (_, code_after) = run_build(&["build", "-b", "llvm", "--codegen-units=2", "--lto=none"]);
+    assert_eq!(code_after, 26);
+
+    let after = read_cache();
+    let recompiled: Vec<&String> = after.difference(&before).collect();
+    assert_eq!(
+        recompiled.len(),
+        1,
+        "expected exactly 1 CGU .o to be recompiled after editing src/math.aru; before={before:?}, after={after:?}, recompiled={recompiled:?}"
+    );
+
+    // Verify ThinLTO when supported by host toolchain (`ld.lld` on Linux or macOS).
+    let thin_lto_supported = cfg!(target_os = "macos")
+        || (cfg!(target_os = "linux")
+            && Command::new("ld.lld")
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success()));
+    if thin_lto_supported {
+        let (_, code_thin) = run_build(&["build", "-b", "llvm", "--codegen-units=2", "--lto=thin"]);
+        assert_eq!(code_thin, 26);
+    }
+
+    // Usage rejections.
+    for (args, expected_snippet) in [
+        (
+            vec!["build", "-b", "llvm", "--codegen-units=0"],
+            "--codegen-units",
+        ),
+        (vec!["build", "-b", "llvm", "--lto=fat"], "--lto"),
+        (
+            vec!["build", "-b", "llvm", "--codegen-units=2", "--emit=llvm-ir"],
+            "host `-b llvm` executable builds",
+        ),
+    ] {
+        let out = run_cli_in(&project, &args);
+        assert!(
+            !out.status.success(),
+            "expected failure for {args:?}, got success"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_snippet),
+            "expected '{expected_snippet}' in stderr for {args:?}, got:\n{stderr}"
+        );
+    }
 }

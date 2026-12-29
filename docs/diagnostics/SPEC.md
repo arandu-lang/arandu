@@ -299,6 +299,7 @@ Abaixo estão listados todos os diagnósticos mapeados para o compilador Arandu.
 | **T100** | `borrowed callback of type '{type}' cannot escape the call that received it` | Error | `0.3.0` | Parâmetro `(A) -> R` é emprestado e não escapante: só pode ser chamado ou repassado a outro parâmetro de callback; retorno, campo, atribuição tipada ou argumento não-callback são rejeitados (RFC 0032, L1). |
 | **T101** | `the initial value of 'static mut {name}' has no static data image` | Error | `0.3.0` | O valor inicial de `static mut` vira uma imagem na seção de dados; `str`, fatias e arrays de texto apontam para objetos somente leitura da própria imagem (relocações). Só enums cujo tag mora num nicho do payload ou nos bits de um ponteiro não têm imagem. |
 | **T102** | `typed hole: expected '{type}'` | Error | `0.3.0` | Um `todo`, `todo()` ou `todo("motivo")` continua no programa. O diagnóstico traz o tipo esperado, o motivo e até cinco locais que o preencheriam, como quick fix não preferido. Bloqueia build, run, testes e CTFE; no editor aparece como informação, com dica inline do tipo. |
+| **T103** | `invalid union field '{field}': {reason}` | Error | `0.5.0` | Campos de `union` / `@Union` compartilham armazenamento sem tag em tempo de execução, portanto não podem exigir drop (`@Destructor`), semântica `@NoCopy`, referências/slices mutáveis (`mut ref T`, `mut []T`), corrotinas ou parâmetros genéricos irrestritos fora da stdlib confiável. `ptr[T]?` continua permitido (niche-pointer optimization). |
 
 ---
 

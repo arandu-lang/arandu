@@ -29,6 +29,7 @@ impl<M: Module> AranduModule<M> {
         block_coverage: Option<&BlockCoverageSession>,
         funcs_by_symbol: Option<&FxHashMap<SymbolId, usize>>,
         precomputed_gen_shutdown: Option<bool>,
+        alias_metadata: Option<&arandu_middle::alias_metadata::ProgramAliasMetadata>,
     ) -> Result<FxHashMap<String, FuncId>, Diagnostic> {
         let lookup_func_index = |sym: SymbolId| -> Option<usize> {
             funcs_by_symbol
@@ -461,6 +462,7 @@ impl<M: Module> AranduModule<M> {
                     } else {
                         None
                     },
+                    alias_metadata,
                 );
                 translator.translate()?;
             }

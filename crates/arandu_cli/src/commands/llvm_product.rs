@@ -56,6 +56,13 @@ pub(crate) fn prepare(is_llvm: bool, flags: &ProjectFlags) -> Result<LlvmPlan, C
             "--cpu and --target-feature are not supported with bare-metal or wasm32 targets",
         ));
     }
+    if (flags.codegen_units.is_some() || flags.lto.is_some())
+        && (!is_llvm || embedded.is_some() || wasm || stop != LlvmStop::Executable)
+    {
+        return Err(CliFailure::usage(
+            "--codegen-units and --lto are supported only for host `-b llvm` executable builds",
+        ));
+    }
     if !is_llvm
         && stop != LlvmStop::Executable
         && stop != LlvmStop::Header

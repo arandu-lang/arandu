@@ -224,6 +224,7 @@ impl<'a> FuncTranslator<'a> {
                         .is_some_and(|temp| temp.is_copy)
                         && self.temp_aliases_local_cell(*t)))
                 && !self.binds_param_by_move(*t)
+                && !self.is_copy_ro_param(*t)
             {
                 let size = self.layout_of_id(local_ty).size as i32;
                 if size > 0 {

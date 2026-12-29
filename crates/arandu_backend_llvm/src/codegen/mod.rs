@@ -49,6 +49,14 @@ pub fn emit_llvm_ir(
     emit_llvm_ir_with_alias_metadata(program, symbols, info, None)
 }
 
+/// One deterministic textual LLVM IR Code Generation Unit (CGU).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LlvmCgu {
+    pub index: usize,
+    pub name: String,
+    pub ir: String,
+}
+
 /// Emit one textual LLVM module enriched with `ProgramAliasMetadata` (`RFC 0031`).
 pub fn emit_llvm_ir_with_alias_metadata(
     program: &AmirProgram,
@@ -61,6 +69,39 @@ pub fn emit_llvm_ir_with_alias_metadata(
         return Err(error);
     }
     ModuleEmitter::new(program, symbols, info, alias_metadata).emit()
+}
+
+/// Emit `program` partitioned deterministically into up to `num_cgus` textual
+/// LLVM IR modules suitable for parallel compilation and ThinLTO linking.
+pub fn emit_llvm_cgus(
+    program: &AmirProgram,
+    symbols: &SymbolTable,
+    info: &dyn CodegenTypeContext,
+    alias_metadata: Option<&ProgramAliasMetadata>,
+    num_cgus: usize,
+) -> Result<Vec<LlvmCgu>, Diagnostic> {
+    let diagnostics = arandu_middle::validate_amir_program(program, symbols, info.type_interner());
+    if let Some(error) = diagnostics.into_iter().next() {
+        return Err(error);
+    }
+    if let Some((_, second, name)) = symbols.exported_symbol_collision() {
+        return Err(Diagnostic::error(
+            DiagCode::T049InvalidFfiExport,
+            format!(
+                "exported symbol '{name}' is claimed by two functions; C has a single namespace, so give one of them a distinct `@Export(\"...\")` name"
+            ),
+            symbols.get(second).span,
+        ));
+    }
+    if num_cgus <= 1 || program.funcs.len() <= 1 {
+        let ir = ModuleEmitter::new(program, symbols, info, alias_metadata).emit()?;
+        return Ok(vec![LlvmCgu {
+            index: 0,
+            name: "cgu-00".to_owned(),
+            ir,
+        }]);
+    }
+    module_emit::emit_partitioned_cgus(program, symbols, info, alias_metadata, num_cgus)
 }
 
 pub(super) fn ice(message: impl Into<String>) -> Diagnostic {
@@ -86,6 +127,8 @@ pub(super) struct ModuleEmitter<'a> {
     interner: &'a TypeInterner,
     layout: LayoutEngine,
     string_globals: HashMap<u32, (String, usize)>,
+    /// Literal indices emitted lazily when `is_multi_cgu` is true.
+    emitted_string_globals: RefCell<BTreeSet<u32>>,
     globals: Vec<String>,
     /// Declarations requested by emission sites that actually reference the
     /// symbol. A declaration is a visible module entity in textual LLVM IR,
@@ -102,6 +145,12 @@ pub(super) struct ModuleEmitter<'a> {
     trap_helpers: RefCell<BTreeMap<String, arandu_middle::amir::TrapKind>>,
     alias_metadata: Option<&'a ProgramAliasMetadata>,
     has_coroutines: bool,
+    cgu_index: usize,
+    is_multi_cgu: bool,
+    cgu_func_indices: Vec<usize>,
+    cgu_defined_funcs: BTreeSet<SymbolId>,
+    cross_cgu_symbols: BTreeSet<SymbolId>,
+    program_funcs_by_symbol: HashMap<SymbolId, usize>,
 }
 
 pub(super) struct FuncEmitter<'a, 'm> {

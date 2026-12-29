@@ -64,6 +64,9 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
                 self.coerce(actual, expected)
             }
             AmirOperand::FunctionRef(symbol) | AmirOperand::GlobalRef(symbol) => {
+                if self.module.is_internal(*symbol) && !self.module.is_defined_in_cgu(*symbol) {
+                    self.module.require_internal_func_declaration(*symbol)?;
+                }
                 let value = TypedValue::new(
                     "ptr".to_owned(),
                     format!("@{}", quote_name(&self.module.function_name(*symbol))),
@@ -196,11 +199,7 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             }
             AmirLiteralEntry::Str(_) | AmirLiteralEntry::Bytes(_) => {
                 let index = id.0;
-                let (name, length) = self
-                    .module
-                    .string_globals
-                    .get(&index)
-                    .ok_or_else(|| ice("string literal has no LLVM global"))?;
+                let (name, length) = self.module.string_global(index)?;
                 if expected_text == "ptr" {
                     Ok(TypedValue::new(
                         "ptr",

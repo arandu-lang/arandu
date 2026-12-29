@@ -1730,3 +1730,49 @@ func main(): int {
     let c_source = emit_c(source, "swisstable_churn_utf8_checked_c");
     run_emitted_c_with_asan(&c_source, "swisstable_churn_utf8_checked_asan");
 }
+
+#[test]
+fn async_suspend_with_owned_destructor_drops_once_under_asan() {
+    let source = r#"
+static mut DROPS: int = 0
+
+struct Guard {
+    id: int
+}
+
+@Destructor
+func Guard.destroy(self: own Guard): void {
+    unsafe {
+        DROPS = DROPS + 1
+    }
+}
+
+async func tick(x: int): int {
+    return x + 10
+}
+
+async func hold_across_await(seed: int): int {
+    let g = Guard { id: seed }
+    let a = await tick(seed)
+    let b = await tick(a)
+    return b + g.id
+}
+
+func main(): int {
+    let total = await hold_across_await(5)
+    unsafe {
+        if total != 30 {
+            return 1
+        }
+        if DROPS != 1 {
+            return 2
+        }
+    }
+    return 0
+}
+"#;
+    let stdout = run(source, "async_suspend_owned_drop_once");
+    assert!(stdout.is_empty());
+    let c_source = emit_c(source, "async_suspend_owned_drop_once_c");
+    run_emitted_c_with_asan(&c_source, "async_suspend_owned_drop_once_asan");
+}

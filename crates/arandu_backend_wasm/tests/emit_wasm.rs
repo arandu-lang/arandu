@@ -258,3 +258,200 @@ fn func_with_i32_param_passes_wasmparser() {
         .validate_all(&bytes)
         .expect("wasmparser must validate");
 }
+
+#[test]
+fn copy_ro_param_skips_defensive_memory_copy_in_wasm() {
+    use arandu_middle::alias_metadata::{FuncAliasMetadata, FuncMemoryAttrs, ProgramAliasMetadata};
+    use arandu_middle::amir::local::{LocalId, TempId};
+    use arandu_middle::amir::{AmirLocal, AmirOperand, AmirPlace, AmirStmt};
+    use arandu_middle::layout::{StructFieldInfo, StructFields};
+    use wasmparser::{Operator, Parser, Payload};
+
+    let mut type_info = arandu_typeck::TypeInfo::new();
+    let i64_ty = type_info
+        .type_interner
+        .intern(ArType::Primitive(Primitive::I64));
+    let mut symbols = SymbolTable::new(0);
+    let big_sym = symbols
+        .define(
+            symbols.global_scope(),
+            "Big",
+            arandu_middle::SymbolKind::Struct,
+            arandu_base::Span::new(0, 0, 3),
+        )
+        .expect("struct sym");
+    let fn_sym = symbols
+        .define(
+            symbols.global_scope(),
+            "read_first",
+            arandu_middle::SymbolKind::Func,
+            arandu_base::Span::new(0, 4, 14),
+        )
+        .expect("func sym");
+    symbols.exported_functions.insert(fn_sym);
+
+    type_info.struct_fields.insert(
+        big_sym,
+        std::sync::Arc::new(StructFields::from_entries([
+            StructFieldInfo {
+                name: "a".into(),
+                symbol: None,
+                ty: i64_ty,
+                index: 0,
+            },
+            StructFieldInfo {
+                name: "b".into(),
+                symbol: None,
+                ty: i64_ty,
+                index: 1,
+            },
+            StructFieldInfo {
+                name: "c".into(),
+                symbol: None,
+                ty: i64_ty,
+                index: 2,
+            },
+            StructFieldInfo {
+                name: "d".into(),
+                symbol: None,
+                ty: i64_ty,
+                index: 3,
+            },
+        ])),
+    );
+
+    let void_ty = type_info.type_interner.intern(ArType::Void);
+    let big_ty =
+        type_info
+            .type_interner
+            .intern(ArType::named(big_sym, &[], &type_info.type_interner));
+
+    let ret_temp = TempId::from_usize(0);
+    let param_temp = TempId::from_usize(1);
+    let span = arandu_base::Span::new(0, 0, 0);
+
+    let mut stmts = AmirStmtTable::new();
+    let _store_id = stmts.push(AmirStmt::Store {
+        lhs: AmirPlace {
+            local: LocalId::from_usize(0),
+            projections: Default::default(),
+        },
+        rhs: AmirOperand::Copy(param_temp),
+    });
+    let range = DenseRange::new(0, 1);
+
+    let mut cfg = ControlFlowGraph::default();
+    cfg.successors.push(vec![]);
+    cfg.predecessors.push(vec![]);
+
+    let func = AmirFunc {
+        symbol: fn_sym,
+        return_type: void_ty,
+        receiver: None,
+        params: vec![param_temp],
+        locals: vec![AmirLocal {
+            id: LocalId::from_usize(0),
+            symbol: None,
+            ty: big_ty,
+            is_memory: false,
+            span,
+            use_span: Some(span),
+        }],
+        temps: vec![
+            AmirTemp {
+                id: ret_temp,
+                ty: void_ty,
+                is_copy: true,
+                is_nullable: false,
+                span,
+            },
+            AmirTemp {
+                id: param_temp,
+                ty: big_ty,
+                is_copy: true,
+                is_nullable: false,
+                span,
+            },
+        ],
+        blocks: vec![AmirBasicBlock {
+            id: BlockId::from_usize(0),
+            params: DenseRange::empty(),
+            statements: range,
+            terminator: AmirTerminator::Return,
+        }],
+        block_params: vec![],
+        stmts,
+        cfg,
+    };
+
+    let program = AmirProgram {
+        funcs: vec![func],
+        literal_pool: AmirLiteralPool::default(),
+        extern_funcs: Default::default(),
+        debug_bindings: Vec::new(),
+        debug_blocks: Vec::new(),
+        statics: Vec::new(),
+    };
+
+    let count_first_func_memcopies = |bytes: &[u8]| -> usize {
+        for payload in Parser::new(0).parse_all(bytes) {
+            if let Ok(Payload::CodeSectionEntry(body)) = payload {
+                let mut reader = body.get_operators_reader().expect("operators");
+                let mut copies = 0;
+                while !reader.eof() {
+                    if matches!(reader.read().expect("op"), Operator::MemoryCopy { .. }) {
+                        copies += 1;
+                    }
+                }
+                return copies;
+            }
+        }
+        panic!("expected at least one code section entry");
+    };
+
+    let baseline = arandu_backend_wasm::emit_wasm_with_alias_metadata(
+        &program,
+        &symbols,
+        &type_info.type_interner,
+        &type_info,
+        wasm32_layout(),
+        None,
+    )
+    .expect("baseline emit must succeed");
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default())
+        .validate_all(&baseline)
+        .expect("baseline wasm must validate");
+    assert!(
+        count_first_func_memcopies(&baseline) >= 1,
+        "without copy_ro_params, copying a large Copy param into a local emits memory.copy"
+    );
+
+    let mut alias_meta = ProgramAliasMetadata::default();
+    alias_meta.funcs.insert(
+        fn_sym,
+        FuncAliasMetadata {
+            memory_attrs: FuncMemoryAttrs {
+                copy_ro_params: vec![param_temp],
+                ..FuncMemoryAttrs::default()
+            },
+            ..FuncAliasMetadata::default()
+        },
+    );
+    let optimized = arandu_backend_wasm::emit_wasm_with_alias_metadata(
+        &program,
+        &symbols,
+        &type_info.type_interner,
+        &type_info,
+        wasm32_layout(),
+        Some(&alias_meta),
+    )
+    .expect("copy_ro emit must succeed");
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::default())
+        .validate_all(&optimized)
+        .expect("copy_ro wasm must validate");
+    assert_eq!(
+        count_first_func_memcopies(&optimized),
+        0,
+        "with copy_ro_params, defensive memory.copy must be elided"
+    );
+}

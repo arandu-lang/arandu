@@ -39,29 +39,36 @@ static inline void* ar_co_make_ready_heap(size_t size, void* val_ptr, size_t val
     return (void*)co;
 }
 
+static inline void ar_co_maybe_free(uint8_t* aw) {
+    if (aw && *(uint32_t*)(aw + 4) == 0x4152434fu) {
+        *(uint32_t*)(aw + 4) = 0;
+        free(aw);
+    }
+}
+
 static inline int64_t ar_co_await_i64(uint8_t* aw) {
     for (;;) {
         uint32_t d = *(uint32_t*)aw;
-        if (d == 0) return *(int64_t*)(aw + 8);
+        if (d == 0) { int64_t out = *(int64_t*)(aw + 8); ar_co_maybe_free(aw); return out; }
         if (d == 1) { *(uint32_t*)aw = 0; continue; }
-        return *(int64_t*)(aw + 8);
+        { int64_t out = *(int64_t*)(aw + 8); ar_co_maybe_free(aw); return out; }
     }
 }
 
 static inline double ar_co_await_f64(uint8_t* aw) {
     for (;;) {
         uint32_t d = *(uint32_t*)aw;
-        if (d == 0) return *(double*)(aw + 8);
+        if (d == 0) { double out = *(double*)(aw + 8); ar_co_maybe_free(aw); return out; }
         if (d == 1) { *(uint32_t*)aw = 0; continue; }
-        return *(double*)(aw + 8);
+        { double out = *(double*)(aw + 8); ar_co_maybe_free(aw); return out; }
     }
 }
 
 static inline void* ar_co_await_ptr(uint8_t* aw) {
     for (;;) {
         uint32_t d = *(uint32_t*)aw;
-        if (d == 0) return *(void**)(aw + 8);
+        if (d == 0) { void* out = *(void**)(aw + 8); ar_co_maybe_free(aw); return out; }
         if (d == 1) { *(uint32_t*)aw = 0; continue; }
-        return *(void**)(aw + 8);
+        { void* out = *(void**)(aw + 8); ar_co_maybe_free(aw); return out; }
     }
 }

@@ -30,12 +30,18 @@ pub(super) fn emit_wasm_artifact(
         || wasm_triple.contains("wasi")
         || wasm_triple == "wasm32";
     let wasm_layout = arandu_middle::layout::DataLayout::ptr_width(4);
+    let alias_meta = arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+        amir,
+        type_check.symbols.as_ref(),
+        &type_check.type_info.type_interner,
+        Some(type_check.type_info.as_ref()),
+    );
     let wasm_bytes = if is_component {
         let pkg_name = arandu_backend_wasm::wit_gen::to_wit_ident(&ctx.name);
         let emit = if flags.size {
-            arandu_backend_wasm::emit_component_for_size
+            arandu_backend_wasm::emit_component_for_size_with_alias_metadata
         } else {
-            arandu_backend_wasm::emit_component
+            arandu_backend_wasm::emit_component_with_alias_metadata
         };
         emit(
             amir,
@@ -44,13 +50,14 @@ pub(super) fn emit_wasm_artifact(
             type_check.type_info.as_ref(),
             wasm_layout,
             &pkg_name,
+            Some(&alias_meta),
         )
         .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
     } else {
         let emit = if flags.size {
-            arandu_backend_wasm::emit_wasm_for_size
+            arandu_backend_wasm::emit_wasm_for_size_with_alias_metadata
         } else {
-            arandu_backend_wasm::emit_wasm
+            arandu_backend_wasm::emit_wasm_with_alias_metadata
         };
         emit(
             amir,
@@ -58,6 +65,7 @@ pub(super) fn emit_wasm_artifact(
             &type_check.type_info.type_interner,
             type_check.type_info.as_ref(),
             wasm_layout,
+            Some(&alias_meta),
         )
         .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
     };
@@ -109,6 +117,36 @@ pub(super) fn emit_wasm_artifact(
     Ok(CliSuccess::Done)
 }
 
+pub(super) fn lld_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        std::process::Command::new("ld.lld")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+pub(super) fn resolve_llvm_cgu_and_lto(flags: &ProjectFlags) -> (usize, project::LlvmLtoMode) {
+    let default_cgus = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let cgus = flags.codegen_units.unwrap_or(default_cgus).clamp(1, 256);
+    let lto = if cgus <= 1 {
+        project::LlvmLtoMode::None
+    } else if let Some(explicit) = flags.lto {
+        explicit
+    } else if cfg!(target_os = "macos") || (cfg!(target_os = "linux") && lld_available()) {
+        project::LlvmLtoMode::Thin
+    } else {
+        project::LlvmLtoMode::None
+    };
+    (cgus, lto)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_llvm_artifact(
     flags: &ProjectFlags,
@@ -132,46 +170,43 @@ pub(super) fn emit_llvm_artifact(
     >,
 ) -> CliResult {
     arandu_base::time_pass!("codegen-llvm");
-    let ir = if plan.stop == llvm_product::LlvmStop::Header {
-        arandu_ffi::header::emit_c_header(
-            type_check.type_info.as_ref(),
-            type_check.symbols.as_ref(),
-            docs,
-        )
-        .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
-    } else {
-        let alias_meta = if let Some(seed) = seed_attrs {
-            arandu_mir::alias_metadata::compute_program_alias_metadata_with_seed(
-                amir,
-                type_check.symbols.as_ref(),
-                &type_check.type_info.type_interner,
-                Some(type_check.type_info.as_ref()),
-                seed,
-            )
-        } else {
-            arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
-                amir,
-                type_check.symbols.as_ref(),
-                &type_check.type_info.type_interner,
-                Some(type_check.type_info.as_ref()),
-            )
-        };
-        arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
-            amir,
-            type_check.symbols.as_ref(),
-            type_check.type_info.as_ref(),
-            Some(&alias_meta),
-        )
-        .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
-    };
-
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    let temp_obj =
-        std::env::temp_dir().join(format!("arandu-build-{}-{unique}.o", std::process::id()));
 
     if plan.stop != llvm_product::LlvmStop::Executable {
+        let ir = if plan.stop == llvm_product::LlvmStop::Header {
+            arandu_ffi::header::emit_c_header(
+                type_check.type_info.as_ref(),
+                type_check.symbols.as_ref(),
+                docs,
+            )
+            .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
+        } else {
+            let alias_meta = if let Some(seed) = seed_attrs {
+                arandu_mir::alias_metadata::compute_program_alias_metadata_with_seed(
+                    amir,
+                    type_check.symbols.as_ref(),
+                    &type_check.type_info.type_interner,
+                    Some(type_check.type_info.as_ref()),
+                    seed,
+                )
+            } else {
+                arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+                    amir,
+                    type_check.symbols.as_ref(),
+                    &type_check.type_info.type_interner,
+                    Some(type_check.type_info.as_ref()),
+                )
+            };
+            arandu_backend_llvm::emit_llvm_ir_with_alias_metadata(
+                amir,
+                type_check.symbols.as_ref(),
+                type_check.type_info.as_ref(),
+                Some(&alias_meta),
+            )
+            .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?
+        };
         let artifact = llvm_product::publish(&plan, flags, &ctx.root, &ctx.name, profile, &ir)?;
         {
             arandu_base::time_pass!("incremental-record");
@@ -197,6 +232,37 @@ pub(super) fn emit_llvm_artifact(
         return Ok(CliSuccess::Done);
     }
 
+    let alias_meta = if let Some(seed) = seed_attrs {
+        arandu_mir::alias_metadata::compute_program_alias_metadata_with_seed(
+            amir,
+            type_check.symbols.as_ref(),
+            &type_check.type_info.type_interner,
+            Some(type_check.type_info.as_ref()),
+            seed,
+        )
+    } else {
+        arandu_mir::alias_metadata::compute_program_alias_metadata_with_types(
+            amir,
+            type_check.symbols.as_ref(),
+            &type_check.type_info.type_interner,
+            Some(type_check.type_info.as_ref()),
+        )
+    };
+    let (requested_cgus, lto_mode) = resolve_llvm_cgu_and_lto(flags);
+    let cgus = arandu_backend_llvm::emit_llvm_cgus(
+        amir,
+        type_check.symbols.as_ref(),
+        type_check.type_info.as_ref(),
+        Some(&alias_meta),
+        requested_cgus,
+    )
+    .map_err(|diag| diagnostics_failure(std::iter::once(diag), &filepath))?;
+    let effective_lto = if cgus.len() > 1 {
+        lto_mode
+    } else {
+        project::LlvmLtoMode::None
+    };
+
     let cpu_config = arandu_codegen::TargetCpuConfig::parse(
         flags.cpu.as_deref(),
         flags.target_feature.as_deref(),
@@ -206,78 +272,140 @@ pub(super) fn emit_llvm_artifact(
         .clang_args_for_host(std::env::consts::ARCH)
         .map_err(CliFailure::usage)?;
 
-    let mut compile = std::process::Command::new("clang");
-    compile.args([
-        "-c",
-        "-O3",
-        "-ffunction-sections",
-        "-fdata-sections",
-        "-Wno-override-module",
-    ]);
-    compile.args(&clang_cpu_args);
-    compile
-        .args(["-x", "ir", "-"])
-        .arg("-o")
-        .arg(&temp_obj)
-        .stdin(std::process::Stdio::piped());
-    let mut child = compile.spawn().map_err(|error| {
+    let cache_dir = artifact::layout(&ctx.root, profile.directory())
+        .deps
+        .join("llvm-cgu");
+    fs::create_dir_all(&cache_dir).map_err(|error| {
         CliFailure::operational(
-            "build native binary via clang",
-            Some(temp_obj.clone()),
-            format!("failed to start clang: {error}"),
-        )
-    })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(ir.as_bytes());
-    }
-    let compile_status = child.wait().map_err(|error| {
-        let _ = fs::remove_file(&temp_obj);
-        CliFailure::operational(
-            "build native binary via clang",
-            Some(temp_obj.clone()),
-            format!("failed while waiting for clang: {error}"),
-        )
-    })?;
-    if !compile_status.success() {
-        let _ = fs::remove_file(&temp_obj);
-        // Dump the IR only on failure for `llvm-as` / manual inspection.
-        let dump = std::env::temp_dir().join(format!(
-            "arandu-llvm-failed-{}-{unique}.ll",
-            std::process::id()
-        ));
-        let _ = fs::write(&dump, &ir);
-        return Err(CliFailure::operational(
-            "build native binary via clang",
-            Some(filepath.into()),
-            format!(
-                "clang failed to optimize and assemble the LLVM IR module (IR dumped to {})",
-                dump.display()
-            ),
-        ));
-    }
-
-    let object_bytes = fs::read(&temp_obj).map_err(|error| {
-        let _ = fs::remove_file(&temp_obj);
-        CliFailure::operational(
-            "build native binary via clang",
-            Some(temp_obj.clone()),
+            "create LLVM CGU cache directory",
+            Some(cache_dir.clone()),
             error.to_string(),
         )
     })?;
-    let _ = fs::remove_file(&temp_obj);
 
+    let mut obj_paths = Vec::with_capacity(cgus.len());
+    let mut misses = Vec::new();
+    for cgu in &cgus {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"llvm-cgu-v1\0");
+        hasher.update(session_config.toolchain.as_bytes());
+        hasher.update(b"\0");
+        for arg in &clang_cpu_args {
+            hasher.update(arg.as_bytes());
+            hasher.update(b"\0");
+        }
+        hasher.update(effective_lto.as_str().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(cgu.ir.as_bytes());
+        let digest = hasher.finalize().to_hex().to_string();
+        let obj_path = cache_dir.join(format!("{}-{}.o", cgu.name, &digest[..24]));
+        if !obj_path.is_file() {
+            misses.push((cgu, obj_path.clone()));
+        }
+        obj_paths.push(obj_path);
+    }
+
+    if !misses.is_empty() {
+        use rayon::prelude::*;
+        let use_thin_lto = effective_lto == project::LlvmLtoMode::Thin;
+        let compile_results: Vec<Result<(), CliFailure>> = misses
+            .into_par_iter()
+            .map(|(cgu, obj_path)| {
+                let tmp_obj = cache_dir.join(format!(
+                    ".{}-{}-{unique}.tmp.o",
+                    cgu.name,
+                    std::process::id()
+                ));
+                let mut compile = std::process::Command::new("clang");
+                compile.args([
+                    "-c",
+                    "-O3",
+                    "-ffunction-sections",
+                    "-fdata-sections",
+                    "-Wno-override-module",
+                ]);
+                compile.args(&clang_cpu_args);
+                if use_thin_lto {
+                    compile.arg("-flto=thin");
+                }
+                compile
+                    .args(["-x", "ir", "-"])
+                    .arg("-o")
+                    .arg(&tmp_obj)
+                    .stdin(std::process::Stdio::piped());
+                let mut child = compile.spawn().map_err(|error| {
+                    CliFailure::operational(
+                        "build native binary via clang",
+                        Some(tmp_obj.clone()),
+                        format!("failed to start clang: {error}"),
+                    )
+                })?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(cgu.ir.as_bytes());
+                    // Explicitly drop stdin before waiting so clang observes EOF.
+                }
+                let compile_status = child.wait().map_err(|error| {
+                    let _ = fs::remove_file(&tmp_obj);
+                    CliFailure::operational(
+                        "build native binary via clang",
+                        Some(tmp_obj.clone()),
+                        format!("failed while waiting for clang: {error}"),
+                    )
+                })?;
+                if !compile_status.success() {
+                    let _ = fs::remove_file(&tmp_obj);
+                    let dump = std::env::temp_dir().join(format!(
+                        "arandu-llvm-failed-{}-{}-{unique}.ll",
+                        cgu.name,
+                        std::process::id()
+                    ));
+                    let _ = fs::write(&dump, &cgu.ir);
+                    return Err(CliFailure::operational(
+                        "build native binary via clang",
+                        Some(filepath.clone().into()),
+                        format!(
+                            "clang failed to optimize and assemble LLVM IR module {} (IR dumped to {})",
+                            cgu.name,
+                            dump.display()
+                        ),
+                    ));
+                }
+                fs::rename(&tmp_obj, &obj_path).map_err(|error| {
+                    let _ = fs::remove_file(&tmp_obj);
+                    CliFailure::operational(
+                        "publish cached LLVM CGU object",
+                        Some(obj_path.clone()),
+                        error.to_string(),
+                    )
+                })?;
+                Ok(())
+            })
+            .collect();
+        for res in compile_results {
+            res?;
+        }
+    }
+
+    let use_thin_lto = effective_lto == project::LlvmLtoMode::Thin;
     let artifact = {
         arandu_base::time_pass!("native-artifact");
-        artifact::publish_native_artifact(
+        artifact::publish_partitioned_native_artifact(
             &ctx.root,
             &ctx.name,
             &ctx.version,
             profile,
-            &object_bytes,
-            |object, output| {
+            &obj_paths,
+            |objects, output| {
                 let mut command = std::process::Command::new("clang");
-                command.arg(object);
+                if use_thin_lto {
+                    command.arg("-flto=thin");
+                    #[cfg(target_os = "linux")]
+                    if lld_available() {
+                        command.arg("-fuse-ld=lld");
+                    }
+                }
+                command.args(objects);
                 let runtime = linker::runtime_library()?;
                 command.arg(runtime);
                 command.args(linker::host_runtime_link_args());
@@ -300,7 +428,11 @@ pub(super) fn emit_llvm_artifact(
                         "clang failed to compile or link native executable",
                     ));
                 }
-                Ok("clang-llvm-O3")
+                Ok(if use_thin_lto {
+                    "clang-llvm-O3-thinlto"
+                } else {
+                    "clang-llvm-O3"
+                })
             },
         )?
     };
@@ -315,6 +447,8 @@ pub(super) fn emit_llvm_artifact(
         )?;
     }
 
+    crate::machine::record_target(backend_label);
+    crate::machine::record_artifact(&artifact.path);
     if !flags.quiet {
         outln!(
             "built {} v{} (backend={}, entry={}, artifact={})",

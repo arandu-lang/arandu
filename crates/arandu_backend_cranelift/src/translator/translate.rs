@@ -365,15 +365,35 @@ impl<'a, 'b, M: Module> AmirVisitor for FunctionTranslator<'a, 'b, M> {
                         arandu_middle::layout::ArgAbi::Indirect => {
                             let ptr_val = clif_params[clif_slot_idx];
                             clif_slot_idx += 1;
-                            // A by-value parameter is not a borrow of the
-                            // caller's backing object. In particular a callee
-                            // constructing an escaping coroutine needs its own
-                            // storage, not the caller's transient frame slot.
-                            let destination = self.allocate_independent_aggregate(&param_ty);
-                            let layout = self.checked_layout(&param_ty);
-                            self.copy_aggregate_bytes(destination, ptr_val, layout.size);
+                            let has_suspend = self.current_func.blocks.iter().any(|b| {
+                                matches!(
+                                    b.terminator,
+                                    arandu_middle::amir::AmirTerminator::Suspend { .. }
+                                )
+                            });
+                            let is_copy_ro =
+                                !self.symbol_table.is_exported(self.current_func.symbol)
+                                    && !has_suspend
+                                    && self
+                                        .alias_metadata
+                                        .and_then(|m| m.for_func(self.current_func.symbol))
+                                        .is_some_and(|m| {
+                                            m.memory_attrs.copy_ro_params.contains(&param_temp_id)
+                                        });
+                            let param_addr = if is_copy_ro {
+                                ptr_val
+                            } else {
+                                // A by-value parameter is not a borrow of the
+                                // caller's backing object. In particular a callee
+                                // constructing an escaping coroutine needs its own
+                                // storage, not the caller's transient frame slot.
+                                let destination = self.allocate_independent_aggregate(&param_ty);
+                                let layout = self.checked_layout(&param_ty);
+                                self.copy_aggregate_bytes(destination, ptr_val, layout.size);
+                                destination
+                            };
                             if let Some(&var) = self.temp_map.get(&param_temp_id) {
-                                self.builder.def_var(var, destination);
+                                self.builder.def_var(var, param_addr);
                             }
                         }
                     }

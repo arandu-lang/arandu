@@ -5,11 +5,13 @@
 //! conditionally moved places.
 
 mod arrays;
+mod const_flags;
 mod dynamic;
 mod elaborate;
 mod flags;
 mod needs_drop;
 
+pub use const_flags::eliminate_constant_drop_flags;
 pub use elaborate::elaborate_drops;
 pub use needs_drop::type_needs_drop;
 

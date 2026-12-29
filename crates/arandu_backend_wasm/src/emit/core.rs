@@ -430,6 +430,7 @@ impl<'a> WasmModuleBuilder<'a> {
             task_arena_alloc_func_idx,
             // After the allocator (and optional TaskArena helper).
             float_text_func_idx,
+            alias_metadata: self.alias_metadata,
         };
 
         let mut code_section = CodeSection::new();

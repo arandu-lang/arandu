@@ -136,6 +136,7 @@ pub struct CEmitter<'a> {
     pub(super) alias_metadata: Option<&'a arandu_middle::alias_metadata::ProgramAliasMetadata>,
     pub(super) c_style: crate::CStyle,
     pub(super) local_names: Vec<String>,
+    pub(super) copy_ro_counter: usize,
 }
 
 impl<'a> CEmitter<'a> {
@@ -174,6 +175,7 @@ impl<'a> CEmitter<'a> {
             alias_metadata: None,
             c_style: crate::CStyle::Flat,
             local_names: Vec::new(),
+            copy_ro_counter: 0,
         }
     }
 

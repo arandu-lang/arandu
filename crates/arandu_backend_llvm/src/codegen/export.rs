@@ -198,40 +198,6 @@ impl FuncEmitter<'_, '_> {
         loaded
     }
 
-    /// Renders the ABI parameters of an exported definition, spilling each
-    /// aggregate lane into a buffer that the body then loads as one value.
-    pub(super) fn emit_export_param(
-        &mut self,
-        temp: arandu_middle::amir::TempId,
-        info: &ExportAbiInfo,
-        aggty: &str,
-    ) -> Result<String, Diagnostic> {
-        match &info.param {
-            ParamAbi::Ignored => Ok(String::new()),
-            ParamAbi::Indirect => {
-                let name = format!("%p{}", temp.as_usize());
-                // `byval` keeps C's by-value semantics: the callee owns a
-                // private copy, so writes never reach the caller's object.
-                Ok(format!(
-                    "ptr byval({aggty}) align {} {name}",
-                    info.align.max(1)
-                ))
-            }
-            ParamAbi::OwnedPointer => Ok(format!("ptr %p{}", temp.as_usize())),
-            ParamAbi::Direct(lanes) => {
-                let mut rendered = Vec::with_capacity(lanes.len());
-                for (index, lane) in lanes.iter().enumerate() {
-                    rendered.push(format!(
-                        "{} %p{}_{index}",
-                        part_ty(lane.part),
-                        temp.as_usize()
-                    ));
-                }
-                Ok(rendered.join(", "))
-            }
-        }
-    }
-
     /// Emits the prologue that materializes an aggregate parameter as the
     /// `%tN` SSA value the AMIR body expects.
     pub(super) fn bind_export_param(

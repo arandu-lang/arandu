@@ -127,6 +127,9 @@ pub(super) struct FuncTranslator<'a> {
     /// Reference locals whose own address is taken (`ref r` with
     /// `r: mut ref T`): they live in a memory cell like address-taken scalars.
     pub ref_cells: rustc_hash::FxHashSet<arandu_middle::amir::LocalId>,
+    /// Large read-only `Copy` aggregate parameters (`ABI.COPY-RO`) whose
+    /// linear-memory cell can be aliased directly without a defensive copy.
+    pub copy_ro_params: rustc_hash::FxHashSet<TempId>,
 }
 
 /// Number of wasm locals a shape occupies.
@@ -164,6 +167,8 @@ pub struct TranslationContext<'a> {
     /// Wasm function index of the float text helper, present only in a
     /// module whose code calls it.
     pub float_text_func_idx: u32,
+    /// Optional AMIR alias metadata for `ABI.COPY-RO` defensive-copy elision.
+    pub alias_metadata: Option<&'a arandu_middle::alias_metadata::ProgramAliasMetadata>,
 }
 
 impl<'a> FuncTranslator<'a> {
@@ -220,7 +225,21 @@ impl<'a> FuncTranslator<'a> {
             static_offsets: ctx.static_offsets,
             static_addresses: ctx.static_addresses,
             ref_cells: address_taken_references(func, ctx.interner),
+            copy_ro_params: if component_sig.is_none() {
+                ctx.alias_metadata
+                    .and_then(|meta| meta.funcs.get(&func.symbol))
+                    .map(|attrs| attrs.memory_attrs.copy_ro_params.iter().copied().collect())
+                    .unwrap_or_default()
+            } else {
+                rustc_hash::FxHashSet::default()
+            },
         }
+    }
+
+    /// Whether `temp` is a large read-only `Copy` parameter eligible for
+    /// `ABI.COPY-RO` zero-copy aliasing in linear memory.
+    pub(super) fn is_copy_ro_param(&self, temp: TempId) -> bool {
+        self.copy_ro_params.contains(&temp)
     }
 
     /// A local kept in a memory cell: address-taken scalars and aggregates

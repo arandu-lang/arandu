@@ -1199,3 +1199,203 @@ fn closure_owned_value_captures_agree_on_native_backends() {
         }
     }
 }
+
+fn assert_all_backends_including_wasm(name: &str, source: &str) {
+    for (backend, outcome) in outcomes(name, source) {
+        assert_eq!(outcome, ProgramOutcome::Returned(0), "{name} on {backend}");
+    }
+    let path = std::env::temp_dir().join(format!("arandu_{name}_{}.aru", std::process::id()));
+    fs::write(&path, source).unwrap();
+    let wasm = cli(&["emit-wasm", &path.to_string_lossy()]);
+    assert!(
+        wasm.status.success(),
+        "{name} emit-wasm: {}",
+        String::from_utf8_lossy(&wasm.stderr)
+    );
+    crate::wasm_host::run_main(&wasm.stdout).assert_returns(0, &format!("{name} in Wasmtime"));
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn union_layout_and_bit_punning_agrees_on_every_backend() {
+    let source = r#"
+@Repr("C")
+union Bits {
+    i: i64
+    f: f64
+}
+
+func pun_f64_to_i64(x: f64): i64 {
+    let mut b = Bits { i: 0 }
+    unsafe {
+        b.f = x
+        return b.i
+    }
+}
+
+func main(): int {
+    let bits = pun_f64_to_i64(1.0)
+    if bits != 4607182418800017408 {
+        return 1
+    }
+    let mut pair = Bits { f: 1.0 }
+    unsafe {
+        if pair.i != 4607182418800017408 {
+            return 2
+        }
+        pair.i = 0
+        if pair.f != 0.0 {
+            return 3
+        }
+    }
+    return 0
+}
+"#;
+    assert_all_backends_including_wasm("union_bit_punning", source);
+}
+
+#[test]
+fn agg1_aggregate_phi_across_loop_backedge_agrees_on_every_backend() {
+    let source = r#"
+struct Acc {
+    a: i64
+    b: i64
+    c: i64
+    d: i64
+}
+
+func step(acc: Acc, i: i64): Acc {
+    if i % 2 == 0 {
+        return Acc {
+            a: acc.a + i,
+            b: acc.b + 1,
+            c: acc.c + (i * 2),
+            d: acc.d - i,
+        }
+    }
+    return Acc {
+        a: acc.a + 3,
+        b: acc.b + i,
+        c: acc.c - 1,
+        d: acc.d + i,
+    }
+}
+
+func main(): int {
+    let mut acc = Acc { a: 0, b: 0, c: 0, d: 0 }
+    let mut i: i64 = 0
+    while i < 10 {
+        acc = step(acc, i)
+        i = i + 1
+    }
+    // evens: 0,2,4,6,8 (sum=20, count=5); odds: 1,3,5,7,9 (sum=25, count=5)
+    // a = 20 + 15 = 35
+    // b = 5 + 25 = 30
+    // c = 40 - 5 = 35
+    // d = -20 + 25 = 5
+    if acc.a != 35 { return 1 }
+    if acc.b != 30 { return 2 }
+    if acc.c != 35 { return 3 }
+    if acc.d != 5 { return 4 }
+    return 0
+}
+"#;
+    assert_all_backends_including_wasm("agg1_loop_phi", source);
+}
+
+#[test]
+fn agg2_borrowed_views_across_branches_agree_on_every_backend() {
+    let source = r#"
+struct Quad {
+    x: i64
+    y: i64
+    z: i64
+    w: i64
+}
+
+func sum_quad(q: ref Quad): i64 {
+    return q.x + q.y + q.z + q.w
+}
+
+func pick_and_sum(flag: bool, a: ref Quad, b: ref Quad): i64 {
+    let chosen: ref Quad = if flag { a } else { b }
+    return sum_quad(chosen)
+}
+
+func pick_slice_sum(flag: bool, xs: []i64, ys: []i64): i64 {
+    let s: []i64 = if flag { xs } else { ys }
+    let mut total: i64 = 0
+    let mut i: usize = 0
+    while i < 4 {
+        total = total + s[i]
+        i = i + 1
+    }
+    return total
+}
+
+func main(): int {
+    let q1 = Quad { x: 1, y: 2, z: 3, w: 4 }
+    let q2 = Quad { x: 10, y: 20, z: 30, w: 40 }
+    if pick_and_sum(true, ref q1, ref q2) != 10 { return 1 }
+    if pick_and_sum(false, ref q1, ref q2) != 100 { return 2 }
+    let a1: [4]i64 = [2, 4, 6, 8]
+    let a2: [4]i64 = [5, 10, 15, 20]
+    let s1: []i64 = a1[0..4]
+    let s2: []i64 = a2[0..4]
+    if pick_slice_sum(true, s1, s2) != 20 { return 3 }
+    if pick_slice_sum(false, s1, s2) != 50 { return 4 }
+    return 0
+}
+"#;
+    assert_all_backends_including_wasm("agg2_borrowed_views", source);
+}
+
+#[test]
+fn agg3_large_aggregate_return_loop_agrees_on_every_backend() {
+    let source = r#"
+struct Big {
+    f0: i64
+    f1: i64
+    f2: i64
+    f3: i64
+    f4: i64
+    f5: i64
+    f6: i64
+    f7: i64
+}
+
+func make_big(seed: i64): Big {
+    return Big {
+        f0: seed,
+        f1: seed + 1,
+        f2: seed + 2,
+        f3: seed + 3,
+        f4: seed + 4,
+        f5: seed + 5,
+        f6: seed + 6,
+        f7: seed + 7,
+    }
+}
+
+func checksum(b: Big): i64 {
+    return b.f0 + b.f1 + b.f2 + b.f3 + b.f4 + b.f5 + b.f6 + b.f7
+}
+
+func main(): int {
+    let mut acc: i64 = 0
+    let mut i: i64 = 0
+    while i < 8 {
+        let b = make_big(i * 10)
+        acc = acc + checksum(b)
+        i = i + 1
+    }
+    // For each i: 8*(i*10) + (0..7 = 28) = 80*i + 28
+    // Sum i=0..7: 80*28 + 8*28 = 88*28 = 2464
+    if acc != 2464 {
+        return 1
+    }
+    return 0
+}
+"#;
+    assert_all_backends_including_wasm("agg3_large_return_loop", source);
+}

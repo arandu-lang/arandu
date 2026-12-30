@@ -303,6 +303,9 @@ fn measure_metrics(funcs: &[AmirFunc]) -> OptMetrics {
                 AmirStmt::VectorStoreUnaligned { .. } => {
                     metrics.vector_ops += 1;
                 }
+                AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::ObserveContractViolation => {}
                 AmirStmt::Store { lhs, .. } => {
                     metrics.elided_bounds_checks += lhs
                         .projections

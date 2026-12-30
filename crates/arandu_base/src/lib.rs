@@ -12,6 +12,7 @@ pub mod tracing_bridge;
 // Re-export core items for ease of use
 pub use bitset::{BitMatrix, BitSet};
 pub use index_vec::IndexVec;
+pub use lang::{ContractKind, ContractMode};
 pub use line_index::LineIndex;
 pub use perf::{
     DUMP_MIR, EXPLAIN_REBUILD, NO_GENERATIONAL_FALLBACK, PROFILE_QUERIES, any_debug_flag_active,

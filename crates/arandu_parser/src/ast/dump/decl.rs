@@ -8,7 +8,9 @@ use super::super::{
 };
 use super::expr::dump_expr;
 use super::stmt::dump_block_body;
-use super::{dump_attrs, dump_generic_params, dump_span, dump_visibility, dump_where_clause};
+use super::{
+    dump_attrs, dump_contracts, dump_generic_params, dump_span, dump_visibility, dump_where_clause,
+};
 
 pub(super) fn dump_top_level_decl(pool: &AstPool, decl: &TopLevelDecl, out: &mut Vec<String>) {
     match decl {
@@ -59,8 +61,17 @@ fn dump_const(pool: &AstPool, decl: &ConstDecl, out: &mut Vec<String>) {
 
 fn dump_type_alias(pool: &AstPool, decl: &TypeAliasDecl, out: &mut Vec<String>) {
     dump_attrs(pool, &decl.attrs, out, 2);
+    let range = decl.range.as_ref().map_or_else(String::new, |r| {
+        let op = if r.inclusive { "..=" } else { ".." };
+        format!(
+            " in {} {} {op} {}",
+            dump_span(r.span),
+            dump_expr(pool, r.low),
+            dump_expr(pool, r.high)
+        )
+    });
     out.push(format!(
-        "  Type {} {}{}{} = {}",
+        "  Type {} {}{}{} = {}{range}",
         dump_span(decl.span),
         dump_visibility(decl.visibility),
         decl.name,
@@ -97,13 +108,14 @@ fn dump_func(pool: &AstPool, func: &FuncDecl, out: &mut Vec<String>) {
         format!("{} ", modifiers.join(" "))
     };
     out.push(format!(
-        "  Func {} {modifiers}{}{}({}) -> {}{}",
+        "  Func {} {modifiers}{}{}({}) -> {}{}{}",
         dump_span(func.span),
         dump_func_name(&func.name),
         dump_generic_params(pool, &func.generic_params),
         params,
         result,
-        dump_where_clause(pool, &func.where_clause)
+        dump_where_clause(pool, &func.where_clause),
+        dump_contracts(pool, &func.contracts)
     ));
     dump_block_body(pool, &func.body, out, 4);
 }
@@ -218,13 +230,14 @@ fn dump_signature(pool: &AstPool, signature: &FuncSignature, out: &mut Vec<Strin
         .as_ref()
         .map_or_else(|| "void".to_string(), |r| dump_result_type(r, pool));
     out.push(format!(
-        "{pad}Signature {} {}{}({}) -> {}{}",
+        "{pad}Signature {} {}{}({}) -> {}{}{}",
         dump_span(signature.span),
         signature.name,
         dump_generic_params(pool, &signature.generic_params),
         params,
         result,
-        dump_where_clause(pool, &signature.where_clause)
+        dump_where_clause(pool, &signature.where_clause),
+        dump_contracts(pool, &signature.contracts)
     ));
 }
 

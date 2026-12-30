@@ -583,6 +583,35 @@ fn try_hand_lower_type_alias(
     let generic_params = parse_generic_params(&mut ctx, &mut cur)?;
     cur.expect(TokenKind::Equal)?;
     let ty = parse_type(&mut ctx, &mut cur)?;
+    let range = if cur.peek_kind() == Some(TokenKind::KwIn) {
+        let range_start = cur.bump()?.start;
+        let range_expr = super::expr::try_hand_lower_expr(&mut ctx, &mut cur, 0)?;
+        match ctx.pool.expr(range_expr) {
+            crate::ExprKind::Binary {
+                op: crate::BinaryOp::RangeExclusive | crate::BinaryOp::RangeInclusive,
+                left,
+                right,
+            } => {
+                let inclusive = matches!(
+                    ctx.pool.expr(range_expr),
+                    crate::ExprKind::Binary {
+                        op: crate::BinaryOp::RangeInclusive,
+                        ..
+                    }
+                );
+                let end = ctx.pool.expr_span(range_expr).end;
+                Some(crate::TypeRangeConstraint {
+                    span: ctx.span(range_start, end),
+                    low: *left,
+                    high: *right,
+                    inclusive,
+                })
+            }
+            _ => return None,
+        }
+    } else {
+        None
+    };
     if !cur.at_end() {
         return None;
     }
@@ -593,6 +622,7 @@ fn try_hand_lower_type_alias(
         name,
         generic_params,
         ty,
+        range,
     })
 }
 

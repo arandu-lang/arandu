@@ -272,6 +272,14 @@ pub(crate) fn resolve_field_type(
                         method_ty
                     }
                 } else {
+                    if let Some(prophecy_ty) = handle_contract_prophecy_field(
+                        checker,
+                        actual_base_ty_id,
+                        field,
+                        field_span,
+                    ) {
+                        return prophecy_ty;
+                    }
                     checker.add_constraint(
                         actual_base_ty_id,
                         ArType::Error,
@@ -284,6 +292,11 @@ pub(crate) fn resolve_field_type(
                     return checker.intern(ArType::Error);
                 }
             } else {
+                if let Some(prophecy_ty) =
+                    handle_contract_prophecy_field(checker, actual_base_ty_id, field, field_span)
+                {
+                    return prophecy_ty;
+                }
                 checker.add_constraint(
                     actual_base_ty_id,
                     ArType::Error,
@@ -308,6 +321,11 @@ pub(crate) fn resolve_field_type(
     {
         ArType::Primitive(Primitive::USize)
     } else {
+        if let Some(prophecy_ty) =
+            handle_contract_prophecy_field(checker, actual_base_ty_id, field, field_span)
+        {
+            return prophecy_ty;
+        }
         checker.add_constraint(
             actual_base_ty_id,
             ArType::Error,
@@ -327,6 +345,28 @@ pub(crate) fn resolve_field_type(
     } else {
         // `a?.b` where `b: T?` (`Option<T>`) collapses to one `T?`.
         field_id
+    }
+}
+
+fn handle_contract_prophecy_field(
+    checker: &mut TypeChecker<'_>,
+    base_ty_id: TypeId,
+    field: &str,
+    field_span: arandu_lexer::Span,
+) -> Option<TypeId> {
+    let kind = checker.active_contract_kind?;
+    if !matches!(field, "old" | "new") {
+        return None;
+    }
+    if kind == arandu_parser::ContractKind::Ensures {
+        Some(base_ty_id)
+    } else {
+        checker.diagnostics.push(crate::Diagnostic::error(
+            crate::DiagCode::V006ImpureContractExpression,
+            format!("`.{field}` is only allowed inside `ensures` postconditions"),
+            field_span,
+        ));
+        Some(checker.intern(ArType::Error))
     }
 }
 

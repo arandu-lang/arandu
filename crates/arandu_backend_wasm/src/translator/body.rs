@@ -84,6 +84,7 @@ impl FuncTranslator<'_> {
                 self.code
                     .push(Instruction::GlobalSet(crate::memory::GLOBAL_TASK_ARENA_PTR));
             }
+            AmirStmt::Assert { .. } | AmirStmt::Assume(_) | AmirStmt::ObserveContractViolation => {}
             AmirStmt::VectorStoreUnaligned { dest, value } => {
                 let value_ty = self.operand_arity_ty(value);
                 let lane = match self.interner.resolve(value_ty) {

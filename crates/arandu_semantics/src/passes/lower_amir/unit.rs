@@ -58,6 +58,23 @@ pub fn lower_function_unit(
     function: &HirFunc,
     layout: DataLayout,
 ) -> Result<FunctionUnit, Vec<Diagnostic>> {
+    lower_function_unit_with_contracts(
+        tc,
+        hir,
+        function,
+        layout,
+        arandu_base::lang::ContractMode::Enforce,
+    )
+}
+
+/// Lower one concrete function using an explicit [`arandu_base::lang::ContractMode`].
+pub fn lower_function_unit_with_contracts(
+    tc: &TypeCheckResult,
+    hir: &HirProgram,
+    function: &HirFunc,
+    layout: DataLayout,
+    contract_mode: arandu_base::lang::ContractMode,
+) -> Result<FunctionUnit, Vec<Diagnostic>> {
     if tc.diagnostics.iter().any(|d| d.severity == Severity::Error) {
         return Err(tc.diagnostics.clone());
     }
@@ -77,7 +94,15 @@ pub fn lower_function_unit(
         })
         .collect();
     let modes = CalleeArgModes::from_hir(hir, &tc.type_info.type_interner);
-    lower_function_unit_with_context(tc, hir, function, &const_values, &modes, layout)
+    lower_function_unit_with_context(
+        tc,
+        hir,
+        function,
+        &const_values,
+        &modes,
+        layout,
+        contract_mode,
+    )
 }
 
 pub(super) fn lower_function_unit_with_context(
@@ -87,6 +112,7 @@ pub(super) fn lower_function_unit_with_context(
     const_values: &FxHashMap<SymbolId, crate::hir::HirExprId>,
     modes: &CalleeArgModes,
     layout: DataLayout,
+    contract_mode: arandu_base::lang::ContractMode,
 ) -> Result<FunctionUnit, Vec<Diagnostic>> {
     let Some(body) = function.body else {
         return Err(vec![Diagnostic::ice(
@@ -103,6 +129,7 @@ pub(super) fn lower_function_unit_with_context(
         modes,
         super::func::BodyRoot::Block(body),
         layout,
+        contract_mode,
     )
 }
 
@@ -127,9 +154,11 @@ pub fn lower_expression_unit(
         params: crate::hir::IndexRange::empty(),
         return_type: hir.pool.expr(expression).ty,
         body: None,
+        contracts: Vec::new(),
         span: hir.pool.expr(expression).span,
         is_async: false,
         no_fallback: owner.no_fallback,
+        is_spec: false,
     };
     let const_values = hir
         .decls
@@ -148,6 +177,7 @@ pub fn lower_expression_unit(
         &modes,
         super::func::BodyRoot::Expression(expression),
         layout,
+        arandu_base::lang::ContractMode::Ignore,
     )
 }
 
@@ -186,9 +216,11 @@ pub fn lower_block_unit(
         params: crate::hir::IndexRange::empty(),
         return_type: result_type,
         body: None,
+        contracts: Vec::new(),
         span,
         is_async: false,
         no_fallback: owner.no_fallback,
+        is_spec: false,
     };
     let const_values = hir
         .decls
@@ -207,6 +239,7 @@ pub fn lower_block_unit(
         &modes,
         super::func::BodyRoot::IsolatedBlock { block, value_tail },
         layout,
+        arandu_base::lang::ContractMode::Ignore,
     )?;
     if !matches!(
         tc.type_info.type_interner.resolve(result_type),
@@ -235,6 +268,7 @@ fn lower_root_unit(
     modes: &CalleeArgModes,
     root: super::func::BodyRoot,
     layout: DataLayout,
+    contract_mode: arandu_base::lang::ContractMode,
 ) -> Result<FunctionUnit, Vec<Diagnostic>> {
     if let Err(error) = layout.validate() {
         return Err(vec![Diagnostic::ice(
@@ -255,6 +289,7 @@ fn lower_root_unit(
         &mut literals,
         &mut diagnostics,
         layout,
+        contract_mode,
     )
     .map_err(|diagnostic| vec![diagnostic])?;
     if diagnostics.iter().any(|d| d.severity == Severity::Error) {

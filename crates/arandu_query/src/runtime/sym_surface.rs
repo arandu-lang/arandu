@@ -328,6 +328,9 @@ pub fn symbol_surface(
         hasher.update(&[0]);
     }
 
+    let contract_surface = crate::runtime::item_contract_surface(db, file, symbol);
+    hasher.update(contract_surface.fingerprint.as_bytes());
+
     let fingerprint = hasher.finalize();
     HashEq::new(SymbolSurface {
         symbol,

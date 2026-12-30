@@ -1,8 +1,9 @@
 use crate::TypeCheckResult;
 use crate::diagnostics::Diagnostic;
 use crate::hir::{
-    HirConst, HirDecl, HirEnum, HirEnumVariant, HirExtern, HirFunc, HirFuncSignature, HirInterface,
-    HirParam, HirStruct, HirStructField, HirTypeAlias, ReceiverKind,
+    HirConst, HirContractClause, HirDecl, HirEnum, HirEnumVariant, HirExtern, HirFunc,
+    HirFuncSignature, HirInterface, HirParam, HirStruct, HirStructField, HirTypeAlias,
+    HirTypeRange, ReceiverKind,
 };
 use crate::passes::lowering::require_def_symbol;
 use crate::passes::type_checker::types::ArType;
@@ -12,6 +13,38 @@ use arandu_parser::{FuncName, TopLevelDecl};
 
 fn error_ty() -> TypeId {
     TypeInterner::preinterned_error_id()
+}
+
+pub(super) fn lower_contract_clauses(
+    type_check: &mut TypeCheckResult,
+    pool: &AstPool,
+    hir_pool: &mut crate::hir::HirPool,
+    clauses: &[arandu_parser::ContractClause],
+) -> Result<Vec<HirContractClause>, Diagnostic> {
+    let mut lowered = Vec::with_capacity(clauses.len());
+    for clause in clauses {
+        let prev = hir_pool.active_contract_kind;
+        hir_pool.active_contract_kind = Some(clause.kind);
+        let expr_res = super::expr::lower_expr(type_check, pool, hir_pool, clause.expr);
+        hir_pool.active_contract_kind = prev;
+        let expr = expr_res?;
+        let result_symbol = (clause.kind == arandu_base::lang::ContractKind::Ensures)
+            .then(|| {
+                type_check
+                    .resolved
+                    .definitions
+                    .get(&arandu_middle::NodeKey::from(clause.span))
+                    .copied()
+            })
+            .flatten();
+        lowered.push(HirContractClause {
+            kind: clause.kind,
+            expr,
+            result_symbol,
+            span: clause.span,
+        });
+    }
+    Ok(lowered)
 }
 
 pub(crate) fn lower_decl(
@@ -60,9 +93,26 @@ fn lower_decl_with_body(
                 .type_info
                 .decl_type_id(symbol)
                 .unwrap_or_else(error_ty);
+            let range = if include_body {
+                if let Some(r) = &d.range {
+                    let low = super::expr::lower_expr(type_check, pool, hir_pool, r.low)?;
+                    let high = super::expr::lower_expr(type_check, pool, hir_pool, r.high)?;
+                    Some(HirTypeRange {
+                        low,
+                        high,
+                        inclusive: r.inclusive,
+                        span: r.span,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             Ok(Some(HirDecl::TypeAlias(HirTypeAlias {
                 symbol,
                 target,
+                range,
                 span: d.span,
             })))
         }
@@ -111,6 +161,7 @@ fn lower_decl_with_body(
             let annotations =
                 crate::attributes::validate_attributes(&d.attrs, annotation_target, pool);
             let no_fallback = annotations.contains(crate::attributes::AnnotationId::NoFallback);
+            let is_spec = annotations.contains(crate::attributes::AnnotationId::Spec);
             if annotations.contains(crate::attributes::AnnotationId::Destructor) {
                 let valid_shape = matches!(d.name, FuncName::Method { .. })
                     && d.params.len() == 1
@@ -200,6 +251,11 @@ fn lower_decl_with_body(
                     .target_feature_functions
                     .insert(symbol, features);
             }
+            let contracts = if include_body {
+                lower_contract_clauses(type_check, pool, hir_pool, &d.contracts)?
+            } else {
+                Vec::new()
+            };
             Ok(Some(HirDecl::Func(HirFunc {
                 symbol,
                 params,
@@ -211,9 +267,11 @@ fn lower_decl_with_body(
                 } else {
                     None
                 },
+                contracts,
                 span: d.span,
                 is_async: d.is_async,
                 no_fallback,
+                is_spec,
             })))
         }
         TopLevelDecl::Struct(d) => {
@@ -327,6 +385,7 @@ fn lower_decl_with_body(
                     symbol,
                     params,
                     return_type,
+                    contracts: Vec::new(),
                     span: m.span,
                 });
             }

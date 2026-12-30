@@ -24,10 +24,27 @@ pub fn check_stmt(checker: &mut TypeChecker<'_>, pool: &AstPool, stmt: &Stmt) {
     match stmt {
         Stmt::VarDecl {
             span: _,
+            is_ghost,
             bindings,
             value,
         } => {
-            check_var_decl_stmt(checker, bindings, *value);
+            if *is_ghost {
+                let prev = checker.in_ghost_context;
+                checker.in_ghost_context = true;
+                check_var_decl_stmt(checker, bindings, *value);
+                checker.in_ghost_context = prev;
+                for b in bindings {
+                    if let Some(&sym) = checker
+                        .resolved
+                        .definitions
+                        .get(&crate::NodeKey::from(b.span))
+                    {
+                        checker.type_info.ghost_symbols.insert(sym);
+                    }
+                }
+            } else {
+                check_var_decl_stmt(checker, bindings, *value);
+            }
         }
         Stmt::Set {
             span: _,
@@ -83,15 +100,17 @@ pub fn check_stmt(checker: &mut TypeChecker<'_>, pool: &AstPool, stmt: &Stmt) {
             span: _,
             label,
             condition,
+            contracts,
             body,
         } => {
-            check_while_stmt(checker, pool, condition, body, label.clone());
+            check_while_stmt(checker, pool, condition, contracts, body, label.clone());
         }
         Stmt::For {
             span,
             label,
             is_comptime,
             clause,
+            contracts,
             body,
         } => {
             if *is_comptime
@@ -111,9 +130,9 @@ pub fn check_stmt(checker: &mut TypeChecker<'_>, pool: &AstPool, stmt: &Stmt) {
                     span: body.span,
                     statements: arandu_parser::ast_pool::IndexRange::empty(),
                 };
-                check_for_stmt(checker, pool, clause, &empty, label.clone());
+                check_for_stmt(checker, pool, clause, contracts, &empty, label.clone());
             } else {
-                check_for_stmt(checker, pool, clause, body, label.clone());
+                check_for_stmt(checker, pool, clause, contracts, body, label.clone());
             }
         }
         Stmt::Match { span: _, expr } => {
@@ -133,6 +152,12 @@ pub fn check_stmt(checker: &mut TypeChecker<'_>, pool: &AstPool, stmt: &Stmt) {
             checker.ctx.enter_unsafe();
             check_void_block(checker, pool, block);
             checker.ctx.exit_unsafe();
+        }
+        Stmt::Ghost { span: _, block } => {
+            let prev = checker.in_ghost_context;
+            checker.in_ghost_context = true;
+            check_void_block(checker, pool, block);
+            checker.in_ghost_context = prev;
         }
         Stmt::Error(_) => {}
     }

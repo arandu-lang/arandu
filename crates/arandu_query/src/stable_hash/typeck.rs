@@ -523,6 +523,14 @@ fn hash_typing(
         hash_symbol_id(&mut h, symbol);
     }
 
+    let mut spec_functions: Vec<_> = info.spec_functions.iter().copied().collect();
+    spec_functions.sort_by_key(|symbol| (symbol.file_id, symbol.local_id.0));
+    h.update(b"SpecFunctions/v1");
+    h.update(&u64_le(spec_functions.len() as u64));
+    for symbol in spec_functions {
+        hash_symbol_id(&mut h, symbol);
+    }
+
     let mut exported_functions: Vec<_> = info.exported_functions.iter().copied().collect();
     exported_functions.sort_by_key(|symbol| (symbol.file_id, symbol.local_id.0));
     h.update(&u64_le(exported_functions.len() as u64));

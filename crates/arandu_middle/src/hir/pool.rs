@@ -191,6 +191,9 @@ pub struct HirCaptureAlias {
 pub struct HirPool {
     /// Lowering context only; runtime producers must materialize explicit roots.
     pub ctfe_lowering: bool,
+    /// Lowering context only: active contract clause kind (`requires`/`ensures`/etc.)
+    /// so `.old`/`.new` resolve inside `ensures` without shadowing real struct fields.
+    pub active_contract_kind: Option<arandu_base::lang::ContractKind>,
     /// Lowering context only: captured locals of the closure body being
     /// lowered, keyed by the local's symbol.
     pub capture_aliases: rustc_hash::FxHashMap<crate::SymbolId, HirCaptureAlias>,

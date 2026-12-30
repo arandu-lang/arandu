@@ -467,6 +467,10 @@ pub(super) fn apply_stmt(
             consume_operand(dest, func, temp_origins, state, diagnostics, false);
             consume_operand(value, func, temp_origins, state, diagnostics, false);
         }
+        AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+            consume_operand(condition, func, temp_origins, state, diagnostics, false);
+        }
+        AmirStmt::ObserveContractViolation => {}
         AmirStmt::Destroy(place) => {
             let recursive_root_cleanup = place.projections.is_empty()
                 && state.root_state(place.local) == LocalMoveState::Available

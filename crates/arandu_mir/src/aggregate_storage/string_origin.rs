@@ -241,6 +241,9 @@ pub(super) fn independent_string_result(function: &AmirFunc, interner: &TypeInte
                     | AmirStmt::StorageLive(_)
                     | AmirStmt::StorageDead(_)
                     | AmirStmt::VectorStoreUnaligned { .. }
+                    | AmirStmt::Assert { .. }
+                    | AmirStmt::Assume(_)
+                    | AmirStmt::ObserveContractViolation
                     | AmirStmt::Nop,
                 ) => {}
                 None => return false,

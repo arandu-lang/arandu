@@ -99,3 +99,77 @@ pub fn char_literal(value: char) -> String {
     };
     format!("'{escaped}'")
 }
+
+/// Kind of contractual clause attached to a function, interface method, extern
+/// declaration, or loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContractKind {
+    Requires,
+    Ensures,
+    Invariant,
+    Decreases,
+}
+
+impl ContractKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Requires => "requires",
+            Self::Ensures => "ensures",
+            Self::Invariant => "invariant",
+            Self::Decreases => "decreases",
+        }
+    }
+}
+
+impl std::fmt::Display for ContractKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Runtime evaluation policy for contractual assertions (`--contracts=<mode>`).
+///
+/// Unproven contracts are never lowered to `assume`/UB in any mode; `Ignore`
+/// neutrally omits the runtime check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ContractMode {
+    /// Evaluate contract checks and trap with a diagnostic message on failure.
+    #[default]
+    Enforce,
+    /// Evaluate contract checks and trap immediately without printing a message.
+    QuickEnforce,
+    /// Evaluate contract checks and report violations without trapping.
+    Observe,
+    /// Omit runtime contract checks neutrally (never emits `assume`/UB).
+    Ignore,
+}
+
+impl ContractMode {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "enforce" => Some(Self::Enforce),
+            "quick_enforce" | "quick-enforce" => Some(Self::QuickEnforce),
+            "observe" => Some(Self::Observe),
+            "ignore" => Some(Self::Ignore),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Enforce => "enforce",
+            Self::QuickEnforce => "quick_enforce",
+            Self::Observe => "observe",
+            Self::Ignore => "ignore",
+        }
+    }
+}
+
+impl std::fmt::Display for ContractMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

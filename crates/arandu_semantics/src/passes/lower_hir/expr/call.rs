@@ -477,6 +477,7 @@ fn lower_once_closure_call(
         kind: HirStmtKind::VarDecl {
             bindings,
             value: released,
+            is_ghost: false,
         },
         span,
     });

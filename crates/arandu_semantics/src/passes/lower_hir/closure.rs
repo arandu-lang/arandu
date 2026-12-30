@@ -180,9 +180,11 @@ pub fn lower_closure_hir(
         params,
         return_type: recipe.return_type,
         body: Some(body_block),
+        contracts: Vec::new(),
         span: recipe.lambda_span,
         is_async: false,
         no_fallback: false,
+        is_spec: false,
     }));
     let struct_fields = pool.alloc_struct_field_list(
         &recipe
@@ -632,9 +634,11 @@ fn owning_code_hir(
         params,
         return_type: recipe.return_type,
         body: Some(body),
+        contracts: Vec::new(),
         span,
         is_async: false,
         no_fallback: false,
+        is_spec: false,
     }));
     HirProgram {
         span,
@@ -739,9 +743,11 @@ pub fn link_generic_closure_headers(type_check: &TypeCheckResult, hir: &mut HirP
                 params,
                 return_type: recipe.return_type,
                 body: None,
+                contracts: Vec::new(),
                 span,
                 is_async: false,
                 no_fallback: false,
+                is_spec: false,
             }));
             hir.decls.push(decl);
         }
@@ -762,9 +768,11 @@ pub fn link_generic_closure_headers(type_check: &TypeCheckResult, hir: &mut HirP
                 params,
                 return_type: recipe.return_type,
                 body: None,
+                contracts: Vec::new(),
                 span,
                 is_async: false,
                 no_fallback: false,
+                is_spec: false,
             }));
             hir.decls.push(decl);
         }

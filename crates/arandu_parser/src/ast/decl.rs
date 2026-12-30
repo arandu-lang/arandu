@@ -1,5 +1,5 @@
 use super::{Block, DeclId, Expr, ExprId, IndexRange, TypeExprId, TypeName};
-pub use arandu_base::lang::{AbiKind, Visibility};
+pub use arandu_base::lang::{AbiKind, ContractKind, Visibility};
 use arandu_lexer::Span;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -196,6 +196,21 @@ pub struct ConstDecl {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ContractClause {
+    pub span: Span,
+    pub kind: ContractKind,
+    pub expr: ExprId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeRangeConstraint {
+    pub span: Span,
+    pub low: ExprId,
+    pub high: ExprId,
+    pub inclusive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypeAliasDecl {
     pub span: Span,
     pub attrs: SmallVec<[Attribute; 2]>,
@@ -203,6 +218,7 @@ pub struct TypeAliasDecl {
     pub name: SmolStr,
     pub generic_params: SmallVec<[GenericParam; 2]>,
     pub ty: TypeExprId,
+    pub range: Option<TypeRangeConstraint>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -216,6 +232,7 @@ pub struct FuncDecl {
     pub params: Vec<Param>,
     pub result: Option<super::ResultType>,
     pub where_clause: SmallVec<[WhereItem; 2]>,
+    pub contracts: Vec<ContractClause>,
     pub body: Block,
 }
 
@@ -241,6 +258,7 @@ pub struct FuncSignature {
     pub params: Vec<Param>,
     pub result: Option<super::ResultType>,
     pub where_clause: SmallVec<[WhereItem; 2]>,
+    pub contracts: Vec<ContractClause>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

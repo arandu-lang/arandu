@@ -20,6 +20,7 @@ use arandu_middle::layout::DataLayout;
 pub fn cmd_watch(start: &Path, flags: &ProjectFlags, data_layout: DataLayout) -> CliResult {
     let (mut db, rebuild_log) = arandu_query::DatabaseImpl::with_rebuild_log();
     db.set_target_config(data_layout);
+    db.set_contract_mode(flags.effective_contract_mode(flags.release || flags.size));
     let ctx = match project::load_project(&mut db, start, flags) {
         Ok(c) => c,
         Err(e) => {

@@ -25,9 +25,11 @@ pub mod testing;
 
 pub use passes::lower_amir::{
     ComposedUnits, ContextualFunctionUnit, FunctionUnit, UnitPlacement, append_function_unit,
+    check_program_contract_purity, check_units_contract_purity, collect_contract_callees,
     compose_function_units, finalize_function_unit, lower_block_unit, lower_borrow_interfaces,
-    lower_expression_unit, lower_function_unit, lower_to_amir, lower_to_amir_with_interfaces,
-    lower_to_amir_with_layout,
+    lower_expression_unit, lower_function_unit, lower_function_unit_with_contracts, lower_to_amir,
+    lower_to_amir_with_interfaces, lower_to_amir_with_layout,
+    lower_to_amir_with_layout_and_contracts,
 };
 pub use passes::lower_hir::{
     MaterializationError, link_hir_module, lower_block_to_hir, lower_closure_hir,

@@ -497,6 +497,9 @@ pub fn function_scratch_safe(
                 | AmirStmt::StorageLive(_)
                 | AmirStmt::StorageDead(_)
                 | AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::ObserveContractViolation
                 | AmirStmt::Nop => true,
             };
             if !safe {

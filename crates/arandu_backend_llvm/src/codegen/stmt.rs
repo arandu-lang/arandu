@@ -249,7 +249,18 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
             AmirStmt::VectorStoreUnaligned { dest, value } => {
                 self.emit_vector_store_unaligned(dest, value)
             }
-            AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => Ok(()),
+            AmirStmt::ObserveContractViolation => {
+                let (name, msg_len, len_ty) = self.module.require_contract_observe_message();
+                self.writer.line(format!(
+                    "call {len_ty} @write(i32 2, ptr {name}, {len_ty} {msg_len})"
+                ));
+                Ok(())
+            }
+            AmirStmt::Assert { .. }
+            | AmirStmt::Assume(_)
+            | AmirStmt::StorageLive(_)
+            | AmirStmt::StorageDead(_)
+            | AmirStmt::Nop => Ok(()),
         }
     }
 

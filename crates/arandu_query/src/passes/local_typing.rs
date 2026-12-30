@@ -718,6 +718,8 @@ impl Frame<'_> {
             variant_instantiations: _,
             function_effects: _,
             unsafe_functions: _,
+            spec_functions: _,
+            ghost_symbols: _,
             variadic_functions: _,
             exported_functions: _,
             cold_functions: _,

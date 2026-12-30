@@ -95,6 +95,73 @@ pub fn check_contract_purity_diagnostics(
         .collect()
 }
 
+/// Checks a lowered contract slice inside a larger function without flagging
+/// writes to compiler-generated temporaries introduced for the contract.
+///
+/// Locals with `id.as_usize() < local_watermark` and any `AmirProjection::Deref`
+/// are treated as external state so mutations to outer function locals/params
+/// are reported as [`PurityViolationKind::ParamMutation`].
+#[must_use]
+pub fn check_contract_slice_purity(
+    func: &AmirFunc,
+    symbols: &SymbolTable,
+    _interner: &TypeInterner,
+    callee_is_pure: &dyn Fn(crate::SymbolId) -> bool,
+    stmt_ranges: &[(BlockId, usize, usize)],
+    local_watermark: usize,
+    temp_watermark: usize,
+) -> Vec<PurityViolation> {
+    let mut violations = Vec::new();
+    let mut external_locals: FxHashSet<LocalId> = FxHashSet::default();
+    let mut external_temps: FxHashSet<TempId> = FxHashSet::default();
+    let mut initialized_params: FxHashSet<LocalId> = FxHashSet::default();
+    for idx in 0..local_watermark {
+        external_locals.insert(LocalId::from_usize(idx));
+        initialized_params.insert(LocalId::from_usize(idx));
+    }
+    for idx in 0..temp_watermark {
+        external_temps.insert(TempId::from_usize(idx));
+    }
+    for &p in &func.params {
+        external_temps.insert(p);
+    }
+
+    for &(block_id, start, end) in stmt_ranges {
+        let Some(block) = func.blocks.get(block_id.as_usize()) else {
+            continue;
+        };
+        let block_start = block.statements.start as usize;
+        let block_end = block_start + block.statements.len as usize;
+        let clamped_start = start.max(block_start).min(block_end);
+        let clamped_end = end.max(clamped_start).min(block_end);
+        for idx in clamped_start..clamped_end {
+            let Some(stmt) = func.stmts.get(crate::amir::InstrId::from_usize(idx)) else {
+                continue;
+            };
+            check_stmt_purity(
+                block_id,
+                stmt,
+                &func.params,
+                symbols,
+                callee_is_pure,
+                &mut external_locals,
+                &mut external_temps,
+                &mut initialized_params,
+                &mut violations,
+            );
+        }
+        if matches!(block.terminator, AmirTerminator::Suspend { .. }) {
+            violations.push(PurityViolation {
+                block: block_id,
+                kind: PurityViolationKind::CoroutineSuspend,
+                detail: "contract expression must not suspend",
+            });
+        }
+    }
+
+    violations
+}
+
 /// Checks whether `func` is pure enough to serve as a contract expression.
 ///
 /// The scan is deterministic, bounded, and non-recursive. `callee_is_pure` is
@@ -114,6 +181,7 @@ pub fn check_contract_purity(
     // address so mutations through them are flagged even after a local copy.
     let mut external_locals: FxHashSet<LocalId> = FxHashSet::default();
     let mut external_temps: FxHashSet<TempId> = FxHashSet::default();
+    let mut initialized_params: FxHashSet<LocalId> = FxHashSet::default();
     for idx in 0..param_count {
         external_locals.insert(LocalId::from_usize(idx));
     }
@@ -121,150 +189,19 @@ pub fn check_contract_purity(
         external_temps.insert(p);
     }
 
-    let is_external_place = |place: &AmirPlace,
-                             ext_locals: &FxHashSet<LocalId>,
-                             ext_temps: &FxHashSet<TempId>|
-     -> bool {
-        let _ = ext_temps;
-        ext_locals.contains(&place.local)
-            || place
-                .projections
-                .iter()
-                .any(|proj| matches!(proj, AmirProjection::Deref))
-    };
-
     for block in &func.blocks {
         for stmt in func.block_stmts(block.id) {
-            match stmt {
-                AmirStmt::ArenaRewind(_) => {
-                    violations.push(PurityViolation {
-                        block: block.id,
-                        kind: PurityViolationKind::TaskArenaAllocation,
-                        detail: "contract expression must not rewind TaskArena",
-                    });
-                }
-                AmirStmt::Free(_) => {
-                    violations.push(PurityViolation {
-                        block: block.id,
-                        kind: PurityViolationKind::HeapAllocation,
-                        detail: "contract expression must not free heap memory",
-                    });
-                }
-                AmirStmt::VectorStoreUnaligned { .. } => {
-                    violations.push(PurityViolation {
-                        block: block.id,
-                        kind: PurityViolationKind::UnsupportedStatement,
-                        detail: "contract expression must not perform raw vector stores",
-                    });
-                }
-                AmirStmt::Destroy(_) => {
-                    violations.push(PurityViolation {
-                        block: block.id,
-                        kind: PurityViolationKind::UnsupportedStatement,
-                        detail: "contract expression must not invoke destructors",
-                    });
-                }
-                AmirStmt::Store { lhs, rhs } => {
-                    if is_external_place(lhs, &external_locals, &external_temps) {
-                        violations.push(PurityViolation {
-                            block: block.id,
-                            kind: PurityViolationKind::ParamMutation,
-                            detail: "contract expression must not mutate parameters or external memory",
-                        });
-                    } else if let AmirOperand::Copy(t) | AmirOperand::Move(t) = rhs
-                        && external_temps.contains(t)
-                    {
-                        external_locals.insert(lhs.local);
-                    }
-                }
-                AmirStmt::Call { callee, .. } => match callee {
-                    AmirOperand::FunctionRef(sym) => {
-                        let is_foreign = symbols
-                            .try_get(*sym)
-                            .is_some_and(|def| def.kind == crate::SymbolKind::ExternFunc);
-                        if is_foreign || !callee_is_pure(*sym) {
-                            violations.push(PurityViolation {
-                                block: block.id,
-                                kind: PurityViolationKind::ForeignOrOpaqueCall,
-                                detail: "contract expression calls a foreign or impure function",
-                            });
-                        }
-                    }
-                    _ => {
-                        violations.push(PurityViolation {
-                            block: block.id,
-                            kind: PurityViolationKind::ForeignOrOpaqueCall,
-                            detail: "contract expression must not perform indirect calls",
-                        });
-                    }
-                },
-                AmirStmt::Assign { lhs, rhs } => match rhs {
-                    AmirRvalue::ArenaAlloc { .. } | AmirRvalue::ArenaCheckpoint => {
-                        violations.push(PurityViolation {
-                            block: block.id,
-                            kind: PurityViolationKind::TaskArenaAllocation,
-                            detail: "contract expression must not allocate or checkpoint TaskArena",
-                        });
-                    }
-                    AmirRvalue::Alloc(_) => {
-                        violations.push(PurityViolation {
-                            block: block.id,
-                            kind: PurityViolationKind::HeapAllocation,
-                            detail: "contract expression must not allocate heap memory",
-                        });
-                    }
-                    AmirRvalue::GenInsert { .. }
-                    | AmirRvalue::GenGet { .. }
-                    | AmirRvalue::GenSet { .. }
-                    | AmirRvalue::GenUpsert { .. }
-                    | AmirRvalue::GenRemove { .. } => {
-                        violations.push(PurityViolation {
-                            block: block.id,
-                            kind: PurityViolationKind::GenerationalRefOp,
-                            detail: "contract expression must not access opaque GenRef storage",
-                        });
-                    }
-                    AmirRvalue::StaticAddr(_) => {
-                        violations.push(PurityViolation {
-                            block: block.id,
-                            kind: PurityViolationKind::GlobalStateAccess,
-                            detail: "contract expression must not access mutable global storage",
-                        });
-                    }
-                    AmirRvalue::CoroutineReady { .. }
-                    | AmirRvalue::Unary {
-                        op: UnaryOp::Await, ..
-                    } => {
-                        violations.push(PurityViolation {
-                            block: block.id,
-                            kind: PurityViolationKind::CoroutineSuspend,
-                            detail: "contract expression must not await or poll coroutines",
-                        });
-                    }
-                    AmirRvalue::BorrowMut(place) => {
-                        if is_external_place(place, &external_locals, &external_temps) {
-                            violations.push(PurityViolation {
-                                block: block.id,
-                                kind: PurityViolationKind::ParamMutation,
-                                detail: "contract expression must not take mutable borrow of parameter or external memory",
-                            });
-                        }
-                        external_temps.insert(*lhs);
-                    }
-                    AmirRvalue::Borrow(place) | AmirRvalue::Load(place) => {
-                        if is_external_place(place, &external_locals, &external_temps) {
-                            external_temps.insert(*lhs);
-                        }
-                    }
-                    AmirRvalue::Use(AmirOperand::Copy(src) | AmirOperand::Move(src))
-                        if external_temps.contains(src) =>
-                    {
-                        external_temps.insert(*lhs);
-                    }
-                    _ => {}
-                },
-                AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
-            }
+            check_stmt_purity(
+                block.id,
+                stmt,
+                &func.params,
+                symbols,
+                callee_is_pure,
+                &mut external_locals,
+                &mut external_temps,
+                &mut initialized_params,
+                &mut violations,
+            );
         }
         if matches!(block.terminator, AmirTerminator::Suspend { .. }) {
             violations.push(PurityViolation {
@@ -276,6 +213,171 @@ pub fn check_contract_purity(
     }
 
     violations
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_stmt_purity(
+    block_id: BlockId,
+    stmt: &AmirStmt,
+    func_params: &[TempId],
+    symbols: &SymbolTable,
+    callee_is_pure: &dyn Fn(crate::SymbolId) -> bool,
+    external_locals: &mut FxHashSet<LocalId>,
+    external_temps: &mut FxHashSet<TempId>,
+    initialized_params: &mut FxHashSet<LocalId>,
+    violations: &mut Vec<PurityViolation>,
+) {
+    let is_external_place = |place: &AmirPlace, ext_locals: &FxHashSet<LocalId>| -> bool {
+        ext_locals.contains(&place.local)
+            || place
+                .projections
+                .iter()
+                .any(|proj| matches!(proj, AmirProjection::Deref))
+    };
+
+    match stmt {
+        AmirStmt::ArenaRewind(_) => {
+            violations.push(PurityViolation {
+                block: block_id,
+                kind: PurityViolationKind::TaskArenaAllocation,
+                detail: "contract expression must not rewind TaskArena",
+            });
+        }
+        AmirStmt::Free(_) => {
+            violations.push(PurityViolation {
+                block: block_id,
+                kind: PurityViolationKind::HeapAllocation,
+                detail: "contract expression must not free heap memory",
+            });
+        }
+        AmirStmt::VectorStoreUnaligned { .. } => {
+            violations.push(PurityViolation {
+                block: block_id,
+                kind: PurityViolationKind::UnsupportedStatement,
+                detail: "contract expression must not perform raw vector stores",
+            });
+        }
+        AmirStmt::Assert { .. } | AmirStmt::Assume(_) | AmirStmt::ObserveContractViolation => {}
+        AmirStmt::Destroy(_) => {
+            violations.push(PurityViolation {
+                block: block_id,
+                kind: PurityViolationKind::UnsupportedStatement,
+                detail: "contract expression must not invoke destructors",
+            });
+        }
+        AmirStmt::Store { lhs, rhs } => {
+            // Allow the compiler's own entry-block parameter slot binding
+            // (`local[i] = param[i]`), while rejecting any reassignment or
+            // projected/deref write to parameter/external storage.
+            let is_entry_param_init = block_id == BlockId(0)
+                && lhs.projections.is_empty()
+                && func_params.get(lhs.local.as_usize()).is_some_and(
+                    |&p| matches!(rhs, AmirOperand::Copy(t) | AmirOperand::Move(t) if *t == p),
+                )
+                && initialized_params.insert(lhs.local);
+            if is_entry_param_init {
+                return;
+            }
+            if is_external_place(lhs, external_locals) {
+                violations.push(PurityViolation {
+                    block: block_id,
+                    kind: PurityViolationKind::ParamMutation,
+                    detail: "contract expression must not mutate parameters or external memory",
+                });
+            } else if let AmirOperand::Copy(t) | AmirOperand::Move(t) = rhs
+                && external_temps.contains(t)
+            {
+                external_locals.insert(lhs.local);
+            }
+        }
+        AmirStmt::Call { callee, .. } => match callee {
+            AmirOperand::FunctionRef(sym) => {
+                let is_foreign = symbols
+                    .try_get(*sym)
+                    .is_some_and(|def| def.kind == crate::SymbolKind::ExternFunc);
+                if is_foreign || !callee_is_pure(*sym) {
+                    violations.push(PurityViolation {
+                        block: block_id,
+                        kind: PurityViolationKind::ForeignOrOpaqueCall,
+                        detail: "contract expression calls a foreign or impure function",
+                    });
+                }
+            }
+            _ => {
+                violations.push(PurityViolation {
+                    block: block_id,
+                    kind: PurityViolationKind::ForeignOrOpaqueCall,
+                    detail: "contract expression must not perform indirect calls",
+                });
+            }
+        },
+        AmirStmt::Assign { lhs, rhs } => match rhs {
+            AmirRvalue::ArenaAlloc { .. } | AmirRvalue::ArenaCheckpoint => {
+                violations.push(PurityViolation {
+                    block: block_id,
+                    kind: PurityViolationKind::TaskArenaAllocation,
+                    detail: "contract expression must not allocate or checkpoint TaskArena",
+                });
+            }
+            AmirRvalue::Alloc(_) => {
+                violations.push(PurityViolation {
+                    block: block_id,
+                    kind: PurityViolationKind::HeapAllocation,
+                    detail: "contract expression must not allocate heap memory",
+                });
+            }
+            AmirRvalue::GenInsert { .. }
+            | AmirRvalue::GenGet { .. }
+            | AmirRvalue::GenSet { .. }
+            | AmirRvalue::GenUpsert { .. }
+            | AmirRvalue::GenRemove { .. } => {
+                violations.push(PurityViolation {
+                    block: block_id,
+                    kind: PurityViolationKind::GenerationalRefOp,
+                    detail: "contract expression must not access opaque GenRef storage",
+                });
+            }
+            AmirRvalue::StaticAddr(_) => {
+                violations.push(PurityViolation {
+                    block: block_id,
+                    kind: PurityViolationKind::GlobalStateAccess,
+                    detail: "contract expression must not access mutable global storage",
+                });
+            }
+            AmirRvalue::CoroutineReady { .. }
+            | AmirRvalue::Unary {
+                op: UnaryOp::Await, ..
+            } => {
+                violations.push(PurityViolation {
+                    block: block_id,
+                    kind: PurityViolationKind::CoroutineSuspend,
+                    detail: "contract expression must not await or poll coroutines",
+                });
+            }
+            AmirRvalue::BorrowMut(place) => {
+                if is_external_place(place, external_locals) {
+                    violations.push(PurityViolation {
+                        block: block_id,
+                        kind: PurityViolationKind::ParamMutation,
+                        detail: "contract expression must not take mutable borrow of parameter or external memory",
+                    });
+                }
+                external_temps.insert(*lhs);
+            }
+            AmirRvalue::Borrow(place) | AmirRvalue::Load(place) => {
+                if is_external_place(place, external_locals) {
+                    external_temps.insert(*lhs);
+                }
+            }
+            AmirRvalue::Use(AmirOperand::Copy(src) | AmirOperand::Move(src))
+                if external_temps.contains(src) =>
+            {
+                external_temps.insert(*lhs);
+            }
+            _ => {}
+        },
+        AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
+    }
 }
 
 #[cfg(test)]

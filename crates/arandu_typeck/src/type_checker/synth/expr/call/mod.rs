@@ -233,6 +233,7 @@ pub(super) fn synth_call_expr(
     match kind {
         ExprKind::Path { path: _ } => {
             if let Some(symbol_id) = checker.resolved.expr_symbol(expr) {
+                checker.check_ghost_access(symbol_id, span);
                 if !checker.pending_result_bindings.is_empty() {
                     checker.consumed_result_bindings.insert(symbol_id);
                 }

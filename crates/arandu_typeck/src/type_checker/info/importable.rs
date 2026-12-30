@@ -64,6 +64,8 @@ impl TypeInfo {
             .retain(|(symbol, _), _| kept(symbol));
         view.function_effects.retain(|symbol, _| kept(symbol));
         view.unsafe_functions.retain(kept);
+        view.spec_functions.retain(kept);
+        view.ghost_symbols.retain(kept);
         view.exported_functions.retain(kept);
         view.cold_functions.retain(kept);
         view.target_feature_functions.retain(|sym, _| kept(sym));

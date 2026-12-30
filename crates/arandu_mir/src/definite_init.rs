@@ -69,6 +69,9 @@ pub fn uninitialized_return_exits(func: &AmirFunc) -> Vec<BlockId> {
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_)
                 | AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::ObserveContractViolation
                 | AmirStmt::Destroy(_)
                 | AmirStmt::StorageLive(_)
                 | AmirStmt::StorageDead(_)
@@ -335,7 +338,10 @@ fn check_stmt_loads(
         AmirStmt::Call { .. }
         | AmirStmt::Free(_)
         | AmirStmt::ArenaRewind(_)
-        | AmirStmt::VectorStoreUnaligned { .. } => {}
+        | AmirStmt::VectorStoreUnaligned { .. }
+        | AmirStmt::Assert { .. }
+        | AmirStmt::Assume(_)
+        | AmirStmt::ObserveContractViolation => {}
         AmirStmt::Destroy(place) => {
             if place
                 .projections

@@ -37,6 +37,45 @@ pub fn check_bodies(checker: &mut TypeChecker<'_>, program: &Program) {
             TopLevelDecl::Extern(extern_decl) => {
                 super::program_items::validate_extern_abi(checker, extern_decl);
             }
+            TopLevelDecl::Interface(iface_decl) => {
+                for member in &iface_decl.members {
+                    if member.contracts.is_empty() {
+                        continue;
+                    }
+                    let sig_scope = member
+                        .params
+                        .first()
+                        .and_then(|p| {
+                            checker
+                                .resolved
+                                .definitions
+                                .get(&crate::NodeKey::from(p.span))
+                        })
+                        .map_or_else(
+                            || checker.symbols.global_scope(),
+                            |sym| checker.symbols.get(*sym).scope,
+                        );
+                    for param in &member.params {
+                        let param_ty = checker.lower_type_expr(param.ty, sig_scope);
+                        let param_ty_id = checker.intern(param_ty);
+                        if let Some(&sym) = checker
+                            .resolved
+                            .definitions
+                            .get(&crate::NodeKey::from(param.span))
+                        {
+                            checker.ctx.bind(sym, param_ty_id);
+                        }
+                    }
+                    let ret_ty = member
+                        .result
+                        .as_ref()
+                        .map_or(crate::type_checker::types::ArType::Void, |r| {
+                            checker.lower_result_type(r, sig_scope)
+                        });
+                    let ret_id = checker.intern(ret_ty);
+                    super::func::check_func_contracts(checker, &member.contracts, ret_id);
+                }
+            }
             _ => {}
         }
     }

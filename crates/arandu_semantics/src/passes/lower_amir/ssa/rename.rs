@@ -96,6 +96,10 @@ impl LowerCtx<'_> {
                 *dest = Self::resolve_operand(redirected_temps, *dest);
                 *value = Self::resolve_operand(redirected_temps, *value);
             }
+            AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+                *condition = Self::resolve_operand(redirected_temps, *condition);
+            }
+            AmirStmt::ObserveContractViolation => {}
             AmirStmt::Destroy(place) => {
                 Self::resolve_place(redirected_temps, place);
             }

@@ -478,6 +478,8 @@ fn has_side_effect(stmt: &AmirStmt) -> bool {
         | AmirStmt::Free(_)
         | AmirStmt::ArenaRewind(_)
         | AmirStmt::VectorStoreUnaligned { .. }
+        | AmirStmt::Assert { .. }
+        | AmirStmt::ObserveContractViolation
         | AmirStmt::Destroy(_)
         | AmirStmt::StorageLive(_)
         | AmirStmt::StorageDead(_) => true,
@@ -514,7 +516,7 @@ fn has_side_effect(stmt: &AmirStmt) -> bool {
                 | AmirRvalue::GenRemove { .. }
                 | AmirRvalue::BlackBox { .. }
         ),
-        AmirStmt::Nop => false,
+        AmirStmt::Assume(_) | AmirStmt::Nop => false,
     }
 }
 
@@ -553,6 +555,10 @@ fn collect_stmt_temps(stmt: &AmirStmt) -> SmallVec<[TempId; 4]> {
             temps.extend(collect_operand_temps(value));
             temps
         }
+        AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+            collect_operand_temps(condition)
+        }
+        AmirStmt::ObserveContractViolation => SmallVec::new(),
         AmirStmt::Destroy(place) => {
             let mut temps = SmallVec::new();
             for proj in &place.projections {

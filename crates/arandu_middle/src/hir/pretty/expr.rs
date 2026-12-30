@@ -20,6 +20,9 @@ impl HirExpr {
             HirExprKind::ToStr { value } => {
                 format!("{}.to_str()", value.pretty_print_inline(ctx))
             }
+            HirExprKind::ContractOld(inner) => {
+                format!("{}.old", inner.pretty_print_inline(ctx))
+            }
             HirExprKind::Nil => "nil".to_string(),
             HirExprKind::Error => "<ErrorExpr>".to_string(),
             HirExprKind::Path { symbol } => ctx.symbols.get(*symbol).name.to_string(),
@@ -415,6 +418,14 @@ impl HirExpr {
             HirExprKind::ToStr { value } => {
                 out.push_str(&format!("{}ToStr: {}\n", ind, display_type(self.ty, ctx)));
                 ctx.pool.expr(*value).pretty_print_to(out, indent + 2, ctx);
+            }
+            HirExprKind::ContractOld(inner) => {
+                out.push_str(&format!(
+                    "{}ContractOld: {}\n",
+                    ind,
+                    display_type(self.ty, ctx)
+                ));
+                ctx.pool.expr(*inner).pretty_print_to(out, indent + 2, ctx);
             }
             HirExprKind::Nil => {
                 out.push_str(&format!("{}Nil: {}\n", ind, display_type(self.ty, ctx)));

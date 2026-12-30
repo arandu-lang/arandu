@@ -227,6 +227,7 @@ pub(super) fn select<'a>(
             | Stmt::Defer { .. }
             | Stmt::ErrDefer { .. }
             | Stmt::Unsafe { .. }
+            | Stmt::Ghost { .. }
             | Stmt::Error(_) => return Err(BuildFailure::InvalidRoot),
         };
     }

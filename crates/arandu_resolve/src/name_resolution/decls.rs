@@ -1,7 +1,7 @@
 use arandu_parser::{
-    Attribute, ConstDecl, EnumDecl, EnumPayload, EnumVariant, ExprKind, FieldDecl, FuncDecl,
-    FuncName, FuncSignature, GenericParam, InterfaceDecl, Param, StructDecl, TopLevelDecl,
-    TypeAliasDecl, TypeName, WhereItem,
+    Attribute, ConstDecl, ContractClause, ContractKind, EnumDecl, EnumPayload, EnumVariant,
+    ExprKind, FieldDecl, FuncDecl, FuncName, FuncSignature, GenericParam, InterfaceDecl, Param,
+    ResultType, StructDecl, TopLevelDecl, TypeAliasDecl, TypeExpr, TypeName, WhereItem,
 };
 
 use crate::{ScopeId, SymbolKind};
@@ -52,6 +52,10 @@ impl<'a> Resolver<'a> {
         let alias_scope = self.symbols.new_scope(scope);
         self.define_generics(alias_scope, &decl.generic_params);
         self.resolve_type_expr(alias_scope, decl.ty);
+        if let Some(range) = &decl.range {
+            self.resolve_expr(alias_scope, range.low);
+            self.resolve_expr(alias_scope, range.high);
+        }
     }
 
     pub(crate) fn resolve_func(&mut self, scope: ScopeId, decl: &FuncDecl) {
@@ -78,7 +82,48 @@ impl<'a> Resolver<'a> {
         if let Some(result) = &decl.result {
             self.resolve_result_type(func_scope, result);
         }
+        self.resolve_func_contracts(
+            func_scope,
+            self.has_non_void_result(&decl.result),
+            &decl.contracts,
+        );
         func_scope
+    }
+
+    fn has_non_void_result(&self, result: &Option<ResultType>) -> bool {
+        let Some(res) = result else {
+            return false;
+        };
+        match res {
+            ResultType::Single { ty, .. } => {
+                !matches!(self.pool.type_expr(*ty), TypeExpr::Primitive { name, .. } if name == "void")
+            }
+            ResultType::Multi { .. } => true,
+        }
+    }
+
+    fn resolve_func_contracts(
+        &mut self,
+        func_scope: ScopeId,
+        has_non_void_return: bool,
+        contracts: &[ContractClause],
+    ) {
+        for clause in contracts {
+            match clause.kind {
+                ContractKind::Requires | ContractKind::Invariant | ContractKind::Decreases => {
+                    self.resolve_expr(func_scope, clause.expr);
+                }
+                ContractKind::Ensures => {
+                    let ensures_scope = self.symbols.new_scope(func_scope);
+                    if has_non_void_return
+                        && self.symbols.lookup_value(func_scope, "result").is_none()
+                    {
+                        self.define(ensures_scope, "result", SymbolKind::Local, clause.span);
+                    }
+                    self.resolve_expr(ensures_scope, clause.expr);
+                }
+            }
+        }
     }
 
     /// Allocate declaration scopes before any function body. Body scopes are
@@ -255,6 +300,11 @@ impl<'a> Resolver<'a> {
         if let Some(result) = &signature.result {
             self.resolve_result_type(sig_scope, result);
         }
+        self.resolve_func_contracts(
+            sig_scope,
+            self.has_non_void_result(&signature.result),
+            &signature.contracts,
+        );
     }
 
     pub(crate) fn define_generics(&mut self, scope: ScopeId, generics: &[GenericParam]) {

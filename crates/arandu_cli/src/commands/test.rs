@@ -111,6 +111,8 @@ pub(crate) struct ParsedTestArgs {
     pub harness_child: bool,
     pub doc_tests: bool,
     pub no_cache: bool,
+    pub pbt: bool,
+    pub pbt_cases: usize,
     pub runner: test_runner::RunnerOptions,
 }
 
@@ -125,6 +127,8 @@ pub(crate) fn parse_test_args(
     let mut harness_child = false;
     let mut doc_tests = false;
     let mut no_cache = false;
+    let mut pbt = false;
+    let mut pbt_cases = 64usize;
     let mut runner = test_runner::RunnerOptions {
         jobs: 1,
         timeout: std::time::Duration::from_secs(300),
@@ -152,6 +156,14 @@ pub(crate) fn parse_test_args(
             harness_child = true;
         } else if argument == "--no-cache" {
             no_cache = true;
+        } else if argument == "--pbt" {
+            pbt = true;
+        } else if argument == "--pbt-cases" {
+            pbt_cases = arguments
+                .next()
+                .and_then(|value| value.parse().ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| "--pbt-cases requires an integer greater than zero".to_string())?;
         } else if argument == "--exact" {
             exact = arguments.next().cloned();
             if exact.is_none() {
@@ -216,6 +228,8 @@ pub(crate) fn parse_test_args(
                     "--filter",
                     "--output",
                     "--no-cache",
+                    "--pbt",
+                    "--pbt-cases",
                 ],
             ));
         } else if start.is_some() {
@@ -237,6 +251,8 @@ pub(crate) fn parse_test_args(
         harness_child,
         doc_tests,
         no_cache,
+        pbt,
+        pbt_cases,
         runner,
     })
 }
@@ -256,6 +272,7 @@ pub fn cmd_project_test_list(
 ) -> CliResult {
     let mut db = arandu_query::DatabaseImpl::new();
     db.set_target_config(data_layout);
+    db.set_contract_mode(flags.effective_contract_mode(false));
     let ctx = project::load_project(&mut db, start, flags).map_err(|error| {
         CliFailure::operational("load test project", Some(start.to_path_buf()), error)
     })?;
@@ -1230,6 +1247,7 @@ impl WarmTestSession {
         let scan = std::time::SystemTime::now();
         let mut db = arandu_query::DatabaseImpl::new();
         db.set_target_config(data_layout);
+        db.set_contract_mode(flags.effective_contract_mode(false));
         let ctx = project::load_project(&mut db, start, &flags).map_err(|error| {
             CliFailure::operational("load test project", Some(start.to_path_buf()), error)
         })?;

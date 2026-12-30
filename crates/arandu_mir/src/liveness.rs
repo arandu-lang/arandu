@@ -452,6 +452,10 @@ fn collect_stmt_temp_uses(
             mark_temp_use(dest, defined, uses, block);
             mark_temp_use(value, defined, uses, block);
         }
+        AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+            mark_temp_use(condition, defined, uses, block);
+        }
+        AmirStmt::ObserveContractViolation => {}
         AmirStmt::Destroy(place) => {
             for proj in &place.projections {
                 if let AmirProjection::Index { index: op, .. } = proj {
@@ -534,8 +538,14 @@ fn collect_stmt_uses(
             collect_operand_uses(dest, defined, uses, block);
             collect_operand_uses(value, defined, uses, block);
         }
+        AmirStmt::Assert { condition, .. } | AmirStmt::Assume(condition) => {
+            collect_operand_uses(condition, defined, uses, block);
+        }
         AmirStmt::Destroy(place) => collect_place_use(place, defined, uses, block),
-        AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
+        AmirStmt::ObserveContractViolation
+        | AmirStmt::StorageLive(_)
+        | AmirStmt::StorageDead(_)
+        | AmirStmt::Nop => {}
     }
 }
 

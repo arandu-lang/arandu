@@ -49,6 +49,7 @@ pub fn cmd_project_run(
         (arandu_query::DatabaseImpl::new(), None)
     };
     db.set_target_config(data_layout);
+    db.set_contract_mode(flags.effective_contract_mode(flags.release || flags.size));
     let ctx = match project::load_project(&mut db, start, flags) {
         Ok(c) => c,
         Err(e) => {
@@ -406,6 +407,10 @@ pub fn cmd_project_inspect(
         db.set_target_identity(identity);
     }
     db.set_target_config(inv.data_layout);
+    db.set_contract_mode(
+        inv.project_flags
+            .effective_contract_mode(inv.project_flags.release || inv.project_flags.size),
+    );
     let ctx = match project::load_project(&mut db, start, &inv.project_flags) {
         Ok(c) => c,
         Err(e) => {
@@ -537,6 +542,9 @@ pub fn cmd_single_file_dispatch(
         data_layout
     };
     db.set_target_config(data_layout);
+    db.set_contract_mode(
+        project_flags.effective_contract_mode(project_flags.release || project_flags.size),
+    );
     let mut registry = arandu_base::SourceRegistry::default();
 
     let mut source_files = Vec::new();
@@ -665,6 +673,7 @@ pub fn cmd_project_check(
         (arandu_query::DatabaseImpl::new(), None)
     };
     db.set_target_config(data_layout);
+    db.set_contract_mode(flags.effective_contract_mode(flags.release || flags.size));
     let ctx = match project::load_project(&mut db, start, flags) {
         Ok(c) => c,
         Err(e) => {

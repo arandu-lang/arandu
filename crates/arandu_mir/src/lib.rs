@@ -7,6 +7,7 @@ pub mod borrow_check;
 pub mod borrow_facts;
 pub mod borrow_interface;
 pub mod bounds_check_elim;
+pub mod contract_lower;
 pub mod contract_purity;
 pub mod copy_elision;
 pub mod ctfe;

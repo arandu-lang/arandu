@@ -76,6 +76,22 @@ impl LowerCtx<'_> {
         let hir = self.hir;
         let expr = hir.pool.expr(expr_id);
         match &expr.kind {
+            HirExprKind::ContractOld(_) => {
+                let Some(&old_local) = self.contract_old_locals.get(&expr_id) else {
+                    return Err(Diagnostic::ice(
+                        crate::diagnostics::DiagCode::ICEL001,
+                        "missing entry-state capture for `.old` contract expression",
+                        expr.span,
+                    ));
+                };
+                let op = self.read_variable_source(old_local)?;
+                if let Some(dest) = target {
+                    self.emit_assign_temp(dest, AmirRvalue::Use(op));
+                    Ok(AmirOperand::Copy(dest))
+                } else {
+                    Ok(op)
+                }
+            }
             HirExprKind::Binary { op, left, right } => {
                 self.lower_binary(*op, *left, *right, expr.ty, target, symbols)
             }
@@ -281,6 +297,11 @@ impl LowerCtx<'_> {
                     Ok(str_op)
                 }
             }
+            HirExprKind::ContractOld(_) => Err(Diagnostic::ice(
+                crate::diagnostics::DiagCode::ICEL001,
+                "ContractOld should be handled in lower_expr_here",
+                expr.span,
+            )),
             HirExprKind::Char(v) => {
                 let op = AmirOperand::Constant(self.intern_literal_char(v.clone()));
                 if let Some(dest) = target {

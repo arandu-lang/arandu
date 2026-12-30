@@ -12,8 +12,13 @@ impl<'a, 'm> FuncEmitter<'a, 'm> {
     /// Prints `panic: <message>` on the standard error stream, then traps via a
     /// shared cold noreturn helper to keep hot functions small.
     pub(in crate::codegen) fn emit_trap(&mut self, kind: arandu_middle::amir::TrapKind) {
-        let helper = self.module.require_trap_helper(kind);
-        self.writer.line(format!("call void @{helper}()"));
+        if kind == arandu_middle::amir::TrapKind::ContractViolationQuick {
+            self.module.require_llvm_trap();
+            self.writer.line("call void @llvm.trap()");
+        } else {
+            let helper = self.module.require_trap_helper(kind);
+            self.writer.line(format!("call void @{helper}()"));
+        }
     }
 
     pub(super) fn emit_terminator(

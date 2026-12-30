@@ -244,9 +244,11 @@ fn build_export_thunk_decl(
         params: params_range,
         return_type: ret_ty,
         body: Some(block_id),
+        contracts: Vec::new(),
         span: thunk_span,
         is_async: false,
         no_fallback: false,
+        is_spec: false,
     }));
     Some((thunk_sym, decl_id))
 }

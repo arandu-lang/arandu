@@ -80,17 +80,27 @@ pub(super) fn rewrite_stmt_calls<'bump>(
             }
         }
         HirStmtKind::While {
-            condition, body, ..
+            condition,
+            contracts,
+            body,
+            ..
         } => {
             rewrite_condition_calls(hir, &condition, specialized, tc, bump);
+            for clause in contracts {
+                rewrite_expr_calls(hir, clause.expr, specialized, tc, bump);
+            }
             rewrite_block_calls(hir, body, specialized, tc, bump);
         }
         HirStmtKind::For {
             clause,
+            contracts,
             body,
             comptime_bodies,
             ..
         } => {
+            for clause in contracts {
+                rewrite_expr_calls(hir, clause.expr, specialized, tc, bump);
+            }
             match clause {
                 HirForClause::In { iterable, .. } => {
                     rewrite_expr_calls(hir, iterable, specialized, tc, bump);
@@ -136,6 +146,7 @@ pub(super) fn rewrite_stmt_calls<'bump>(
         HirStmtKind::Defer(b)
         | HirStmtKind::ErrDefer(b)
         | HirStmtKind::Unsafe(b)
+        | HirStmtKind::Ghost(b)
         | HirStmtKind::Scope(b) => {
             rewrite_block_calls(hir, b, specialized, tc, bump);
         }
@@ -224,6 +235,7 @@ pub(super) fn rewrite_expr_calls<'bump>(
         | HirExprKind::Cast { expr: callee, .. }
         | HirExprKind::Unary { expr: callee, .. }
         | HirExprKind::ToStr { value: callee }
+        | HirExprKind::ContractOld(callee)
         | HirExprKind::ResultCtor { value: callee, .. } => {
             rewrite_expr_calls(hir, *callee, specialized, tc, bump);
         }

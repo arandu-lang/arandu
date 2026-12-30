@@ -30,6 +30,7 @@ impl HirPool {
     pub fn map_spans(&mut self, f: &mut impl FnMut(Span) -> Span) {
         let HirPool {
             ctfe_lowering: _,
+            active_contract_kind: _,
             capture_aliases: _,
             hoisted_values: _,
             lowering_temporary: _,
@@ -67,12 +68,25 @@ impl HirPool {
         }
         for HirStmt { kind, span } in stmts.iter_mut() {
             *span = f(*span);
-            if let HirStmtKind::For { clause, .. } = kind {
-                match clause {
-                    HirForClause::In { span, .. } | HirForClause::CStyle { span, .. } => {
-                        *span = f(*span);
+            match kind {
+                HirStmtKind::For {
+                    clause, contracts, ..
+                } => {
+                    match clause {
+                        HirForClause::In { span, .. } | HirForClause::CStyle { span, .. } => {
+                            *span = f(*span);
+                        }
+                    }
+                    for c in contracts {
+                        c.span = f(c.span);
                     }
                 }
+                HirStmtKind::While { contracts, .. } => {
+                    for c in contracts {
+                        c.span = f(c.span);
+                    }
+                }
+                _ => {}
             }
         }
         for HirBlock {
@@ -85,12 +99,24 @@ impl HirPool {
         for decl in decls.iter_mut() {
             let span = match decl {
                 HirDecl::Const(HirConst { span, .. })
-                | HirDecl::TypeAlias(HirTypeAlias { span, .. })
-                | HirDecl::Func(HirFunc { span, .. })
                 | HirDecl::Struct(HirStruct { span, .. })
                 | HirDecl::Enum(HirEnum { span, .. })
                 | HirDecl::Interface(HirInterface { span, .. })
                 | HirDecl::Extern(HirExtern { span, .. }) => span,
+                HirDecl::TypeAlias(HirTypeAlias { range, span, .. }) => {
+                    if let Some(range) = range {
+                        range.span = f(range.span);
+                    }
+                    span
+                }
+                HirDecl::Func(HirFunc {
+                    contracts, span, ..
+                }) => {
+                    for c in contracts {
+                        c.span = f(c.span);
+                    }
+                    span
+                }
             };
             *span = f(*span);
         }
@@ -146,9 +172,13 @@ impl HirPool {
             symbol: _,
             params: _,
             return_type: _,
+            contracts,
             span,
         } in func_signatures.iter_mut()
         {
+            for c in contracts {
+                c.span = f(c.span);
+            }
             *span = f(*span);
         }
         for HirBindingItem {

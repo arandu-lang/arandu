@@ -2528,3 +2528,149 @@ func main(): int { return 0 }
         stdlib_slot.diagnostics
     );
 }
+
+#[test]
+fn contract_clauses_and_type_ranges_typecheck_valid_and_reject_invalid() {
+    let valid = check_source_for_regression(
+        r#"
+type Percent = u8 in 0..=100
+
+extern "C" {
+    func c_abs(x: i32): i32
+        requires x > -2147483647
+}
+
+struct Counter {
+    val: int
+}
+
+func bump(c: mut ref Counter, delta: int): int
+    requires delta >= 0
+    ensures result == c.val.old + delta
+{
+    return c.val + delta
+}
+
+func loop_sum(n: int): int {
+    let mut i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        i = i + 1
+    }
+    return i
+}
+
+func with_match(x: int): int
+    ensures match result {
+        0 => true,
+        _ => result > 0,
+    }
+{
+    return x
+}
+
+func main(): int { return 0 }
+"#,
+    );
+    assert!(
+        valid.diagnostics.is_empty(),
+        "valid contracts and range alias must typecheck cleanly: {:?}",
+        valid.diagnostics
+    );
+
+    let bad_requires = check_source_for_regression(
+        "func f(x: int): int\n    requires x + 1\n{\n    return x\n}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        bad_requires
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T009ConditionNotBool),
+        "non-bool `requires` must emit T009: {:?}",
+        bad_requires.diagnostics
+    );
+
+    let bad_ensures = check_source_for_regression(
+        "func f(x: int): int\n    ensures result\n{\n    return x\n}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        bad_ensures
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T009ConditionNotBool),
+        "non-bool `ensures` must emit T009: {:?}",
+        bad_ensures.diagnostics
+    );
+
+    let bad_invariant = check_source_for_regression(
+        "func f(n: int) {\n    while n > 0\n        invariant n\n    {}\n}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        bad_invariant
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T009ConditionNotBool),
+        "non-bool `invariant` must emit T009: {:?}",
+        bad_invariant.diagnostics
+    );
+
+    let bad_decreases = check_source_for_regression(
+        "func f(n: int) {\n    while n > 0\n        decreases true\n    {}\n}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        bad_decreases
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T002IncompatibleAssignment),
+        "non-int `decreases` must emit T002: {:?}",
+        bad_decreases.diagnostics
+    );
+
+    let old_in_requires = check_source_for_regression(
+        "func f(x: int): int\n    requires x.old > 0\n{\n    return x\n}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        old_in_requires
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::V006ImpureContractExpression),
+        "`.old` in `requires` must emit V006: {:?}",
+        old_in_requires.diagnostics
+    );
+
+    let new_in_invariant = check_source_for_regression(
+        "func f(n: int) {\n    while n > 0\n        invariant n.new > 0\n    {}\n}\nfunc main(): int { return 0 }\n",
+    );
+    assert!(
+        new_in_invariant
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::V006ImpureContractExpression),
+        "`.new` in `invariant` must emit V006: {:?}",
+        new_in_invariant.diagnostics
+    );
+
+    let bad_range_oob =
+        check_source_for_regression("type Bad = u8 in 0..=300\nfunc main(): int { return 0 }\n");
+    assert!(
+        bad_range_oob
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T038IntegerLiteralOutOfRange),
+        "out-of-range u8 alias bound must emit T038: {:?}",
+        bad_range_oob.diagnostics
+    );
+
+    let bad_range_type =
+        check_source_for_regression("type Bad = str in 0..10\nfunc main(): int { return 0 }\n");
+    assert!(
+        bad_range_type
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagCode::T002IncompatibleAssignment),
+        "non-integer range alias base type must emit T002: {:?}",
+        bad_range_type.diagnostics
+    );
+}

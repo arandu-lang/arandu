@@ -213,6 +213,33 @@ pub(super) fn specialize_func(
     }
 
     let new_params_range = hir.pool.alloc_param_list(&new_params);
+    let mut new_contracts = Vec::with_capacity(template.contracts.len());
+    for (ci, clause) in template.contracts.iter().enumerate() {
+        let new_result_sym = if let Some(old_res) = clause.result_symbol {
+            let new_res = tc
+                .symbols_mut()
+                .define(
+                    allocation_scope,
+                    &format!("{mangled}$result_{ci}"),
+                    SymbolKind::Local,
+                    clause.span,
+                )
+                .unwrap_or_else(|existing| existing);
+            symbol_map.insert(old_res, new_res);
+            tc.type_info_mut().record_decl_type(new_res, ret_ty);
+            Some(new_res)
+        } else {
+            None
+        };
+        let new_expr =
+            super::clone::clone_expr(hir, clause.expr, &subst, &mut symbol_map, tc, &mangled)?;
+        new_contracts.push(arandu_middle::hir::HirContractClause {
+            kind: clause.kind,
+            expr: new_expr,
+            result_symbol: new_result_sym,
+            span: clause.span,
+        });
+    }
     let new_body = if body_required {
         body_id
             .map(|body| clone_block(hir, body, &subst, &mut symbol_map, tc, &mangled))
@@ -226,9 +253,11 @@ pub(super) fn specialize_func(
         params: new_params_range,
         return_type: ret_ty,
         body: new_body,
+        contracts: new_contracts,
         span: template.span,
         is_async: template.is_async,
         no_fallback: template.no_fallback,
+        is_spec: template.is_spec,
     };
     let decl_id = hir.pool.alloc_decl(HirDecl::Func(specialized));
     hir.decls.push(decl_id);
@@ -247,9 +276,11 @@ impl CloneShallow for HirFunc {
             params: self.params,
             return_type: self.return_type,
             body: self.body,
+            contracts: self.contracts.clone(),
             span: self.span,
             is_async: self.is_async,
             no_fallback: self.no_fallback,
+            is_spec: self.is_spec,
         }
     }
 }

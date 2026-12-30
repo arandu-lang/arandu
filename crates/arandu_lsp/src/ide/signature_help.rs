@@ -34,6 +34,9 @@ pub fn signature_help(
             .active_parameter
             .min(u32::try_from(presentation.parameters.len() - 1).unwrap_or(u32::MAX))
     });
+    let documentation = presentation
+        .documentation_with_contracts()
+        .map(markdown_documentation);
     let parameters = presentation
         .parameters
         .into_iter()
@@ -44,8 +47,8 @@ pub fn signature_help(
         .collect();
     Some(lsp_types::SignatureHelp {
         signatures: vec![lsp_types::SignatureInformation {
+            documentation,
             label: presentation.signature,
-            documentation: presentation.documentation.map(markdown_documentation),
             parameters: Some(parameters),
             active_parameter,
         }],

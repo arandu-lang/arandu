@@ -242,6 +242,13 @@ pub fn check_block_tail(
                         ArType::Void
                     };
                 }
+                Stmt::Ghost { block, .. } => {
+                    let prev = checker.in_ghost_context;
+                    checker.in_ghost_context = true;
+                    check_void_block(checker, pool, block);
+                    checker.in_ghost_context = prev;
+                    last_ty = ArType::Void;
+                }
                 _ => {
                     check_stmt(checker, pool, stmt);
                     last_ty = ArType::Void;

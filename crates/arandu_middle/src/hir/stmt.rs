@@ -28,6 +28,7 @@ pub enum HirStmtKind {
     VarDecl {
         bindings: IndexRange,
         value: HirExprId,
+        is_ghost: bool,
     },
     Set {
         places: IndexRange,
@@ -58,11 +59,13 @@ pub enum HirStmtKind {
         /// source body when staging does not depend on an iteration binding.
         comptime_bodies: Option<Vec<HirBlockId>>,
         clause: HirForClause,
+        contracts: Vec<crate::hir::HirContractClause>,
         body: HirBlockId,
     },
     While {
         label: Option<SmolStr>,
         condition: HirCondition,
+        contracts: Vec<crate::hir::HirContractClause>,
         body: HirBlockId,
     },
     Match {
@@ -72,6 +75,8 @@ pub enum HirStmtKind {
     Defer(HirBlockId),
     ErrDefer(HirBlockId),
     Unsafe(HirBlockId),
+    /// RFC 0044: `ghost { ... }` block erased in `ContractMode::Ignore`.
+    Ghost(HirBlockId),
     /// Lexical block retained after static selection, with no unsafe privilege.
     Scope(HirBlockId),
     Error,
@@ -183,7 +188,9 @@ impl HirStmt {
     pub fn validate_invariants(&self, pool: &HirPool, symbols: &SymbolTable) -> Result<(), String> {
         check_span(self.span)?;
         match &self.kind {
-            HirStmtKind::VarDecl { bindings, value } => {
+            HirStmtKind::VarDecl {
+                bindings, value, ..
+            } => {
                 for b in pool.bindings_list(*bindings) {
                     check_span(b.span)?;
                     if b.ty == crate::types::TypeInterner::preinterned_error_id() {
@@ -290,9 +297,16 @@ impl HirStmt {
                 }
             }
             HirStmtKind::While {
-                condition, body, ..
+                condition,
+                contracts,
+                body,
+                ..
             } => {
                 condition.validate_invariants(pool, symbols)?;
+                for clause in contracts {
+                    check_span(clause.span)?;
+                    pool.expr(clause.expr).validate_invariants(pool, symbols)?;
+                }
                 pool.block(*body).validate_invariants(pool, symbols)?;
             }
             HirStmtKind::Match { value, arms } => {
@@ -315,6 +329,7 @@ impl HirStmt {
             HirStmtKind::Defer(b)
             | HirStmtKind::ErrDefer(b)
             | HirStmtKind::Unsafe(b)
+            | HirStmtKind::Ghost(b)
             | HirStmtKind::Scope(b) => {
                 pool.block(*b).validate_invariants(pool, symbols)?;
             }

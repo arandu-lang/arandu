@@ -30,11 +30,21 @@ impl HirProgram {
                     let _sym = symbols.get(c.symbol);
                     pool.expr(c.value).validate_invariants(pool, symbols)?;
                 }
-                HirDecl::TypeAlias(_) => {}
+                HirDecl::TypeAlias(alias) => {
+                    if let Some(range) = &alias.range {
+                        check_span(range.span)?;
+                        pool.expr(range.low).validate_invariants(pool, symbols)?;
+                        pool.expr(range.high).validate_invariants(pool, symbols)?;
+                    }
+                }
                 HirDecl::Func(f) => {
                     check_span(f.span)?;
                     for param in pool.params_list(f.params) {
                         check_span(param.span)?;
+                    }
+                    for clause in &f.contracts {
+                        check_span(clause.span)?;
+                        pool.expr(clause.expr).validate_invariants(pool, symbols)?;
                     }
                     if let Some(body_id) = f.body {
                         pool.block(body_id).validate_invariants(pool, symbols)?;

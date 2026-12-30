@@ -200,6 +200,16 @@ impl HashContext<'_> {
                 self.operand(dest);
                 self.operand(value);
             }
+            AmirStmt::Assert { condition, trap } => {
+                self.hash.tag(10);
+                self.operand(condition);
+                self.hash.str(trap.message());
+            }
+            AmirStmt::Assume(condition) => {
+                self.hash.tag(11);
+                self.operand(condition);
+            }
+            AmirStmt::ObserveContractViolation => self.hash.tag(12),
             AmirStmt::Nop => self.hash.tag(7),
         }
     }

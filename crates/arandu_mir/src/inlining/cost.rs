@@ -195,8 +195,13 @@ fn evaluate_inlining(
                 AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_)
                 | AmirStmt::Destroy(_)
-                | AmirStmt::VectorStoreUnaligned { .. } => total_cost += 1,
-                AmirStmt::StorageLive(_) | AmirStmt::StorageDead(_) | AmirStmt::Nop => {}
+                | AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::Assert { .. }
+                | AmirStmt::ObserveContractViolation => total_cost += 1,
+                AmirStmt::Assume(_)
+                | AmirStmt::StorageLive(_)
+                | AmirStmt::StorageDead(_)
+                | AmirStmt::Nop => {}
             }
         }
 

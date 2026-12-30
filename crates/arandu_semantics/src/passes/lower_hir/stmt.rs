@@ -61,6 +61,7 @@ fn stmt_span(pool: &AstPool, stmt: StmtId) -> Span {
         | Stmt::Defer { span, .. }
         | Stmt::ErrDefer { span, .. }
         | Stmt::Unsafe { span, .. }
+        | Stmt::Ghost { span, .. }
         | Stmt::Error(span) => *span,
     }
 }
@@ -74,7 +75,10 @@ fn lower_stmt_raw(
     let stmt_ref = pool.stmt(stmt);
     let kind = match stmt_ref {
         Stmt::VarDecl {
-            bindings, value, ..
+            is_ghost,
+            bindings,
+            value,
+            ..
         } => {
             let value_ty_id = type_check.type_info.expr_type_id(*value);
             let error_id = arandu_middle::types::TypeInterner::preinterned_error_id();
@@ -110,6 +114,7 @@ fn lower_stmt_raw(
             HirStmtKind::VarDecl {
                 bindings: bindings_range,
                 value: value_vid,
+                is_ghost: *is_ghost,
             }
         }
         Stmt::Set {
@@ -284,49 +289,60 @@ fn lower_stmt_raw(
             label,
             is_comptime,
             clause,
+            contracts,
             body,
-        } => HirStmtKind::For {
-            label: label.clone(),
-            comptime_bodies: None,
-            comptime_bounds: if *is_comptime {
-                Some(
-                    *type_check
-                        .resolved
-                        .comptime_loops
-                        .get(&(*span).into())
-                        .ok_or_else(|| {
-                            Diagnostic::error(
-                                arandu_middle::DiagCode::T042UnsupportedComptime,
-                                "static loop domain was not evaluated",
-                                *span,
-                            )
-                        })?,
-                )
+        } => {
+            let contracts = if *is_comptime {
+                Vec::new()
             } else {
-                None
-            },
-            clause: lower_for_clause(type_check, pool, hir_pool, clause)?,
-            body: if type_check
-                .resolved
-                .deferred_loop_bodies
-                .contains(&(*span).into())
-            {
-                hir_pool.alloc_block(HirBlock {
-                    span: body.span,
-                    statements: crate::hir::IndexRange::empty(),
-                })
-            } else {
-                super::stmt::lower_block(type_check, pool, hir_pool, body)?
-            },
-        },
+                super::decl::lower_contract_clauses(type_check, pool, hir_pool, contracts)?
+            };
+            HirStmtKind::For {
+                label: label.clone(),
+                comptime_bodies: None,
+                comptime_bounds: if *is_comptime {
+                    Some(
+                        *type_check
+                            .resolved
+                            .comptime_loops
+                            .get(&(*span).into())
+                            .ok_or_else(|| {
+                                Diagnostic::error(
+                                    arandu_middle::DiagCode::T042UnsupportedComptime,
+                                    "static loop domain was not evaluated",
+                                    *span,
+                                )
+                            })?,
+                    )
+                } else {
+                    None
+                },
+                clause: lower_for_clause(type_check, pool, hir_pool, clause)?,
+                contracts,
+                body: if type_check
+                    .resolved
+                    .deferred_loop_bodies
+                    .contains(&(*span).into())
+                {
+                    hir_pool.alloc_block(HirBlock {
+                        span: body.span,
+                        statements: crate::hir::IndexRange::empty(),
+                    })
+                } else {
+                    super::stmt::lower_block(type_check, pool, hir_pool, body)?
+                },
+            }
+        }
         Stmt::While {
             label,
             condition,
+            contracts,
             body,
             ..
         } => HirStmtKind::While {
             label: label.clone(),
             condition: lower_condition(type_check, pool, hir_pool, condition)?,
+            contracts: super::decl::lower_contract_clauses(type_check, pool, hir_pool, contracts)?,
             body: super::stmt::lower_block(type_check, pool, hir_pool, body)?,
         },
         Stmt::Match { expr, .. } => {
@@ -391,6 +407,9 @@ fn lower_stmt_raw(
         Stmt::Unsafe { block, .. } => {
             HirStmtKind::Unsafe(super::stmt::lower_block(type_check, pool, hir_pool, block)?)
         }
+        Stmt::Ghost { block, .. } => {
+            HirStmtKind::Ghost(super::stmt::lower_block(type_check, pool, hir_pool, block)?)
+        }
         Stmt::Error(_) => HirStmtKind::Error,
     };
     Ok(HirStmt {
@@ -425,7 +444,11 @@ pub(crate) fn lower_stmt(
             span: value_span,
         }]);
         let bind = hir_pool.alloc_stmt(HirStmt {
-            kind: HirStmtKind::VarDecl { bindings, value },
+            kind: HirStmtKind::VarDecl {
+                bindings,
+                value,
+                is_ghost: false,
+            },
             span: value_span,
         });
         hir_pool.hoisted_values.insert(value_span, (local, ty));
@@ -751,6 +774,7 @@ fn desugar_trait_index_set(
         kind: HirStmtKind::VarDecl {
             bindings,
             value: call_id,
+            is_ghost: false,
         },
         span: idx_span,
     });

@@ -185,6 +185,14 @@
                     "match": "\\b(if|else|for|in|while|match|return|break|continue|defer|errdefer|catch|is|where)\\b"
                 },
                 {
+                    "name": "keyword.control.arandu",
+                    "match": "^\\s*(requires|ensures|invariant|decreases)(?=\\s)"
+                },
+                {
+                    "name": "keyword.control.arandu",
+                    "match": "\\b(ghost)(?=\\s+(?:let\\b|\\{))"
+                },
+                {
                     "name": "keyword.declaration.arandu",
                     "match": "\\b(func|async|await|struct|enum|interface|const|comptime|type|module|import|from|as|public|internal|private|extern|unsafe|impl|let|mut|set|own|shared|ref|ptr|alloc|free)\\b"
                 },

@@ -11,12 +11,17 @@ use arandu_middle::{Diagnostic, Severity, SymbolId};
 mod build;
 pub(crate) use build::item_staging;
 mod capture;
+mod contract_surface;
 mod contracts;
 mod decl;
 mod program;
 mod shape;
 mod slice;
 mod sym_surface;
+pub(crate) use contract_surface::module_contract_surfaces_hash;
+pub use contract_surface::{
+    item_contract_surface, ItemContractSurface, NormalizedContractClause, NormalizedTypeRange,
+};
 pub use contracts::{
     collect_program_opt_summaries, instance_contracts, instance_opt_summary, runtime_unit,
     InstanceContracts, InstanceOptSummary,
@@ -321,11 +326,12 @@ pub fn runtime_raw_unit<'db>(
                 )]
             })
             .and_then(|function| {
-                arandu_semantics::lower_function_unit(
+                arandu_semantics::lower_function_unit_with_contracts(
                     &concrete.artifacts.type_check,
                     hir,
                     function,
                     *db.target_config().data_layout(db),
+                    *db.contract_policy_config().mode(db),
                 )
             }),
         _ => {
@@ -351,6 +357,14 @@ pub fn runtime_raw_unit<'db>(
         local: concrete.local,
     }
     .into_query_output(db, "runtime_raw_unit")
+}
+
+impl DeclarationHir {
+    /// Span-free surface digest observed by importing modules.
+    #[must_use]
+    pub fn surface_hash(&self) -> blake3::Hash {
+        self.surface
+    }
 }
 
 impl StableHash for DeclarationHir {

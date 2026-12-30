@@ -169,6 +169,7 @@ impl<'a> Resolver<'a> {
                         Some(body)
                     }
                     Stmt::Unsafe { block, .. }
+                    | Stmt::Ghost { block, .. }
                     | Stmt::Defer {
                         body: DeferBody::Block { block, .. },
                         ..
@@ -289,6 +290,7 @@ impl<'a> Resolver<'a> {
                 span,
                 is_comptime,
                 clause,
+                contracts,
                 body,
                 ..
             } => {
@@ -300,22 +302,30 @@ impl<'a> Resolver<'a> {
                         span: body.span,
                         statements: arandu_parser::ast_pool::IndexRange::empty(),
                     };
-                    self.resolve_for(scope, pool, clause, &empty);
+                    self.resolve_for(scope, pool, clause, contracts, &empty);
                 } else {
-                    self.resolve_for(scope, pool, clause, body);
+                    self.resolve_for(scope, pool, clause, contracts, body);
                 }
             }
             Stmt::While {
-                condition, body, ..
+                condition,
+                contracts,
+                body,
+                ..
             } => {
                 let body_scope = self.resolve_condition(scope, pool, condition);
+                for clause in contracts {
+                    self.resolve_expr(body_scope, clause.expr);
+                }
                 self.resolve_block_child(body_scope, pool, body);
             }
             Stmt::Match { expr, .. } => self.resolve_expr(scope, *expr),
             Stmt::Defer { body, .. } | Stmt::ErrDefer { body, .. } => {
                 self.resolve_defer_body(scope, pool, body);
             }
-            Stmt::Unsafe { block, .. } => self.resolve_block_child(scope, pool, block),
+            Stmt::Unsafe { block, .. } | Stmt::Ghost { block, .. } => {
+                self.resolve_block_child(scope, pool, block)
+            }
             Stmt::Error(span) => {
                 let _ = span;
             }
@@ -368,6 +378,7 @@ impl<'a> Resolver<'a> {
         parent: ScopeId,
         pool: &AstPool,
         clause: &ForClause,
+        contracts: &[arandu_parser::ContractClause],
         body: &Block,
     ) {
         let scope = self.symbols.new_scope(parent);
@@ -396,6 +407,9 @@ impl<'a> Resolver<'a> {
                     self.resolve_simple_stmt(scope, step);
                 }
             }
+        }
+        for contract in contracts {
+            self.resolve_expr(scope, contract.expr);
         }
         self.resolve_block_in_scope(scope, pool, body);
     }

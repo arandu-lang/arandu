@@ -42,8 +42,8 @@ pub use dataflow::{
     IdeLabel, IdeReplacement, LivenessMap,
 };
 pub use db::{
-    catch_query_cancellation, ArandCompilerDb, DatabaseImpl, QueryCancellationToken,
-    QueryCancelled, RegistryMetrics, SourceFile,
+    catch_query_cancellation, ArandCompilerDb, ContractMode, ContractPolicyConfig, DatabaseImpl,
+    QueryCancellationToken, QueryCancelled, RegistryMetrics, SourceFile,
 };
 pub use doc_store::{DocumentId, DocumentStore, OpenDocument};
 pub use docs::{file_doctests, item_doc, module_doc};
@@ -68,7 +68,10 @@ pub use package_graph::{
     PlannedModuleBinding,
 };
 pub use rename::{prepare_rename, rename_occurrences, validate_rename, RenameError, RenameTarget};
-pub use runtime::{symbol_surface, SymbolSurface};
+pub use runtime::{
+    item_contract_surface, symbol_surface, ItemContractSurface, NormalizedContractClause,
+    NormalizedTypeRange, SymbolSurface,
+};
 // re-export for tests/CLI convenience
 pub use debounce::{DebouncedMap, DEFAULT_DEBOUNCE};
 pub use edit_vfs::{EditVfs, Vfs};

@@ -212,6 +212,7 @@ fn candidates_inner(source: &str) -> Result<Vec<Edit>, NegativeSourceError> {
                 span,
                 bindings,
                 value,
+                ..
             } = pool.stmt(statement)
             else {
                 continue;

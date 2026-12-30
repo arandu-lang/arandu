@@ -1,6 +1,7 @@
 mod block;
 mod collect;
 mod condition;
+mod contract_purity;
 mod ctfe_block;
 mod ctfe_root;
 mod func;

@@ -15,6 +15,21 @@ impl ModuleSignatures {
         Self::from_arc(Arc::new(value))
     }
 
+    fn with_contracts(value: TypeCheckResult, contracts_hash: blake3::Hash) -> Self {
+        Self::with_contracts_arc(Arc::new(value), contracts_hash)
+    }
+
+    fn with_contracts_arc(value: Arc<TypeCheckResult>, contracts_hash: blake3::Hash) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(b"ModuleSignatures/contracts/v1");
+        h.update(crate::stable_hash::type_signature_hash(&value).as_bytes());
+        h.update(contracts_hash.as_bytes());
+        Self {
+            value,
+            hash: h.finalize(),
+        }
+    }
+
     fn from_arc(value: Arc<TypeCheckResult>) -> Self {
         let hash = crate::stable_hash::type_signature_hash(&value);
         Self { value, hash }

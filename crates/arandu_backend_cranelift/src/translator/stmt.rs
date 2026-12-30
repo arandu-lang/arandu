@@ -152,6 +152,14 @@ impl<M: cranelift_module::Module> FunctionTranslator<'_, '_, M> {
                 let val = self.translate_operand(value, None);
                 self.builder.ins().store(MemFlagsData::new(), val, ptr, 0);
             }
+            AmirStmt::ObserveContractViolation => {
+                self.emit_observe_contract_violation();
+            }
+            AmirStmt::Assert { condition, trap } => {
+                let cond = self.translate_operand(condition, None);
+                self.trap_unless(cond, *trap);
+            }
+            AmirStmt::Assume(_) => {}
             AmirStmt::Destroy(place) => {
                 let ty = self.place_ar_ty(place);
                 if matches!(ty, ArType::Primitive(Primitive::Str)) {

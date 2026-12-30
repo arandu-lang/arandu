@@ -179,6 +179,9 @@ pub(crate) fn gen_shutdown_required(
                 | AmirStmt::Destroy(_)
                 | AmirStmt::ArenaRewind(_)
                 | AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::ObserveContractViolation
                 | AmirStmt::Nop => false,
             })
         })

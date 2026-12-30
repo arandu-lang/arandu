@@ -66,16 +66,26 @@ pub(super) fn discover_nested_keys<'bump>(
                 }
             }
             HirStmtKind::While {
-                condition, body, ..
+                condition,
+                contracts,
+                body,
+                ..
             } => {
                 visit_condition(hir, condition, tc, bump, template_funcs, enqueue);
+                for clause in contracts {
+                    visit_expr(hir, clause.expr, tc, bump, template_funcs, enqueue);
+                }
                 visit_block(hir, *body, tc, bump, template_funcs, enqueue);
             }
             HirStmtKind::For {
+                contracts,
                 body,
                 comptime_bodies,
                 ..
             } => {
+                for clause in contracts {
+                    visit_expr(hir, clause.expr, tc, bump, template_funcs, enqueue);
+                }
                 if let Some(bodies) = comptime_bodies {
                     for body in bodies {
                         visit_block(hir, *body, tc, bump, template_funcs, enqueue);
@@ -103,6 +113,7 @@ pub(super) fn discover_nested_keys<'bump>(
             HirStmtKind::Defer(b)
             | HirStmtKind::ErrDefer(b)
             | HirStmtKind::Unsafe(b)
+            | HirStmtKind::Ghost(b)
             | HirStmtKind::Scope(b) => {
                 visit_block(hir, *b, tc, bump, template_funcs, enqueue);
             }
@@ -204,6 +215,7 @@ pub(super) fn discover_nested_keys<'bump>(
             | HirExprKind::Cast { expr: base, .. }
             | HirExprKind::Unary { expr: base, .. }
             | HirExprKind::ToStr { value: base }
+            | HirExprKind::ContractOld(base)
             | HirExprKind::ResultCtor { value: base, .. } => {
                 visit_expr(hir, *base, tc, bump, template_funcs, enqueue);
             }

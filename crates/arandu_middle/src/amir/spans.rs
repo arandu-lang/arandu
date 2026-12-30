@@ -53,6 +53,9 @@ impl AmirFunc {
                 | AmirStmt::Free(_)
                 | AmirStmt::ArenaRewind(_)
                 | AmirStmt::VectorStoreUnaligned { .. }
+                | AmirStmt::Assert { .. }
+                | AmirStmt::Assume(_)
+                | AmirStmt::ObserveContractViolation
                 | AmirStmt::StorageLive(_)
                 | AmirStmt::StorageDead(_)
                 | AmirStmt::Destroy(_)

@@ -97,9 +97,11 @@ mod tests {
             params: IndexRange::empty(),
             return_type: TypeInterner::preinterned_primitive(Primitive::Int),
             body: Some(body),
+            contracts: Vec::new(),
             span: Span::new(0, 0, 0),
             is_async: false,
             no_fallback: false,
+            is_spec: false,
         }));
 
         let program = HirProgram {

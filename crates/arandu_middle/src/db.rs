@@ -31,6 +31,14 @@ pub struct MemoryPolicyConfig {
     pub no_generational_fallback: bool,
 }
 
+/// Salsa input controlling runtime contract evaluation policy (`--contracts=<mode>`).
+/// Keeping it inside Salsa prevents stale AMIR/diagnostics when flags change in
+/// a warm database.
+#[salsa::input]
+pub struct ContractPolicyConfig {
+    pub mode: arandu_base::lang::ContractMode,
+}
+
 /// The common database trait used by middle-end crates (resolve, typeck)
 /// to request data from the Salsa database without knowing about `arandu_query`.
 pub trait SourceDatabase: salsa::Database {

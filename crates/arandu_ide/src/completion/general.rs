@@ -98,8 +98,8 @@ pub(super) fn general_completions(
         }
         let presentation = symbol_presentation(snap, source, tc, symbol);
         let mut item = CompletionItem::new(name, value_kind(symbol.kind));
-        item.detail = Some(presentation.signature);
-        item.documentation = presentation.documentation;
+        item.detail = Some(presentation.signature.clone());
+        item.documentation = presentation.documentation_with_contracts();
         offer(&mut best, name, rank, symbol.span.start, item);
     }
 
@@ -165,8 +165,8 @@ pub(super) fn type_position_completions(
         }
         let presentation = symbol_presentation(snap, source, tc, symbol);
         let mut item = CompletionItem::new(name, value_kind(symbol.kind));
-        item.detail = Some(presentation.signature);
-        item.documentation = presentation.documentation;
+        item.detail = Some(presentation.signature.clone());
+        item.documentation = presentation.documentation_with_contracts();
         offer(&mut best, name, 0, symbol.span.start, item);
     }
 

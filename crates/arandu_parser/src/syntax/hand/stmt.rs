@@ -265,7 +265,7 @@ pub fn parse_stmt_tokens(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option<
                 expr,
             }))
         }
-        TokenKind::KwLet => lower_let(ctx, cur, start),
+        TokenKind::KwLet => lower_let(ctx, cur, start, false),
         TokenKind::KwIf => lower_if(ctx, cur, start),
         TokenKind::KwComptime if cur.peek_at(1).is_some_and(|t| t.kind == TokenKind::KwIf) => {
             lower_if(ctx, cur, start)
@@ -322,6 +322,27 @@ pub fn parse_stmt_tokens(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>) -> Option<
 }
 
 fn lower_ident_stmt(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>, start: u32) -> Option<StmtId> {
+    if let Some(first) = cur.peek()
+        && first.kind == TokenKind::IdentValue
+        && ctx.text(first) == Some("ghost")
+    {
+        match cur.peek_at(1).map(|t| t.kind) {
+            Some(TokenKind::KwLet) => {
+                cur.bump();
+                return lower_let(ctx, cur, start, true);
+            }
+            Some(TokenKind::LBrace) => {
+                cur.bump();
+                let block = parse_block_tokens(ctx, cur)?;
+                let end = block.span.end;
+                return Some(ctx.pool.alloc_stmt(Stmt::Ghost {
+                    span: ctx.span(start, end),
+                    block,
+                }));
+            }
+            _ => {}
+        }
+    }
     // Lookahead: place [, place]* set_op  → assignment (incl. multi-place).
     let toks = cur.remaining();
     let mut probe = Cursor::new(toks);
@@ -381,7 +402,12 @@ fn lower_return(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>, start: u32) -> Opti
     }))
 }
 
-fn lower_let(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>, start: u32) -> Option<StmtId> {
+fn lower_let(
+    ctx: &mut HandCtx<'_>,
+    cur: &mut Cursor<'_>,
+    start: u32,
+    is_ghost: bool,
+) -> Option<StmtId> {
     cur.expect(TokenKind::KwLet)?;
     let mut bindings = Vec::new();
     let has_paren = cur.eat(TokenKind::LParen);
@@ -426,6 +452,7 @@ fn lower_let(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>, start: u32) -> Option<
     let end = ctx.pool.expr_span(value).end;
     Some(ctx.pool.alloc_stmt(Stmt::VarDecl {
         span: ctx.span(start, end),
+        is_ghost,
         bindings,
         value,
     }))
@@ -720,6 +747,135 @@ fn lower_if(ctx: &mut HandCtx<'_>, cur: &mut Cursor<'_>, start: u32) -> Option<S
     }))
 }
 
+fn loop_contract_kind(
+    ctx: &HandCtx<'_>,
+    toks: &[&Token],
+    idx: usize,
+) -> Option<crate::ContractKind> {
+    let tok = toks.get(idx)?;
+    if tok.kind != TokenKind::IdentValue {
+        return None;
+    }
+    let kind = match ctx.text(tok)? {
+        "invariant" => crate::ContractKind::Invariant,
+        "decreases" => crate::ContractKind::Decreases,
+        _ => return None,
+    };
+    if let Some(next) = toks.get(idx + 1)
+        && matches!(
+            next.kind,
+            TokenKind::LBrace
+                | TokenKind::Semicolon
+                | TokenKind::Equal
+                | TokenKind::EqualEqual
+                | TokenKind::BangEqual
+                | TokenKind::Lt
+                | TokenKind::Gt
+                | TokenKind::LtEqual
+                | TokenKind::GtEqual
+                | TokenKind::LogicalAnd
+                | TokenKind::LogicalOr
+                | TokenKind::Comma
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Dot
+        )
+    {
+        return None;
+    }
+    Some(kind)
+}
+
+fn find_loop_header_end(ctx: &HandCtx<'_>, toks: &[&Token]) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, t) in toks.iter().enumerate() {
+        if depth == 0 {
+            if t.kind == TokenKind::LBrace {
+                return Some(i);
+            }
+            if t.kind == TokenKind::Semicolon && t.inserted {
+                let mut look = i + 1;
+                while toks
+                    .get(look)
+                    .is_some_and(|nt| nt.kind == TokenKind::Semicolon && nt.inserted)
+                {
+                    look += 1;
+                }
+                if loop_contract_kind(ctx, toks, look).is_some() {
+                    return Some(i);
+                }
+            }
+            if i > 0 && loop_contract_kind(ctx, toks, i).is_some() {
+                return Some(i);
+            }
+        }
+        match t.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_loop_contracts(
+    ctx: &mut HandCtx<'_>,
+    cur: &mut Cursor<'_>,
+) -> Option<smallvec::SmallVec<[crate::ContractClause; 2]>> {
+    let mut clauses = smallvec::SmallVec::new();
+    loop {
+        let mut look = 0usize;
+        while cur
+            .peek_at(look)
+            .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+        {
+            look += 1;
+        }
+        let rem = cur.remaining();
+        let Some(kind) = loop_contract_kind(ctx, rem, look) else {
+            break;
+        };
+        for _ in 0..look {
+            cur.bump();
+        }
+        let start = cur.bump()?.start;
+        let rem = cur.remaining();
+        let end_idx = find_loop_header_end(ctx, rem)?;
+        let mut expr_toks = &rem[..end_idx];
+        while expr_toks
+            .last()
+            .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+        {
+            expr_toks = &expr_toks[..expr_toks.len() - 1];
+        }
+        let mut ecur = Cursor::new(expr_toks);
+        let expr = try_hand_lower_expr(ctx, &mut ecur, 0)?;
+        if !ecur.at_end() {
+            return None;
+        }
+        for _ in 0..end_idx {
+            cur.bump();
+        }
+        let end = ctx.pool.expr_span(expr).end;
+        clauses.push(crate::ContractClause {
+            span: ctx.span(start, end),
+            kind,
+            expr,
+        });
+    }
+    if !clauses.is_empty() {
+        while cur
+            .peek()
+            .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+        {
+            cur.bump();
+        }
+    }
+    Some(clauses)
+}
+
 fn lower_while(
     ctx: &mut HandCtx<'_>,
     cur: &mut Cursor<'_>,
@@ -727,15 +883,56 @@ fn lower_while(
     label: Option<SmolStr>,
 ) -> Option<StmtId> {
     cur.expect(TokenKind::KwWhile)?;
-    let condition = parse_condition(ctx, cur)?;
+    let toks = cur.remaining();
+    let cond_end = find_loop_header_end(ctx, toks)?;
+    if cond_end == 0 {
+        return None;
+    }
+    let cond_slice = &toks[..cond_end];
+    let condition = parse_condition_slice(ctx, cond_slice)?;
+    for _ in 0..cond_end {
+        cur.bump();
+    }
+    let contracts = parse_loop_contracts(ctx, cur)?;
     let body = parse_block_tokens(ctx, cur)?;
     let end = body.span.end;
     Some(ctx.pool.alloc_stmt(Stmt::While {
         span: ctx.span(start, end),
         label,
         condition,
+        contracts,
         body,
     }))
+}
+
+fn parse_condition_slice(ctx: &mut HandCtx<'_>, cond_toks: &[&Token]) -> Option<Condition> {
+    let mut trimmed = cond_toks;
+    while trimmed
+        .last()
+        .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+    {
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clauses = split_depth0_and(trimmed)?;
+    if clauses.len() > 1
+        && clauses
+            .iter()
+            .any(|clause| find_depth0(clause, TokenKind::KwIs).is_some())
+    {
+        let mut conditions = Vec::with_capacity(clauses.len());
+        for clause in clauses {
+            conditions.push(parse_condition_atom(ctx, clause)?);
+        }
+        let span = condition_span(ctx, trimmed)?;
+        return Some(Condition::And {
+            span,
+            conditions: conditions.into_boxed_slice(),
+        });
+    }
+    parse_condition_atom(ctx, trimmed)
 }
 
 fn lower_for(
@@ -747,8 +944,14 @@ fn lower_for(
     let is_comptime = cur.eat(TokenKind::KwComptime);
     cur.expect(TokenKind::KwFor)?;
     let toks = cur.remaining();
-    let brace_at = find_depth0(toks, TokenKind::LBrace)?;
-    let head = &toks[..brace_at];
+    let brace_at = find_loop_header_end(ctx, toks)?;
+    let mut head = &toks[..brace_at];
+    while head
+        .last()
+        .is_some_and(|t| t.kind == TokenKind::Semicolon && t.inserted)
+    {
+        head = &head[..head.len() - 1];
+    }
     let has_in = head.iter().any(|t| matches!(t.kind, TokenKind::KwIn));
     let clause = if has_in {
         let mut h = Cursor::new(head);
@@ -829,6 +1032,7 @@ fn lower_for(
     for _ in 0..brace_at {
         cur.bump();
     }
+    let contracts = parse_loop_contracts(ctx, cur)?;
     let body = parse_block_tokens(ctx, cur)?;
     let end = body.span.end;
     Some(ctx.pool.alloc_stmt(Stmt::For {
@@ -836,6 +1040,7 @@ fn lower_for(
         label,
         is_comptime,
         clause,
+        contracts,
         body,
     }))
 }
@@ -844,7 +1049,7 @@ fn lower_simple(ctx: &mut HandCtx<'_>, toks: &[&Token]) -> Option<SimpleStmt> {
     let mut cur = Cursor::new(toks);
     let start = cur.peek()?.start;
     if cur.peek_kind() == Some(TokenKind::KwLet) {
-        let id = lower_let(ctx, &mut cur, start)?;
+        let id = lower_let(ctx, &mut cur, start, false)?;
         if !cur.at_end() {
             return None;
         }
@@ -852,6 +1057,7 @@ fn lower_simple(ctx: &mut HandCtx<'_>, toks: &[&Token]) -> Option<SimpleStmt> {
             span,
             bindings,
             value,
+            ..
         } = ctx.pool.stmt(id)
         else {
             return None;

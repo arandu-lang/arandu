@@ -164,6 +164,9 @@ fn transfer_local_holders(
         | AmirStmt::Free(_)
         | AmirStmt::ArenaRewind(_)
         | AmirStmt::VectorStoreUnaligned { .. }
+        | AmirStmt::Assert { .. }
+        | AmirStmt::Assume(_)
+        | AmirStmt::ObserveContractViolation
         | AmirStmt::StorageLive(_)
         | AmirStmt::Destroy(_)
         | AmirStmt::Nop => {}

@@ -193,6 +193,49 @@ pub fn check_func_body(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     super::lint_levels::apply(checker, &decl.attrs, reported);
 }
 
+pub(super) fn check_func_contracts(
+    checker: &mut TypeChecker<'_>,
+    contracts: &[arandu_parser::ContractClause],
+    ret_id: arandu_middle::types::type_interner::TypeId,
+) {
+    if contracts.is_empty() {
+        return;
+    }
+    let bool_ty = ArType::Primitive(arandu_middle::types::Primitive::Bool);
+    let bool_id = checker.intern(bool_ty.clone());
+    let prev = checker.active_contract_kind;
+    let prev_ghost = checker.in_ghost_context;
+    checker.in_ghost_context = true;
+    for clause in contracts {
+        checker.active_contract_kind = Some(clause.kind);
+        if clause.kind == arandu_parser::ContractKind::Ensures
+            && let Some(&result_sym) = checker
+                .resolved
+                .definitions
+                .get(&crate::NodeKey::from(clause.span))
+        {
+            checker.ctx.bind(result_sym, ret_id);
+        }
+        let expr_ty_id =
+            super::super::synth::synth_expr_expected(checker, clause.expr, Some(bool_id));
+        let expr_ty = checker.resolve(expr_ty_id);
+        if !expr_ty.is_error()
+            && !super::super::types::unify(&expr_ty, &bool_ty, &checker.type_info.type_interner)
+        {
+            checker.add_constraint(
+                bool_ty.clone(),
+                expr_ty,
+                ConstraintOrigin::Condition {
+                    span: checker.pool.expr_span(clause.expr),
+                },
+            );
+        }
+        super::contract_purity::check_contract_expr_purity(checker, clause.expr);
+    }
+    checker.in_ghost_context = prev_ghost;
+    checker.active_contract_kind = prev;
+}
+
 fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     let old_owner = checker.current_owner_type;
     checker.current_owner_type = match &decl.name {
@@ -337,6 +380,7 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     }
 
     let ret_id = checker.intern(ret_ty);
+    check_func_contracts(checker, &decl.contracts, ret_id);
     checker.ctx.push_return(ret_id, return_decl_span);
     let old_effects = checker.current_observed_effects;
     let old_declared_effects = checker.current_declared_effects;
@@ -347,8 +391,18 @@ fn check_func_body_inner(checker: &mut TypeChecker<'_>, decl: &FuncDecl) {
     checker.current_declared_effects =
         func_symbol.and_then(|symbol| checker.type_info.function_effects.get(&symbol).copied());
 
+    let is_spec = func_symbol.is_some_and(|sym| checker.type_info.spec_functions.contains(&sym));
+    let old_ghost = checker.in_ghost_context;
+    if is_spec {
+        checker.in_ghost_context = true;
+    }
+
     // SYN.1: last expression in the function body is an implicit return.
     super::block::check_block_tail(checker, checker.pool, &decl.body, Some(ret_id));
+    if is_spec {
+        super::contract_purity::check_spec_block_purity(checker, &decl.body);
+    }
+    checker.in_ghost_context = old_ghost;
     let pending_results =
         std::mem::replace(&mut checker.pending_result_bindings, old_pending_results);
     let consumed_results =

@@ -358,6 +358,9 @@ impl StableHash for arandu_middle::amir::AmirFunc {
                 arandu_middle::amir::AmirStmtKind::Nop => 7,
                 arandu_middle::amir::AmirStmtKind::ArenaRewind => 8,
                 arandu_middle::amir::AmirStmtKind::VectorStoreUnaligned => 9,
+                arandu_middle::amir::AmirStmtKind::Assert => 10,
+                arandu_middle::amir::AmirStmtKind::Assume => 11,
+                arandu_middle::amir::AmirStmtKind::ObserveContractViolation => 12,
             }]);
         }
         h.update(&u64_le(self.stmts.payloads.len() as u64));

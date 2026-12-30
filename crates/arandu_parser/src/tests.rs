@@ -1324,3 +1324,30 @@ fn bare_func_types_and_nullable_precedence_match_in_both_parser_paths() {
         "`own once` on non-function type must fail to parse"
     );
 }
+
+#[test]
+fn contract_clauses_and_type_ranges_match_in_both_parser_paths() {
+    for source in [
+        "type Percent = u8 in 0..=100",
+        "type Half = i32 in 0..10",
+        "func abs(x: int): int\n    requires x >= -100\n    ensures result >= 0\n{\n    return x\n}",
+        "func with_match(x: int): int\n    ensures match result {\n        0 => true,\n        _ => result > 0,\n    }\n{\n    return x\n}",
+        "func old_val(c: mut ref int): int\n    ensures result == c.old + 1\n{\n    return c + 1\n}",
+        "extern \"C\" {\n    func c_abs(x: i32): i32\n        requires x > -2147483647\n}",
+        "interface Counter {\n    func inc(self: mut ref Self): int\n        ensures result >= 0\n}",
+        "func loops(n: int): int {\n    let mut i = 0\n    while i < n\n        invariant i >= 0 && i <= n\n        decreases n - i\n    {\n        i = i + 1\n    }\n    for j in 0..n\n        invariant j >= 0\n        decreases n - j\n    {\n        i = j\n    }\n    return i\n}",
+        "func ctx_keywords(): int {\n    let requires = 1\n    let ensures = 2\n    let invariant = 3\n    let decreases = 4\n    while invariant < 10 {\n        return requires + ensures + decreases\n    }\n    return 0\n}",
+    ] {
+        let direct =
+            parse(source).unwrap_or_else(|e| panic!("direct parse failed for {source}:\n{e:?}"));
+        let canonical = crate::lower_syntax_to_program(&crate::parse_syntax(source), 0)
+            .unwrap_or_else(|e| panic!("CST parse failed for {source}:\n{e:?}"));
+        assert_eq!(direct, canonical, "RD vs CST mismatch for:\n{source}");
+    }
+
+    // Recovery must not panic on malformed contract clauses or type ranges.
+    let bad_alias = crate::parse_recovering("type Bad = u8 in 42");
+    assert!(!bad_alias.diagnostics.is_empty());
+    let bad_contract = crate::parse_recovering("func f(x: int): int requires { return x }");
+    assert!(!bad_contract.diagnostics.is_empty());
+}

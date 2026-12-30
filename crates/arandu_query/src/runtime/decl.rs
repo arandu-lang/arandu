@@ -121,6 +121,8 @@ pub(super) fn declaration_hir_from(
         view
     });
     let body_from = u32::try_from(body_from).unwrap_or(u32::MAX);
+    let contracts_hash = crate::runtime::module_contract_surfaces_hash(db, file);
+    fingerprint.update(contracts_hash.as_bytes());
     let mut full = fingerprint.clone();
     fingerprint.update(
         crate::stable_hash::declaration_surface_hash(

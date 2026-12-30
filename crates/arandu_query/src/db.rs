@@ -64,8 +64,17 @@ pub trait ArandCompilerDb: salsa::Database {
             .expect("memory_policy_config requires DatabaseImpl")
             .memory_policy_config()
     }
+
+    /// Salsa input controlling runtime contract policy (`--contracts=<mode>`).
+    fn contract_policy_config(&self) -> ContractPolicyConfig {
+        self.as_db_impl()
+            .expect("contract_policy_config requires DatabaseImpl")
+            .contract_policy_config()
+    }
 }
 
+pub use arandu_base::lang::ContractMode;
+pub use arandu_middle::db::ContractPolicyConfig;
 pub use arandu_middle::db::MemoryPolicyConfig;
 pub use arandu_middle::db::SourceFile;
 pub use arandu_middle::db::TargetConfig;
@@ -96,6 +105,7 @@ pub struct DatabaseImpl {
     /// Compilation target Salsa input (default: host layout). See [`Self::set_target_config`].
     target_config: Arc<RwLock<Option<TargetConfig>>>,
     memory_policy_config: Arc<RwLock<Option<MemoryPolicyConfig>>>,
+    contract_policy_config: Arc<RwLock<Option<ContractPolicyConfig>>>,
     ctfe_config: Arc<RwLock<Option<crate::ctfe::CtfeConfig>>>,
     /// Stable Salsa input bumped on every resolution-config change so queries
     /// that ran before configuration invalidate. See [`ResolutionEpoch`].
@@ -121,6 +131,7 @@ impl Clone for DatabaseImpl {
             package_modules: Arc::clone(&self.package_modules),
             target_config: Arc::clone(&self.target_config),
             memory_policy_config: Arc::clone(&self.memory_policy_config),
+            contract_policy_config: Arc::clone(&self.contract_policy_config),
             ctfe_config: Arc::clone(&self.ctfe_config),
             resolution_epoch: Arc::clone(&self.resolution_epoch),
             #[cfg(test)]
@@ -169,6 +180,7 @@ impl DatabaseImpl {
             package_modules: Arc::new(RwLock::new(None)),
             target_config: Arc::new(RwLock::new(None)),
             memory_policy_config: Arc::new(RwLock::new(None)),
+            contract_policy_config: Arc::new(RwLock::new(None)),
             ctfe_config: Arc::new(RwLock::new(None)),
             resolution_epoch: Arc::new(RwLock::new(None)),
             #[cfg(test)]
@@ -178,6 +190,7 @@ impl DatabaseImpl {
         db.set_no_generational_fallback(
             arandu_base::NO_GENERATIONAL_FALLBACK.load(std::sync::atomic::Ordering::Relaxed),
         );
+        db.set_contract_mode(ContractMode::Enforce);
         db.set_ctfe_limits(crate::ctfe::CtfeLimits::default());
         db.ensure_resolution_epoch();
         db
@@ -200,6 +213,7 @@ impl DatabaseImpl {
             package_modules: Arc::new(RwLock::new(None)),
             target_config: Arc::new(RwLock::new(None)),
             memory_policy_config: Arc::new(RwLock::new(None)),
+            contract_policy_config: Arc::new(RwLock::new(None)),
             ctfe_config: Arc::new(RwLock::new(None)),
             resolution_epoch: Arc::new(RwLock::new(None)),
             #[cfg(test)]
@@ -209,6 +223,7 @@ impl DatabaseImpl {
         db.set_no_generational_fallback(
             arandu_base::NO_GENERATIONAL_FALLBACK.load(std::sync::atomic::Ordering::Relaxed),
         );
+        db.set_contract_mode(ContractMode::Enforce);
         db.set_ctfe_limits(crate::ctfe::CtfeLimits::default());
         db.ensure_resolution_epoch();
         (db, log)
@@ -417,6 +432,40 @@ impl DatabaseImpl {
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
             .expect("MemoryPolicyConfig input is initialized by DatabaseImpl::new/with_rebuild_log")
+    }
+
+    /// Set the runtime contract evaluation policy (`--contracts=<mode>`).
+    /// Changing this invalidates contract-lowering queries on a warm database.
+    pub fn set_contract_mode(&mut self, mode: ContractMode) {
+        let existing = *self
+            .contract_policy_config
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        match existing {
+            Some(input) => {
+                input.set_mode(self).to(mode);
+            }
+            None => {
+                let input = ContractPolicyConfig::new(self, mode);
+                *self
+                    .contract_policy_config
+                    .write()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(input);
+            }
+        }
+    }
+
+    /// Registered Salsa input for runtime contract evaluation policy.
+    #[must_use]
+    pub fn contract_policy_config(&self) -> ContractPolicyConfig {
+        *self
+            .contract_policy_config
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .expect(
+                "ContractPolicyConfig input is initialized by DatabaseImpl::new/with_rebuild_log",
+            )
     }
 
     /// Change public CTFE policy before querying (drop snapshots before writes).

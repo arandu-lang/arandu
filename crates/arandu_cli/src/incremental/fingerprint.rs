@@ -17,7 +17,7 @@ use crate::artifact::{self, NativeProfile};
 use crate::cli_error::CliFailure;
 use crate::incremental::compiler_artifacts::compiler_artifact_path;
 
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 9;
 const FINGERPRINT_FILENAME: &str = "session-fingerprint.json";
 
 /// One external input participating in the end-to-end build closure.
@@ -80,6 +80,7 @@ pub struct SessionFingerprint {
     pub ctfe_limits: [u64; 3],
     pub opt: bool,
     pub debug_info: bool,
+    pub contracts_mode: String,
     /// First line of `clang --version` for LLVM sessions. Empty for other backends.
     pub toolchain: String,
     pub artifact_relative: String,
@@ -140,6 +141,7 @@ pub struct SessionConfig<'a> {
     pub ctfe_limits: arandu_query::ctfe::CtfeLimits,
     pub opt: bool,
     pub debug_info: bool,
+    pub contracts_mode: &'a str,
     pub cpu_config: &'a str,
     pub toolchain: &'a str,
     pub manifest_path: &'a Path,
@@ -160,6 +162,7 @@ struct SessionIdentity<'a> {
     ctfe_limits: [u64; 3],
     opt: bool,
     debug_info: bool,
+    contracts_mode: &'a str,
     toolchain: &'a str,
 }
 
@@ -179,6 +182,7 @@ fn session_configuration_changed(
         || session.ctfe_limits != current.ctfe_limits
         || session.opt != current.opt
         || session.debug_info != current.debug_info
+        || session.contracts_mode != current.contracts_mode
         || session.toolchain != current.toolchain
 }
 
@@ -220,6 +224,7 @@ pub fn check_incremental(config: &SessionConfig<'_>) -> IncrementalCheck {
             ctfe_limits: budget_key(config.ctfe_limits),
             opt: config.opt,
             debug_info: config.debug_info,
+            contracts_mode: config.contracts_mode,
             toolchain: config.toolchain,
         },
     ) {
@@ -382,6 +387,7 @@ pub fn record_session(
         ctfe_limits: budget_key(config.ctfe_limits),
         opt: config.opt,
         debug_info: config.debug_info,
+        contracts_mode: config.contracts_mode.to_owned(),
         toolchain: config.toolchain.to_owned(),
         artifact_relative,
         artifact_digest,
@@ -636,6 +642,7 @@ mod tests {
             ctfe_limits: arandu_query::ctfe::CtfeLimits::default(),
             opt: false,
             debug_info: false,
+            contracts_mode: "enforce",
             toolchain: "test",
             cpu_config: "cpu=baseline;features=",
             manifest_path: &manifest,
@@ -664,6 +671,56 @@ mod tests {
         assert!(fingerprints["kept.aru"].mtime_nanos.is_some());
         assert!(fingerprints["manifest"].mtime_nanos.is_some());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn changing_contracts_mode_invalidates_session_configuration() {
+        let base = SessionFingerprint {
+            schema_version: SCHEMA_VERSION,
+            compiler_version: "0.5.0".to_owned(),
+            package: "app".to_owned(),
+            version: "0.0.1".to_owned(),
+            profile: "dev".to_owned(),
+            backend: "cranelift".to_owned(),
+            target: "host".to_owned(),
+            cpu_config: "cpu=baseline;features=".to_owned(),
+            pointer_width: 8,
+            ctfe_limits: [1, 1, 1],
+            opt: false,
+            debug_info: false,
+            contracts_mode: "enforce".to_owned(),
+            toolchain: String::new(),
+            artifact_relative: "app".to_owned(),
+            artifact_digest: "abc".to_owned(),
+            compiler_artifacts: CompilerArtifactFingerprints {
+                air: String::new(),
+                amir: String::new(),
+                ameta: String::new(),
+            },
+            source_files: BTreeMap::new(),
+        };
+        let same = SessionIdentity {
+            schema_version: SCHEMA_VERSION,
+            compiler_version: "0.5.0",
+            package: "app",
+            version: "0.0.1",
+            profile: "dev",
+            backend: "cranelift",
+            target: "host",
+            cpu_config: "cpu=baseline;features=",
+            pointer_width: 8,
+            ctfe_limits: [1, 1, 1],
+            opt: false,
+            debug_info: false,
+            contracts_mode: "enforce",
+            toolchain: "",
+        };
+        let ignored = SessionIdentity {
+            contracts_mode: "ignore",
+            ..same
+        };
+        assert!(!session_configuration_changed(&base, &same));
+        assert!(session_configuration_changed(&base, &ignored));
     }
 
     #[test]
@@ -697,6 +754,7 @@ mod tests {
             ctfe_limits: [1, 2, 3],
             opt: false,
             debug_info: false,
+            contracts_mode: "enforce".to_owned(),
             toolchain: toolchain.to_owned(),
             artifact_relative: "bin/app".to_owned(),
             artifact_digest: "00".to_owned(),
@@ -727,6 +785,7 @@ mod tests {
             ctfe_limits: session.ctfe_limits,
             opt: session.opt,
             debug_info: session.debug_info,
+            contracts_mode: &session.contracts_mode,
             toolchain,
         }
     }

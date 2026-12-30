@@ -389,10 +389,12 @@ func main(): int {
             .output()
             .unwrap();
         if cc_asan.status.success() {
-            let run_asan = Command::new(&asan_bin)
-                .env("ASAN_OPTIONS", "detect_leaks=1")
-                .output()
-                .unwrap();
+            let mut asan_cmd = Command::new(&asan_bin);
+            // LeakSanitizer (`detect_leaks=1`) is unsupported on macOS ARM64.
+            if cfg!(target_os = "linux") {
+                asan_cmd.env("ASAN_OPTIONS", "detect_leaks=1");
+            }
+            let run_asan = asan_cmd.output().unwrap();
             assert!(
                 run_asan.status.success(),
                 "ASan/LSan failed on non-Copy String ensures + .old/.new:\n{}",

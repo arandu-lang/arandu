@@ -117,7 +117,7 @@ jobs:
         run: cargo run --locked -p xtask -- check-project-corpus
       - name: Node for CLI core-Wasm differential checks
         if: matrix.shard == 'tooling' && (needs.scope.outputs.host_sensitive == 'true' || needs.scope.outputs.linker == 'true' || github.event_name != 'pull_request')
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Build CLI and native runtime for black-box differential checks
@@ -219,7 +219,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: nextest
       - name: Download Windows test archive
@@ -306,7 +306,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: nextest
       - name: Download macOS test archive
@@ -441,7 +441,7 @@ jobs:
           save-if: "true"
       - name: Build Extension Host server binary
         run: cargo build --locked -p arandu_lsp -p arandu_cli
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
